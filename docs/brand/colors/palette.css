@@ -1,0 +1,39 @@
+/* Headquarter brand tokens v1 (December 2026).
+   Every text token is 4.5:1 or more on --hq-canvas and --hq-surface in its theme. */
+:root {
+  color-scheme: light dark;
+
+  /* Core palette, for the logo and artwork */
+  --h39-ink: #23303A;
+  --h39-paper: #F7F5F0;
+  --h39-ember: #E07A5F;      /* the power dot, logo only */
+  --h39-sage: #6FA287;
+  --h39-mist: #DCE3E8;
+
+  /* Surfaces and text */
+  --hq-canvas: light-dark(#F7F5F0, #1A232B);
+  --hq-surface: light-dark(#FFFFFF, #23303A);   /* app tiles, panels */
+  --hq-line: light-dark(#DCE3E8, #33424E);
+  --hq-fg: light-dark(#23303A, #F7F5F0);        /* 12.4:1 / 14.6:1 */
+  --hq-muted: light-dark(#5B6670, #A3ADB6);     /* 5.4:1 / 7.0:1 */
+
+  /* HQ Slate: the product accent, a deeper Mist */
+  --hq-accent: light-dark(#3D6782, #8DB4CC);        /* 5.6:1 / 7.2:1 */
+  --hq-accent-hover: light-dark(#2F5269, #A9C8DA);  /* 7.6:1 / 9.1:1 */
+  --hq-on-accent: light-dark(#FFFFFF, #1A232B);     /* 6.1:1 / 7.2:1 */
+  --hq-focus: var(--hq-accent);
+
+  /* Ember for words (the org's #B4573A is 4.4:1 on paper, just under AA) */
+  --hq-ember-text: light-dark(#A84E32, #E07A5F);    /* 5.1:1 / 5.4:1 */
+
+  /* Status: always with a label or icon, never colour alone */
+  --hq-up: light-dark(#3F7A5B, #6FA287);        /* 4.7:1 / 5.5:1 */
+  --hq-degraded: light-dark(#8A5A0B, #E3B25A);  /* 5.4:1 / 8.2:1 */
+  --hq-down: light-dark(#B42318, #FF8A80);      /* 6.0:1 / 7.0:1 */
+  --hq-unknown: var(--hq-muted);
+
+  --hq-font-heading: 'Outfit', 'Inter', system-ui, sans-serif;
+  --hq-font-body: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --hq-radius-tile: 14px;   /* app tiles echo the badge's 26/104 corner */
+  --hq-radius-control: 8px;
+}
