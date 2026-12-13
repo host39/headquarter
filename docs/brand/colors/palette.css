@@ -34,6 +34,6 @@
 
   --hq-font-heading: 'Outfit', 'Inter', system-ui, sans-serif;
   --hq-font-body: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --hq-radius-tile: 14px;   /* app tiles echo the badge's 26/104 corner */
+  --hq-radius-tile: 14px;   /* app tiles echo the icon's 26/104 corner */
   --hq-radius-control: 8px;
 }
