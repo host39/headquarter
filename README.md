@@ -1,6 +1,17 @@
+<!-- markdownlint-disable MD033 MD041 -->
+
+<div align="center">
+
+<img src="docs/brand/logo/svg/headquarter-icon.svg" width="88" height="88" alt="" />
+
 # Headquarter
 
-**Headquarter (HQ)** is the central control plane for the home lab. Think of it as an office.com style portal for everything running at home: one place to launch your apps, manage your Docker containers, watch the health of every service, and get alerted when something goes wrong.
+[![Status](https://img.shields.io/badge/status-planning-3D6782)](#roadmap)
+[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-lightgrey)](./LICENSE.md)
+
+</div>
+
+**Headquarter (HQ)** is the central control plane for the homelab. Think of it as an office.com style portal for everything running at home: one place to launch your apps, manage your Docker containers, watch the health of every service, and get alerted when something goes wrong.
 
 > **Status:** Early planning. This README describes the vision and intended scope. Nothing below is implemented yet.
 
@@ -10,7 +21,7 @@
 
 ## Why
 
-A home lab grows fast. Services end up scattered across ports, hosts, and bookmarks, and the only way to know something broke is when it stops working. Headquarter brings all of it under one roof:
+A homelab grows fast. Services end up scattered across ports, hosts, and bookmarks, and the only way to know something broke is when it stops working. Headquarter brings all of it under one roof:
 
 - **One front door** to every self-hosted app.
 - **One console** to manage containers without SSH-ing into a box.
@@ -101,7 +112,7 @@ Setup instructions will be added once the initial code lands.
 
 ## Contributing
 
-This is a personal home lab project. Ideas and issues are welcome in the issue tracker.
+This is a personal homelab project. Ideas and issues are welcome in the issue tracker.
 
 ## License
 
