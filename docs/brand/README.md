@@ -37,7 +37,7 @@ Outfit Bold (wordmark, headings) and Inter 400 and 600 (body), both free on Goog
 ## Colors
 
 | Name | Light | Dark | Use |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Ink | #23303A | | Logo tile, text |
 | Paper | #F7F5F0 | | Logo letters, background |
 | Ember | #E07A5F | | The power dot. Logo only |
