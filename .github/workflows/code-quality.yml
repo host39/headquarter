@@ -47,6 +47,8 @@ jobs:
 
       - name: Type check
         run: pnpm type-check
+      - name: Test web
+        run: pnpm test
 
       - name: Build web
         run: pnpm --filter @headquarter/web build

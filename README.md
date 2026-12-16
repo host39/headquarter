@@ -101,7 +101,7 @@ Headquarter will have control over the Docker socket, which is effectively root 
 - [ ] Admin view of all machines vs user view of available services
 - [ ] Capability modules per device type (Docker, systemd, OpenWrt router hosts)
 - [x] Project scaffolding and local dev setup
-- [ ] App launcher with static configuration
+- [x] App launcher with editable sample data
 - [ ] Docker host connection and container listing
 - [ ] Container actions (start, stop, restart, logs)
 - [ ] Health checks and status badges
@@ -112,7 +112,7 @@ Headquarter will have control over the Docker socket, which is effectively root 
 
 ## Getting Started
 
-Use Node.js 22 and pnpm 10.33.0. From the repository root, run
+Use Node.js 22.18+ on the 22.x line and pnpm 10.33.0. From the repository root, run
 
 ```sh
 corepack enable
