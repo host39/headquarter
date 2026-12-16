@@ -32,9 +32,10 @@ A homelab grows fast. Services end up scattered across ports, hosts, and bookmar
 
 ### 1. App Launcher (the "portal")
 - Tile-based home page linking to every self-hosted service.
-- Groups and categories (media, networking, storage, dev tools, and so on).
+- One grid of apps with their real icons, pinned apps first; no groups or categories.
 - Live status badge on each tile (up, degraded, down).
 - Search across all registered apps.
+- Access levels per app (Public, Signed-In Users, Managers, Administrators) and a signed-out page with the Public apps.
 
 ### 2. Docker Management
 - List containers across one or more Docker hosts.
@@ -48,6 +49,7 @@ A homelab grows fast. Services end up scattered across ports, hosts, and bookmar
 - Health checks for services (HTTP, TCP, ping, container health status).
 - Host metrics: CPU, memory, disk, network, temperatures.
 - Uptime history and response time graphs.
+- Logs from devices and apps (systemd journal, containers, OpenWrt logread, log files) with retention per source.
 - At-a-glance overview of the whole lab.
 
 ### 4. Alerting
