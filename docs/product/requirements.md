@@ -64,4 +64,7 @@ John reviewed the UI design and added these requirements. The design, its UI gui
 - No per-person or per-group app visibility; the four access levels are the whole model. Clicking a tile opens the app's details (what it is, a description, Open and Open In New Tab), visible to everyone who can see the tile. The access level decides the extra information (health details, logs, the device it runs on) and who can manage the app (#35, #40, #41).
 - Log storage has a configurable total size cap on top of day-based retention; when it is reached, the oldest lines are deleted first (#46, #22).
 - A signed-out guest sees only the Public tiles; each higher level adds more tiles (#35, #38).
+
+### Open Questions
+
 - Logs carry personal data, so they need a consent field per source in the permission model (#21); device log buffers need a size cap to fit small routers (#18).
