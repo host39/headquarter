@@ -59,8 +59,12 @@ John reviewed the UI design and added these requirements. The design, its UI gui
 - A Logs screen shows a volume chart by level, filters, expandable lines, Live, and download, limited to what each person may see (#44). Each device has a Logs tab with its recent lines and log sources (#45).
 - Apps can collect their own logs with their own retention; Settings has a default log retention and shows log storage; expired lines are deleted at least once a day (#46).
 
+### Decisions (December 18, 2026)
+
+- No per-person or per-group app visibility; the four access levels are the whole model. Clicking a tile opens the app's details (what it is, a description, Open and Open In New Tab), visible to everyone who can see the tile. The access level decides the extra information (health details, logs, the device it runs on) and who can manage the app (#35, #40, #41).
+- Log storage has a configurable total size cap on top of day-based retention; when it is reached, the oldest lines are deleted first (#46, #22).
+
 ### Open Questions
 
-- Should an app be visible only to chosen people or groups, beyond the four access levels? (#35)
-- Should log storage have a total size limit that removes the oldest lines first, on top of the day-based retention? (#46, #22)
+- Does a signed-out guest see only the Public tiles, or every tile in the lab? (#35)
 - Logs carry personal data, so they need a consent field per source in the permission model (#21); device log buffers need a size cap to fit small routers (#18).
