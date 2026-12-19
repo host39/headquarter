@@ -1,0 +1,243 @@
+//! Every message survives a JSON round trip, and its JSON shape is the documented one.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Debug;
+
+use headquarter_protocol::{
+    Action, Capabilities, CapabilityId, Command, CommandResult, DevicePolicy, DnsServers, Enroll,
+    Enrolled, FieldId, HostChange, KeyHash, Outcome, Policy, Poll, PollAnswer, Refusal, Report,
+    Results, RouteChange, Sample, Secret, Settings, State, TokenId, Update, Value, VersionMismatch,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+use uuid::Uuid;
+
+fn round_trip<T>(message: &T) -> serde_json::Value
+where
+    T: Serialize + DeserializeOwned + PartialEq + Debug,
+{
+    let json = serde_json::to_value(message).expect("serializes");
+    let back: T = serde_json::from_value(json.clone()).expect("deserializes");
+    assert_eq!(&back, message);
+    json
+}
+
+fn device_policy() -> DevicePolicy {
+    DevicePolicy {
+        read_only: false,
+        fields: BTreeSet::from([FieldId::Hostname, FieldId::Cpu, FieldId::Hosts]),
+        capabilities: BTreeSet::from([CapabilityId::AgentUpdate, CapabilityId::HostsEntries]),
+    }
+}
+
+fn settings() -> Settings {
+    Settings {
+        version: 7,
+        interval: 900,
+        wait: 45,
+        policy: Policy {
+            fields: BTreeSet::from([FieldId::Hostname, FieldId::Cpu]),
+            capabilities: BTreeSet::from([CapabilityId::AgentUpdate]),
+        },
+        pins: vec![KeyHash([7; 32])],
+    }
+}
+
+#[test]
+fn enroll() {
+    let enroll = Enroll {
+        token: TokenId([1; 9]),
+        secret: Secret([2; 16]),
+        platform: headquarter_protocol::Platform::OpenWrt,
+        hostname: "router".to_owned(),
+        agent: "0.1.0".to_owned(),
+        supported: BTreeSet::from([CapabilityId::AgentUpdate, CapabilityId::HostsEntries]),
+        policy: device_policy(),
+        sent: 1_766_120_000_000,
+    };
+    let json = round_trip(&enroll);
+    assert_eq!(json["token"], "AQEBAQEBAQEB");
+    assert_eq!(json["platform"], "openwrt");
+    assert_eq!(json["supported"], json!(["agent.update", "hosts.entries"]));
+    assert_eq!(enroll.validate(), Ok(()));
+}
+
+#[test]
+fn enrolled() {
+    let json = round_trip(&Enrolled {
+        device: Uuid::from_u128(1),
+        state: State::Pending,
+        settings: settings(),
+    });
+    assert_eq!(json["state"], "pending");
+}
+
+#[test]
+fn poll() {
+    let json = round_trip(&Poll {
+        settings: 7,
+        sent: 5,
+    });
+    assert_eq!(json, json!({ "settings": 7, "sent": 5 }));
+}
+
+#[test]
+fn poll_answer() {
+    let json = round_trip(&PollAnswer {
+        state: State::Active,
+        settings: 8,
+        commands: vec![Command::new(
+            Uuid::from_u128(2),
+            &Action::AgentUpdate(Update {
+                version: "0.2.0".to_owned(),
+            }),
+        )],
+    });
+    assert_eq!(json["commands"][0]["capability"], "agent.update");
+    assert_eq!(
+        json["commands"][0]["arguments"],
+        json!({ "version": "0.2.0" })
+    );
+}
+
+#[test]
+fn settings_round_trip() {
+    let json = round_trip(&settings());
+    assert_eq!(
+        json["policy"]["fields"],
+        json!(["device.hostname", "health.cpu"])
+    );
+    assert_eq!(settings().validate(), Ok(()));
+}
+
+#[test]
+fn capabilities() {
+    let capabilities = Capabilities {
+        agent: "0.1.0".to_owned(),
+        supported: BTreeSet::from([CapabilityId::AgentUpdate]),
+        policy: DevicePolicy {
+            read_only: true,
+            fields: BTreeSet::from([FieldId::Hostname]),
+            capabilities: BTreeSet::new(),
+        },
+        sent: 9,
+    };
+    round_trip(&capabilities);
+    assert_eq!(
+        capabilities.validate(headquarter_protocol::Platform::Linux),
+        Ok(())
+    );
+}
+
+#[test]
+fn report() {
+    let report = Report {
+        samples: vec![Sample {
+            time: 1,
+            values: BTreeMap::from([
+                (FieldId::Hostname, Value::Text("router".to_owned())),
+                (FieldId::Cpu, Value::Number(12.5)),
+                (FieldId::Dns, Value::List(vec!["9.9.9.9".to_owned()])),
+                (
+                    FieldId::Disk,
+                    Value::Gauges(BTreeMap::from([("/".to_owned(), 40.0)])),
+                ),
+                (
+                    FieldId::Hosts,
+                    Value::Records(vec![BTreeMap::from([
+                        ("name".to_owned(), "nas".to_owned()),
+                        ("address".to_owned(), "10.0.0.2".to_owned()),
+                    ])]),
+                ),
+            ]),
+        }],
+        sent: 2,
+    };
+    let json = round_trip(&report);
+    assert_eq!(json["samples"][0]["values"]["health.cpu"], 12.5);
+    assert_eq!(
+        json["samples"][0]["values"]["health.disk"],
+        json!({ "/": 40.0 })
+    );
+    assert_eq!(report.validate(), Ok(()));
+}
+
+#[test]
+fn every_action_round_trips_through_a_command() {
+    let actions = [
+        Action::AgentUpdate(Update {
+            version: "0.2.0".to_owned(),
+        }),
+        Action::DnsServers(DnsServers {
+            servers: vec![
+                "9.9.9.9".parse().expect("address"),
+                "2620:fe::fe".parse().expect("address"),
+            ],
+        }),
+        Action::HostsEntries(HostChange::Put {
+            name: "nas.lan".to_owned(),
+            address: "10.0.0.2".parse().expect("address"),
+        }),
+        Action::HostsEntries(HostChange::Remove {
+            name: "nas.lan".to_owned(),
+        }),
+        Action::RoutesStatic(RouteChange::Put {
+            target: "10.8.0.0/24".parse().expect("network"),
+            gateway: "10.0.0.1".parse().expect("address"),
+            interface: Some("wg0".to_owned()),
+        }),
+        Action::RoutesStatic(RouteChange::Remove {
+            target: "10.8.0.0/24".parse().expect("network"),
+        }),
+    ];
+    for action in actions {
+        let command = round_trip(&Command::new(Uuid::from_u128(3), &action));
+        let command: Command = serde_json::from_value(command).expect("command");
+        assert_eq!(
+            command.action(headquarter_protocol::Platform::OpenWrt),
+            Ok(action)
+        );
+    }
+}
+
+#[test]
+fn results() {
+    let results = Results {
+        results: vec![
+            CommandResult {
+                id: Uuid::from_u128(4),
+                outcome: Outcome::Applied,
+            },
+            CommandResult {
+                id: Uuid::from_u128(5),
+                outcome: Outcome::Failed {
+                    reason: "uci commit failed".to_owned(),
+                },
+            },
+            CommandResult {
+                id: Uuid::from_u128(6),
+                outcome: Outcome::Refused {
+                    reason: Refusal::OwnerOff,
+                },
+            },
+        ],
+        sent: 3,
+    };
+    let json = round_trip(&results);
+    assert_eq!(
+        json["results"][2],
+        json!({ "id": Uuid::from_u128(6), "outcome": "refused", "reason": "policy.owner_off" })
+    );
+    assert_eq!(
+        json["results"][0],
+        json!({ "id": Uuid::from_u128(4), "outcome": "applied" })
+    );
+    assert_eq!(results.validate(), Ok(()));
+}
+
+#[test]
+fn version_mismatch() {
+    let json = round_trip(&VersionMismatch { version: 1 });
+    assert_eq!(json, json!({ "version": 1 }));
+}

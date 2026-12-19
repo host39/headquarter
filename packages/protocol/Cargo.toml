@@ -1,0 +1,20 @@
+[package]
+name = "headquarter-protocol"
+description = "Agent to hub wire protocol: messages, field catalog, capabilities, validation. No IO."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Built into the hub and into every agent target, including MIPS musl routers (ADR-007), so it
+# keeps to serde and small no-IO crates.
+[dependencies]
+base64 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true, features = ["serde"] }
+
+[lints]
+workspace = true

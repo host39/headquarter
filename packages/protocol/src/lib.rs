@@ -1,0 +1,45 @@
+//! The wire protocol between the Headquarter agent and the hub ([ADR-008]), compiled into both.
+//!
+//! - [`messages`]: every request and answer body under `/agent/v{VERSION}`.
+//! - [`catalog`]: the field catalog and the write capabilities ([ADR-010]).
+//! - [`command`]: typed command arguments and their validation.
+//! - [`policy`]: the device and owner policies and their intersection.
+//! - [`token`]: the enrollment token, key hashes and fingerprints ([ADR-009]).
+//!
+//! The crate does no IO and reads no clock: times and random bytes come from the caller.
+//!
+//! [ADR-008]: https://github.com/host39/headquarter/blob/main/docs/adr/008-agent-transport-and-wire-protocol.md
+//! [ADR-009]: https://github.com/host39/headquarter/blob/main/docs/adr/009-device-enrollment-identity-and-trust.md
+//! [ADR-010]: https://github.com/host39/headquarter/blob/main/docs/adr/010-consent-and-permission-model.md
+
+pub mod catalog;
+pub mod command;
+pub mod error;
+mod ids;
+pub mod limits;
+pub mod messages;
+pub mod paths;
+pub mod policy;
+pub mod token;
+pub mod value;
+
+pub use crate::catalog::{CapabilityId, Category, Class, Field, FieldId, Kind, Platform, Unit};
+pub use crate::command::{
+    Action, ArgumentError, DnsServers, HostChange, Network, RouteChange, Update,
+};
+pub use crate::error::Invalid;
+pub use crate::messages::{
+    Capabilities, Command, CommandResult, Enroll, Enrolled, Outcome, Poll, PollAnswer, Refusal,
+    Report, Results, Sample, Settings, State, VersionMismatch,
+};
+pub use crate::policy::{DevicePolicy, Policy};
+pub use crate::token::{KeyHash, Secret, Token, TokenId};
+pub use crate::value::Value;
+
+/// The protocol version `N` in `/agent/v{N}`. The hub serves exactly this version and answers any
+/// other with 426 and a [`VersionMismatch`] body.
+///
+/// Adding an optional message field, a catalog field or a capability keeps `N`: both sides ignore
+/// unknown JSON fields and skip ids they do not know. Removing or changing the meaning of a field,
+/// an id, a message or a route, or adding a [`Refusal`] or [`Outcome`] variant, bumps `N`.
+pub const VERSION: u32 = 1;

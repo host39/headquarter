@@ -1,0 +1,241 @@
+//! The field catalog and the write capabilities of the first release ([ADR-010]).
+//!
+//! A value can travel only under a [`FieldId`], so anything without an id here (call logs,
+//! contacts, browsing history, file contents) cannot be sent. Log sources arrive with #36 and
+//! location with the Android phase; each adds its ids here.
+//!
+//! [ADR-010]: https://github.com/host39/headquarter/blob/main/docs/adr/010-consent-and-permission-model.md
+
+use crate::ids::ids;
+
+ids! {
+    /// The operating system family an agent runs on. Enrollment tokens bind the device type to it.
+    pub enum Platform {
+        Linux => "linux",
+        OpenWrt => "openwrt",
+    }
+}
+
+const ALL: &[Platform] = &[Platform::Linux, Platform::OpenWrt];
+const LINUX: &[Platform] = &[Platform::Linux];
+const OPENWRT: &[Platform] = &[Platform::OpenWrt];
+
+/// The group a field is listed under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Category {
+    Device,
+    Health,
+    Network,
+    Apps,
+    Containers,
+    Router,
+}
+
+/// Sets a field's default in the owner policy at enrollment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    /// Describes the machine, not a person. Shared by default.
+    Standard,
+    /// Describes people or what they do. Shared by default only when the owner created the
+    /// enrollment token.
+    Personal,
+}
+
+impl Class {
+    /// Whether a field of this class starts shared in the owner policy.
+    pub const fn shared_by_default(self, owner_created_token: bool) -> bool {
+        match self {
+            Self::Standard => true,
+            Self::Personal => owner_created_token,
+        }
+    }
+}
+
+/// The unit of a numeric value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    /// 0 to 100.
+    Percent,
+    /// Non-negative seconds.
+    Seconds,
+    /// Degrees Celsius.
+    Celsius,
+    /// Load average: runnable tasks averaged over one minute, non-negative.
+    Load,
+}
+
+/// The shape of a field's [`Value`](crate::Value).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// One number.
+    Number(Unit),
+    /// Numbers keyed by instance: disk use per mount, temperature per sensor.
+    Gauges(Unit),
+    /// One line of text.
+    Text,
+    /// A list of text.
+    List,
+    /// Rows of text keyed by these columns; a row may leave a column out.
+    Records(&'static [&'static str]),
+}
+
+/// One catalog entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Field {
+    pub id: FieldId,
+    pub category: Category,
+    pub class: Class,
+    pub kind: Kind,
+    /// Whether the hub may keep history for it (numeric gauges only, [ADR-011]); otherwise the
+    /// hub keeps the latest value only.
+    ///
+    /// [ADR-011]: https://github.com/host39/headquarter/blob/main/docs/adr/011-metric-and-log-storage.md
+    pub history: bool,
+    /// Where the field exists; elsewhere it shows as Not Supported.
+    pub platforms: &'static [Platform],
+}
+
+impl Field {
+    /// Whether the field exists on `platform`.
+    pub fn supports(&self, platform: Platform) -> bool {
+        self.platforms.contains(&platform)
+    }
+}
+
+ids! {
+    /// A read field. The id is short, stable and dotted.
+    pub enum FieldId {
+        Hostname => "device.hostname",
+        Os => "device.os",
+        Kernel => "device.kernel",
+        Model => "device.model",
+        Uptime => "device.uptime",
+        Cpu => "health.cpu",
+        Memory => "health.memory",
+        Load => "health.load",
+        Disk => "health.disk",
+        Temperature => "health.temperature",
+        Battery => "health.battery",
+        Addresses => "net.addresses",
+        Dns => "net.dns",
+        Apps => "apps.host39",
+        Containers => "containers.list",
+        Hosts => "router.hosts",
+        Routes => "router.routes",
+        Leases => "router.leases",
+        Peers => "router.peers",
+        Firewall => "router.firewall",
+    }
+}
+
+impl FieldId {
+    /// The catalog entry for this id.
+    pub const fn field(self) -> Field {
+        use Category::{Apps, Containers, Device, Health, Network, Router};
+        use Class::{Personal, Standard};
+        use Kind::{Gauges, List, Number, Records, Text};
+        use Unit::{Celsius, Load, Percent, Seconds};
+
+        let (category, class, kind, history, platforms) = match self {
+            Self::Hostname | Self::Os | Self::Kernel | Self::Model => {
+                (Device, Standard, Text, false, ALL)
+            }
+            Self::Uptime => (Device, Standard, Number(Seconds), false, ALL),
+            Self::Cpu | Self::Memory | Self::Battery => {
+                (Health, Standard, Number(Percent), true, ALL)
+            }
+            Self::Load => (Health, Standard, Number(Load), true, ALL),
+            Self::Disk => (Health, Standard, Gauges(Percent), true, ALL),
+            Self::Temperature => (Health, Standard, Gauges(Celsius), true, ALL),
+            Self::Addresses => (
+                Network,
+                Standard,
+                Records(&["interface", "address", "kind"]),
+                false,
+                ALL,
+            ),
+            Self::Dns => (Network, Standard, List, false, ALL),
+            Self::Apps => (Apps, Standard, Records(&["name", "version"]), false, ALL),
+            Self::Containers => (
+                Containers,
+                Personal,
+                Records(&["engine", "name", "image", "state"]),
+                false,
+                LINUX,
+            ),
+            Self::Hosts => (
+                Router,
+                Personal,
+                Records(&["name", "address"]),
+                false,
+                OPENWRT,
+            ),
+            Self::Routes => (
+                Router,
+                Personal,
+                Records(&["target", "gateway", "interface"]),
+                false,
+                OPENWRT,
+            ),
+            Self::Leases => (
+                Router,
+                Personal,
+                Records(&["address", "mac", "hostname"]),
+                false,
+                OPENWRT,
+            ),
+            Self::Peers => (
+                Router,
+                Personal,
+                Records(&["interface", "key", "endpoint", "handshake"]),
+                false,
+                OPENWRT,
+            ),
+            Self::Firewall => (
+                Router,
+                Personal,
+                Records(&["zone", "input", "output", "forward"]),
+                false,
+                OPENWRT,
+            ),
+        };
+        Field {
+            id: self,
+            category,
+            class,
+            kind,
+            history,
+            platforms,
+        }
+    }
+}
+
+ids! {
+    /// A write capability. Every capability is off until both the device policy and the owner
+    /// policy turn it on, and Read Only removes all of them.
+    pub enum CapabilityId {
+        /// Install a signed agent release ([ADR-012](https://github.com/host39/headquarter/blob/main/docs/adr/012-agent-packaging-signing-and-updates.md)).
+        AgentUpdate => "agent.update",
+        /// Replace the upstream DNS servers.
+        DnsServers => "dns.servers",
+        /// Add, change or remove one host entry.
+        HostsEntries => "hosts.entries",
+        /// Add, change or remove one static route.
+        RoutesStatic => "routes.static",
+    }
+}
+
+impl CapabilityId {
+    /// Where the capability exists.
+    pub const fn platforms(self) -> &'static [Platform] {
+        match self {
+            Self::AgentUpdate => ALL,
+            Self::DnsServers | Self::HostsEntries | Self::RoutesStatic => OPENWRT,
+        }
+    }
+
+    /// Whether the capability exists on `platform`.
+    pub fn supports(self, platform: Platform) -> bool {
+        self.platforms().contains(&platform)
+    }
+}

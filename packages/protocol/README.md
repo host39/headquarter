@@ -1,0 +1,73 @@
+# Headquarter Protocol
+
+`headquarter-protocol` is the wire protocol between the Headquarter agent and the hub. Both sides compile against the same types, so a message the agent writes is a message the hub reads. It follows [ADR-008](../../docs/adr/008-agent-transport-and-wire-protocol.md) (transport and messages), [ADR-009](../../docs/adr/009-device-enrollment-identity-and-trust.md) (tokens and keys) and [ADR-010](../../docs/adr/010-consent-and-permission-model.md) (catalog and policy).
+
+The crate does no IO and reads no clock or random generator: callers pass times and random bytes in. Its dependencies are serde, serde_json, base64, uuid and thiserror, and it builds for the hub and for every agent target of [ADR-007](../../docs/adr/007-agent-language-and-footprint.md), MIPS musl included (`make boundaries` keeps runtime, HTTP, TLS and database crates out). It has no Cargo features: the agent's size comes from its own capability modules (#27), and LTO drops whatever part of the catalog an agent never uses.
+
+## Routes and Messages
+
+Every route is a `POST` under `/agent/v1` on the device listener, with a JSON body and a JSON answer (`paths`). Each request carries `sent`, the agent clock in Unix milliseconds.
+
+| Route | Request | Answer |
+| --- | --- | --- |
+| `/agent/v1/enroll` | `Enroll`: token id and secret, platform, hostname, agent version, supported capabilities, device policy | `Enrolled`: device id, state, settings |
+| `/agent/v1/poll` | `Poll`: settings version held | `PollAnswer`: state, current settings version, up to 16 commands |
+| `/agent/v1/settings` | none | `Settings`: version, report interval, wait, owner policy, hub key pins |
+| `/agent/v1/capabilities` | `Capabilities`: agent version, supported capabilities, device policy | 204 |
+| `/agent/v1/reports` | `Report`: samples, each a time and values by field id | 204 |
+| `/agent/v1/results` | `Results`: one `CommandResult` per command (Applied, Failed with a reason, Refused with a reason id) | 204 |
+
+A request for another protocol version gets 426 with `VersionMismatch { version }`. The log message (#36) and the update endpoint `/agent/update` (#31) are added by their issues; the update endpoint stays outside the versioned prefix.
+
+`limits` holds the shared numbers: body sizes, the gzip threshold, poll answer size, wait and interval bounds.
+
+## Versioning and Unknown Data
+
+- `VERSION` is the `N` in `/agent/v{N}`. The hub serves exactly one version; before 1.0.0 there is no older version to keep.
+- Unknown JSON fields are ignored on both sides, so adding an optional field keeps `N`.
+- Catalog field ids and capability ids a build does not know are skipped: in policy lists, in supported capability lists and in report values (whatever the value's shape). Adding a field or a capability therefore keeps `N`.
+- A command with a capability the agent does not know, or that its platform lacks, is answered `Refused` with `unsupported`; bad arguments get `invalid`.
+- A known field with a value of the wrong shape fails the whole report, and unknown `State`, `Outcome` or `Refusal` values fail their message. Adding one of those, or removing or changing anything, bumps `N`.
+
+## Field Catalog
+
+Each `FieldId` has a category, a class, a kind with its unit, whether the hub may keep history, and the platforms it exists on (`FieldId::field`). `Value::check` validates a value against it. Standard fields start shared; Personal fields start shared only when the owner created the enrollment token (`Class::shared_by_default`).
+
+| Id | Kind | Class | History | Platforms |
+| --- | --- | --- | --- | --- |
+| `device.hostname`, `device.os`, `device.kernel`, `device.model` | Text | Standard | No | Linux, OpenWrt |
+| `device.uptime` | Number, seconds | Standard | No | Linux, OpenWrt |
+| `health.cpu`, `health.memory`, `health.battery` | Number, percent | Standard | Yes | Linux, OpenWrt |
+| `health.load` | Number, load average | Standard | Yes | Linux, OpenWrt |
+| `health.disk` | Percent per mount | Standard | Yes | Linux, OpenWrt |
+| `health.temperature` | Celsius per sensor | Standard | Yes | Linux, OpenWrt |
+| `net.addresses` | Records: interface, address, kind | Standard | No | Linux, OpenWrt |
+| `net.dns` | List | Standard | No | Linux, OpenWrt |
+| `apps.host39` | Records: name, version | Standard | No | Linux, OpenWrt |
+| `containers.list` | Records: engine, name, image, state | Personal | No | Linux |
+| `router.hosts` | Records: name, address | Personal | No | OpenWrt |
+| `router.routes` | Records: target, gateway, interface | Personal | No | OpenWrt |
+| `router.leases` | Records: address, mac, hostname | Personal | No | OpenWrt |
+| `router.peers` | Records: interface, key, endpoint, handshake | Personal | No | OpenWrt |
+| `router.firewall` | Records: zone, input, output, forward | Personal | No | OpenWrt |
+
+Fields where a device lacks the hardware (battery, temperature) are simply not reported. Log sources (#36) and location (Android phase, a Sensitive class) add their ids when they are built. Anything without an id, such as call logs or file contents, cannot be sent.
+
+## Capabilities and Commands
+
+| Id | Arguments | Platforms |
+| --- | --- | --- |
+| `agent.update` | `version`: the release the signed manifest must name | Linux, OpenWrt |
+| `dns.servers` | `servers`: up to 8 addresses; empty goes back to the uplink's servers | OpenWrt |
+| `hosts.entries` | One change: `put` a name and address, or `remove` a name | OpenWrt |
+| `routes.static` | One change: `put` a target network, gateway and optional interface, or `remove` a target | OpenWrt |
+
+The hub builds a `Command` from an `Action`. The agent calls `Command::action` for the typed, validated action, then `DevicePolicy::permit` with the owner policy, which refuses in the order `read_only`, `policy.device_off`, `policy.owner_off`. `DevicePolicy::effective` gives the intersection of both layers that decides what the agent collects.
+
+## Tokens and Keys
+
+`Token` parses and prints `hq1.<id>.<secret>.<hub-pin>` (9, 16 and 32 bytes in unpadded base64url). `Debug` never prints the secret. `KeyHash` is the SHA-256 of a public key's Subject Public Key Info; `KeyHash::fingerprint` gives the first 100 bits in base32 as five groups of four characters (`ABCD-EFGH-IJKL-MNOP-QRST`), the string the agent prints and the portal shows for approval.
+
+## Tests
+
+`cargo test -p headquarter-protocol` (part of `make check`) round-trips every message, checks the JSON shapes, the versioned routes, unknown fields and ids, the catalog, policy intersection, token parsing and argument validation.
