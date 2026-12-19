@@ -271,6 +271,7 @@ impl DeviceService {
             address,
             supported: message.supported,
             device_policy: message.policy,
+            background: None,
             owner_policy: default_policy(token.platform, token.created_by == token.owner),
             ask: false,
             interval: DEFAULT_INTERVAL,

@@ -154,12 +154,45 @@ fn capabilities() {
             fields: BTreeSet::from([FieldId::Hostname]),
             capabilities: BTreeSet::new(),
         },
+        background: None,
         sent: 9,
     };
-    round_trip(&capabilities);
+    let json = round_trip(&capabilities);
+    assert!(json.get("background").is_none());
     assert_eq!(
         capabilities.validate(headquarter_protocol::Platform::Linux),
         Ok(())
+    );
+}
+
+#[test]
+fn background_limits_are_android_only() {
+    use headquarter_protocol::{Background, Bucket, Invalid, Platform};
+
+    let capabilities = Capabilities {
+        agent: "0.1.0".to_owned(),
+        supported: BTreeSet::from([CapabilityId::AgentUpdate]),
+        policy: DevicePolicy {
+            read_only: false,
+            unavailable: BTreeSet::from([FieldId::Lock]),
+            fields: BTreeSet::from([FieldId::Hostname]),
+            capabilities: BTreeSet::new(),
+        },
+        background: Some(Background {
+            bucket: Bucket::Restricted,
+            exempt: false,
+        }),
+        sent: 9,
+    };
+    let json = round_trip(&capabilities);
+    assert_eq!(
+        json["background"],
+        json!({ "bucket": "restricted", "exempt": false })
+    );
+    assert_eq!(capabilities.validate(Platform::Android), Ok(()));
+    assert_eq!(
+        capabilities.validate(Platform::Linux),
+        Err(Invalid::Background(Platform::Linux))
     );
 }
 

@@ -24,11 +24,13 @@ use crate::system::platform;
 use crate::uci;
 
 /// Where the agent looks for its config unless `--config` names another file: the UCI file on
-/// OpenWrt, the JSON file elsewhere.
+/// OpenWrt, the JSON file elsewhere. On Android every path is in the app's private storage
+/// (ADR-013), which the phone's user changes through the control provider.
 pub fn path() -> PathBuf {
     PathBuf::from(match platform() {
         Platform::OpenWrt => "/etc/config/headquarter-agent",
         Platform::Linux => "/etc/headquarter-agent/config.json",
+        Platform::Android => "/data/data/com.host39.headquarter/files/config.json",
     })
 }
 
@@ -64,7 +66,7 @@ pub struct Config {
     /// No capability runs, whatever `capabilities` lists.
     #[serde(default)]
     pub read_only: bool,
-    /// Offline buffer cap in bytes; 64 KiB on OpenWrt and 1 MiB elsewhere by default.
+    /// Offline buffer cap in bytes; 64 KiB on OpenWrt and Android and 1 MiB on Linux by default.
     #[serde(default)]
     pub buffer: Option<usize>,
     #[serde(default)]
@@ -78,11 +80,13 @@ pub struct Config {
 }
 
 /// `/var/lib/headquarter-agent`, or `/etc/headquarter-agent` on OpenWrt, where `/var` is in RAM
-/// and only `/etc` survives a reboot (and, through `keep.d`, a sysupgrade).
+/// and only `/etc` survives a reboot (and, through `keep.d`, a sysupgrade). On Android the app's
+/// `noBackupFilesDir`, which no backup or device-to-device transfer copies (ADR-013).
 fn state() -> PathBuf {
     PathBuf::from(match platform() {
         Platform::OpenWrt => "/etc/headquarter-agent",
         Platform::Linux => "/var/lib/headquarter-agent",
+        Platform::Android => "/data/data/com.host39.headquarter/no_backup",
     })
 }
 
@@ -91,6 +95,7 @@ fn spool() -> PathBuf {
     PathBuf::from(match platform() {
         Platform::OpenWrt => "/tmp/headquarter-agent",
         Platform::Linux => "/var/lib/headquarter-agent/update",
+        Platform::Android => "/data/data/com.host39.headquarter/cache/update",
     })
 }
 
@@ -99,6 +104,7 @@ fn updater() -> PathBuf {
     PathBuf::from(match platform() {
         Platform::OpenWrt => "/tmp/headquarter-agent-update",
         Platform::Linux => "/var/lib/headquarter-agent-update",
+        Platform::Android => "/data/data/com.host39.headquarter/cache/updater",
     })
 }
 
@@ -199,7 +205,8 @@ impl Config {
     /// The offline buffer cap in bytes.
     pub fn buffer(&self, platform: Platform) -> usize {
         self.buffer.unwrap_or(match platform {
-            Platform::OpenWrt => 64 * 1024,
+            // Routers have little RAM; a phone keeps the buffer in a file between runs (ADR-013).
+            Platform::OpenWrt | Platform::Android => 64 * 1024,
             Platform::Linux => 1024 * 1024,
         })
     }

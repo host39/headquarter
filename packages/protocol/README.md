@@ -12,8 +12,8 @@ Every route is a `POST` under `/agent/v1` on the device listener, with a JSON bo
 | --- | --- | --- |
 | `/agent/v1/enroll` | `Enroll`: token id and secret, platform, hostname, agent version, supported capabilities, device policy | `Enrolled`: device id, state, settings |
 | `/agent/v1/poll` | `Poll`: settings version held, and optionally a shorter `wait` when the agent's next report is due first | `PollAnswer`: state, current settings version, up to 16 commands |
-| `/agent/v1/settings` | none | `Settings`: version, report interval, wait, owner policy, hub key pins |
-| `/agent/v1/capabilities` | `Capabilities`: agent version, supported capabilities, device policy | 204 |
+| `/agent/v1/settings` | none | `Settings`: version, report interval, wait (0 for a phone, which polls once per report), owner policy, hub key pins |
+| `/agent/v1/capabilities` | `Capabilities`: agent version, supported capabilities, device policy, and on Android the background limits (App Standby bucket, battery exemption) | 204 |
 | `/agent/v1/reports` | `Report`: samples, each a time and values by field id | 204 |
 | `/agent/v1/results` | `Results`: one `CommandResult` per command (Applied, Failed with a reason, Refused with a reason id) | 204 |
 
@@ -23,7 +23,7 @@ A request for another protocol version gets 426 with `VersionMismatch { version 
 
 ## Releases
 
-`release` reads the signed release manifest of [ADR-012](../../docs/adr/012-agent-packaging-signing-and-updates.md). `Keys::builtin` holds the minisign public keys compiled in from `release.pub` (empty until the owner adds the release key, so nothing verifies); `Keys::verify` checks `release.json` against `release.json.minisig` (Ed25519 or the post-quantum SLH-DSA keys of minisign 0.12, never legacy signatures) and then the manifest: name, semantic version, safe unique file names, SHA-256 and size of each artifact. `newer` compares versions by semver precedence. The hub and the agent both use it.
+`release` reads the signed release manifest of [ADR-012](../../docs/adr/012-agent-packaging-signing-and-updates.md). `Keys::builtin` holds the minisign public keys compiled in from `release.pub` (empty until the owner adds the release key, so nothing verifies); `Keys::verify` checks `release.json` against `release.json.minisig` (Ed25519 or the post-quantum SLH-DSA keys of minisign 0.12, never legacy signatures) and then the manifest: name, semantic version, safe unique file names, SHA-256 and size of each artifact. Artifact kinds (`Package`) are `tarball`, `deb`, `apk` (OpenWrt) and `android` (one APK per ABI: `arm64-v8a`, `armeabi-v7a`, `x86_64` in `arch`). `newer` compares versions by semver precedence. The hub and the agent both use it.
 
 `limits` holds the shared numbers: body sizes, the gzip threshold, poll answer size, wait and interval bounds.
 
@@ -37,19 +37,23 @@ A request for another protocol version gets 426 with `VersionMismatch { version 
 
 ## Field Catalog
 
+`Platform` is `linux`, `openwrt` or `android`. Enrollment tokens bind a device to one, and a field or capability exists only on the platforms listed for it; elsewhere the hub shows it as Not Supported. A phone does not long poll (`Platform::long_polls`): its agent runs as a periodic job, so the hub sends it a wait of 0 and counts it Online for twice its report interval plus 15 seconds.
+
 Each `FieldId` has a category, a class, a kind with its unit, whether the hub may keep history, and the platforms it exists on (`FieldId::field`). `Value::check` validates a value against it. Standard fields start shared; Personal fields start shared only when the owner created the enrollment token (`Class::shared_by_default`).
 
 | Id | Kind | Class | History | Platforms |
 | --- | --- | --- | --- | --- |
-| `device.hostname`, `device.os`, `device.kernel`, `device.model` | Text | Standard | No | Linux, OpenWrt |
-| `device.uptime` | Number, seconds | Standard | No | Linux, OpenWrt |
-| `health.cpu`, `health.memory`, `health.battery` | Number, percent | Standard | Yes | Linux, OpenWrt |
+| `device.hostname`, `device.os`, `device.kernel`, `device.model` | Text | Standard | No | Linux, OpenWrt, Android |
+| `device.uptime` | Number, seconds | Standard | No | Linux, OpenWrt, Android |
+| `device.lock` | Text: `Secured` or `Not Secured` | Standard | No | Android |
+| `health.cpu` | Number, percent | Standard | Yes | Linux, OpenWrt |
+| `health.memory`, `health.battery` | Number, percent | Standard | Yes | Linux, OpenWrt, Android |
 | `health.load` | Number, load average | Standard | Yes | Linux, OpenWrt |
-| `health.disk` | Percent per mount | Standard | Yes | Linux, OpenWrt |
-| `health.temperature` | Celsius per sensor | Standard | Yes | Linux, OpenWrt |
-| `net.addresses` | Records: interface, address, kind | Standard | No | Linux, OpenWrt |
-| `net.dns` | List | Standard | No | Linux, OpenWrt |
-| `apps.host39` | Records: name, version | Standard | No | Linux, OpenWrt |
+| `health.disk` | Percent per mount | Standard | Yes | Linux, OpenWrt, Android |
+| `health.temperature` | Celsius per sensor | Standard | Yes | Linux, OpenWrt, Android |
+| `net.addresses` | Records: interface, address, kind | Standard | No | Linux, OpenWrt, Android |
+| `net.dns` | List | Standard | No | Linux, OpenWrt, Android |
+| `apps.host39` | Records: name, version | Standard | No | Linux, OpenWrt, Android |
 | `containers.list` | Records: engine, name, image, state | Personal | No | Linux |
 | `router.hosts` | Records: name, address | Personal | No | OpenWrt |
 | `router.routes` | Records: target, gateway, interface | Personal | No | OpenWrt |
@@ -57,13 +61,13 @@ Each `FieldId` has a category, a class, a kind with its unit, whether the hub ma
 | `router.peers` | Records: interface, key, endpoint, handshake | Personal | No | OpenWrt |
 | `router.firewall` | Records: zone, input, output, forward | Personal | No | OpenWrt |
 
-Fields where a device lacks the hardware (battery, temperature) are simply not reported. Log sources (#36) and location (Android phase, a Sensitive class) add their ids when they are built. Anything without an id, such as call logs or file contents, cannot be sent.
+Fields where a device lacks the hardware (battery, temperature) are simply not reported. Apps on Android cannot read a system-wide CPU or load source, so those fields are Not Supported there ([ADR-013](../../docs/adr/013-android-agent-without-ui.md)). Log sources (#36) add their ids when they are built. Anything without an id, such as location, call logs or file contents, cannot be sent; location would need an ADR change first (ADR-010).
 
 ## Capabilities and Commands
 
 | Id | Arguments | Platforms |
 | --- | --- | --- |
-| `agent.update` | `version`: the release the signed manifest must name | Linux, OpenWrt |
+| `agent.update` | `version`: the release the signed manifest must name | Linux, OpenWrt, Android |
 | `dns.servers` | `servers`: up to 8 addresses; empty goes back to the uplink's servers | OpenWrt |
 | `hosts.entries` | One change: `put` a name and address, or `remove` a name | OpenWrt |
 | `routes.static` | One change: `put` a target network, gateway and optional interface, or `remove` a target | OpenWrt |

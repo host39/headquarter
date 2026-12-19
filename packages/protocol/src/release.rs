@@ -43,7 +43,8 @@ pub struct Artifact {
     pub kind: Package,
     /// `x86_64`, `aarch64`, `armv7`, `mipsel` or `mips`.
     pub isa: String,
-    /// The Debian or OpenWrt package architecture; none for a tarball.
+    /// The Debian or OpenWrt package architecture, or the Android ABI (`arm64-v8a`,
+    /// `armeabi-v7a`, `x86_64`); none for a tarball.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arch: Option<String>,
     /// The Rust target the binary was built for.
@@ -60,7 +61,12 @@ pub enum Package {
     /// The binary with the systemd units and `install.sh`, installed by replacing the file.
     Tarball,
     Deb,
+    /// An OpenWrt package (apk-tools).
     Apk,
+    /// An Android app for one ABI, installed through `PackageInstaller` ([ADR-013]).
+    ///
+    /// [ADR-013]: https://github.com/host39/headquarter/blob/main/docs/adr/013-android-agent-without-ui.md
+    Android,
 }
 
 /// Why a release was not accepted.
@@ -160,13 +166,15 @@ impl Manifest {
     }
 
     /// The artifact of `kind` for `arch`: the ISA for a tarball, the package architecture for a
-    /// `.deb` or `.apk`.
+    /// `.deb` or OpenWrt `.apk`, the ABI for an Android app.
     pub fn artifact(&self, kind: Package, arch: &str) -> Option<&Artifact> {
         self.artifacts.iter().find(|artifact| {
             artifact.kind == kind
                 && match kind {
                     Package::Tarball => artifact.isa == arch,
-                    Package::Deb | Package::Apk => artifact.arch.as_deref() == Some(arch),
+                    Package::Deb | Package::Apk | Package::Android => {
+                        artifact.arch.as_deref() == Some(arch)
+                    }
                 }
         })
     }

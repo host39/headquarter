@@ -30,6 +30,8 @@ pub enum Invalid {
     Unavailable(FieldId),
     #[error("capability {0} does not exist on {1}")]
     CapabilityPlatform(CapabilityId, Platform),
+    #[error("{0} reports no background limits")]
+    Background(Platform),
     #[error("a read-only device allows no capability")]
     ReadOnly,
     #[error("enrollment token is malformed")]

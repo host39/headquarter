@@ -1,8 +1,8 @@
 //! The field catalog and the write capabilities of the first release ([ADR-010]).
 //!
 //! A value can travel only under a [`FieldId`], so anything without an id here (call logs,
-//! contacts, browsing history, file contents) cannot be sent. Log sources arrive with #36 and
-//! location with the Android phase; each adds its ids here.
+//! contacts, browsing history, file contents, location) cannot be sent. Log sources arrive with
+//! #36 and add their ids here.
 //!
 //! [ADR-010]: https://github.com/host39/headquarter/blob/main/docs/adr/010-consent-and-permission-model.md
 
@@ -13,12 +13,29 @@ ids! {
     pub enum Platform {
         Linux => "linux",
         OpenWrt => "openwrt",
+        /// A phone or tablet: the agent runs in the background of an app ([ADR-013]).
+        ///
+        /// [ADR-013]: https://github.com/host39/headquarter/blob/main/docs/adr/013-android-agent-without-ui.md
+        Android => "android",
     }
 }
 
-const ALL: &[Platform] = &[Platform::Linux, Platform::OpenWrt];
+impl Platform {
+    /// Whether the agent long polls. A phone polls with a wait of 0 at its report cadence instead,
+    /// since the system runs it as a periodic job ([ADR-013]).
+    ///
+    /// [ADR-013]: https://github.com/host39/headquarter/blob/main/docs/adr/013-android-agent-without-ui.md
+    pub const fn long_polls(self) -> bool {
+        !matches!(self, Self::Android)
+    }
+}
+
+const ALL: &[Platform] = &[Platform::Linux, Platform::OpenWrt, Platform::Android];
+/// Where a system-wide CPU and load source exists: apps on Android cannot read `/proc/stat`.
+const UNIX: &[Platform] = &[Platform::Linux, Platform::OpenWrt];
 const LINUX: &[Platform] = &[Platform::Linux];
 const OPENWRT: &[Platform] = &[Platform::OpenWrt];
+const ANDROID: &[Platform] = &[Platform::Android];
 
 /// The group a field is listed under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +127,7 @@ ids! {
         Kernel => "device.kernel",
         Model => "device.model",
         Uptime => "device.uptime",
+        Lock => "device.lock",
         Cpu => "health.cpu",
         Memory => "health.memory",
         Load => "health.load",
@@ -141,10 +159,11 @@ impl FieldId {
                 (Device, Standard, Text, false, ALL)
             }
             Self::Uptime => (Device, Standard, Number(Seconds), false, ALL),
-            Self::Cpu | Self::Memory | Self::Battery => {
-                (Health, Standard, Number(Percent), true, ALL)
-            }
-            Self::Load => (Health, Standard, Number(Load), true, ALL),
+            // `Secured` when a PIN, pattern, password or SIM lock is set, else `Not Secured`.
+            Self::Lock => (Device, Standard, Text, false, ANDROID),
+            Self::Cpu => (Health, Standard, Number(Percent), true, UNIX),
+            Self::Memory | Self::Battery => (Health, Standard, Number(Percent), true, ALL),
+            Self::Load => (Health, Standard, Number(Load), true, UNIX),
             Self::Disk => (Health, Standard, Gauges(Percent), true, ALL),
             Self::Temperature => (Health, Standard, Gauges(Celsius), true, ALL),
             Self::Addresses => (

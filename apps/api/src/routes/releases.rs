@@ -54,6 +54,7 @@ fn release_dto(release: Release, latest: bool) -> ReleaseDto {
                 Package::Tarball => ReleasePackage::Tarball,
                 Package::Deb => ReleasePackage::Deb,
                 Package::Apk => ReleasePackage::Apk,
+                Package::Android => ReleasePackage::Android,
             },
             isa: artifact.isa.clone(),
             arch: artifact.arch.clone(),

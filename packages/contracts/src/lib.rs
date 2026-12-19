@@ -19,8 +19,9 @@ pub mod telemetry;
 pub use crate::activity::ActivityDto;
 pub use crate::commands::{CommandDto, CommandState, CreateCommandRequest};
 pub use crate::devices::{
-    CreateEnrollmentTokenRequest, CreatedEnrollmentTokenDto, DeviceDetailsDto, DeviceDto,
-    DevicePlatform, DeviceState, EnrollmentTokenDto, HubKeyDto, TokenExpiry, UpdateDeviceRequest,
+    BackgroundDto, CreateEnrollmentTokenRequest, CreatedEnrollmentTokenDto, DeviceDetailsDto,
+    DeviceDto, DevicePlatform, DeviceState, EnrollmentTokenDto, HubKeyDto, StandbyBucket,
+    TokenExpiry, UpdateDeviceRequest,
 };
 pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;

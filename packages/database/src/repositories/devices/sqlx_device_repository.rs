@@ -11,7 +11,7 @@ use headquarter_core::{
     PaginatedResult,
 };
 use headquarter_protocol::{
-    CapabilityId, DevicePolicy, FieldId, KeyHash, Platform, Policy, TokenId,
+    Background, CapabilityId, DevicePolicy, FieldId, KeyHash, Platform, Policy, TokenId,
 };
 use sqlx::types::Json;
 use sqlx::{Postgres, Transaction};
@@ -22,8 +22,8 @@ use crate::types::DbPool;
 const DEVICE_COLUMNS: &str = "created_at, updated_at, last_seen_at, approved_at, archived_at, \
      rotation_requested_at, key_conflict_at, settings_version, settings_seen, revision, id, \
      owner_id, replaces, read_only, ask_before_change, state, platform, name, hostname, agent_version, address, \
-     key_hash, next_key_hash, supported, device_policy, owner_policy, report_interval, \
-     field_history";
+     key_hash, next_key_hash, supported, device_policy, background, owner_policy, \
+     report_interval, field_history";
 
 const TOKEN_COLUMNS: &str = "created_at, expires_at, used_at, created_by, owner_id, replaces, \
      read_only, require_approval, id, platform, name, secret_hash";
@@ -75,6 +75,7 @@ struct DeviceRow {
     next_key_hash: Option<Vec<u8>>,
     supported: Vec<String>,
     device_policy: Json<DevicePolicy>,
+    background: Option<Json<Background>>,
     owner_policy: Json<Policy>,
     report_interval: i32,
     field_history: Json<BTreeMap<String, u16>>,
@@ -102,6 +103,7 @@ impl TryFrom<DeviceRow> for Device {
                 .map(|id| CapabilityId::parse(id).ok_or_else(|| invalid("devices.supported")))
                 .collect::<DomainResult<_>>()?,
             device_policy: row.device_policy.0,
+            background: row.background.map(|background| background.0),
             owner_policy: row.owner_policy.0,
             ask: row.ask_before_change,
             interval: u32::try_from(row.report_interval)
@@ -277,7 +279,7 @@ async fn write(
          archived_at = $6, revision = $2, owner_id = $7, replaces = $8, read_only = $9, \
          state = $10, name = $11, hostname = $12, agent_version = $13, address = $14, \
          key_hash = $15, next_key_hash = $16, supported = $17, device_policy = $18, \
-         rotation_requested_at = $19, key_conflict_at = $20 \
+         rotation_requested_at = $19, key_conflict_at = $20, background = $21 \
          WHERE id = $1 AND revision = $2 - 1",
     )
     .bind(device.id)
@@ -300,6 +302,7 @@ async fn write(
     .bind(Json(&device.device_policy))
     .bind(device.rotation_requested_at)
     .bind(device.key_conflict_at)
+    .bind(device.background.map(Json))
     .execute(&mut **tx)
     .await
     .map_err(failed(key))?;
@@ -841,7 +844,7 @@ mod tests {
         ReleaseRepository, SystemClock,
     };
     use headquarter_protocol::{
-        Action, CommandResult, FieldId, Manifest, Outcome, Rotate, Token, Update,
+        Action, Bucket, CommandResult, FieldId, Manifest, Outcome, Rotate, Token, Update,
     };
 
     use super::*;
@@ -1204,6 +1207,36 @@ mod tests {
         };
         assert!(setup.repository.update(&renamed, &[]).await?);
         assert!(!setup.repository.update(&other, &[]).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres: run `make test-db`"]
+    async fn a_phone_keeps_its_background_limits() -> Result<(), BoxError> {
+        let setup = setup().await?;
+        let input = NewToken {
+            name: Some("Phone".to_owned()),
+            platform: Some(Platform::Android),
+            require_approval: Some(false),
+            ..NewToken::default()
+        };
+        let token = setup.service.create_token(&setup.admin, input).await?.0;
+        let mut message = enroll(&token, key());
+        message.message.platform = Platform::Android;
+        message.message.policy.fields = [FieldId::Lock, FieldId::Battery].into();
+        let phone = setup.service.enroll(message).await?;
+        assert_eq!(phone.platform, Platform::Android);
+        let limited = Device {
+            background: Some(Background {
+                bucket: Bucket::Restricted,
+                exempt: false,
+            }),
+            revision: phone.revision + 1,
+            ..phone
+        };
+        assert!(setup.repository.update(&limited, &[]).await?);
+        let stored = setup.repository.get(limited.id).await?.expect("stored");
+        assert_eq!(stored.background, limited.background);
         Ok(())
     }
 

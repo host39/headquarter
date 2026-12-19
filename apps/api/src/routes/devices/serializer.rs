@@ -1,13 +1,13 @@
 //! Maps device entities to the wire contracts and wire values to domain types.
 
 use headquarter_contracts::{
-    DeviceDetailsDto, DeviceDto, DevicePlatform, DeviceState as StateDto, EnrollmentTokenDto,
-    TokenExpiry,
+    BackgroundDto, DeviceDetailsDto, DeviceDto, DevicePlatform, DeviceState as StateDto,
+    EnrollmentTokenDto, StandbyBucket, TokenExpiry,
 };
 use headquarter_core::{
     Caller, Device, DeviceState, DomainError, DomainResult, EnrollmentToken, Expiry, Release,
 };
-use headquarter_protocol::Platform;
+use headquarter_protocol::{Background, Bucket, Platform};
 use uuid::Uuid;
 
 /// `latest` is the newest agent release on the hub, for Needs Update.
@@ -25,6 +25,7 @@ pub fn device(
         fingerprint: device.key.fingerprint(),
         key_rotation_requested_at: device.rotation_requested_at.map(|at| at.to_rfc3339()),
         key_conflict_at: device.key_conflict_at.map(|at| at.to_rfc3339()),
+        background: device.background.map(background),
     });
     DeviceDto {
         id: device.id.to_string(),
@@ -59,10 +60,25 @@ pub fn token(token: EnrollmentToken) -> EnrollmentTokenDto {
     }
 }
 
+fn background(background: Background) -> BackgroundDto {
+    BackgroundDto {
+        bucket: match background.bucket {
+            Bucket::Exempted => StandbyBucket::Exempted,
+            Bucket::Active => StandbyBucket::Active,
+            Bucket::WorkingSet => StandbyBucket::WorkingSet,
+            Bucket::Frequent => StandbyBucket::Frequent,
+            Bucket::Rare => StandbyBucket::Rare,
+            Bucket::Restricted => StandbyBucket::Restricted,
+        },
+        exempt: background.exempt,
+    }
+}
+
 fn platform(platform: Platform) -> DevicePlatform {
     match platform {
         Platform::Linux => DevicePlatform::Linux,
         Platform::OpenWrt => DevicePlatform::OpenWrt,
+        Platform::Android => DevicePlatform::Android,
     }
 }
 
@@ -70,6 +86,7 @@ pub fn to_platform(platform: DevicePlatform) -> Platform {
     match platform {
         DevicePlatform::Linux => Platform::Linux,
         DevicePlatform::OpenWrt => Platform::OpenWrt,
+        DevicePlatform::Android => Platform::Android,
     }
 }
 

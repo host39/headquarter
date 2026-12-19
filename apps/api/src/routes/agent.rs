@@ -198,8 +198,8 @@ async fn enroll(
 }
 
 /// The long poll: answers at once when the agent's settings are behind or a key rotation is due,
-/// otherwise when the wait ends (the hub's, or the agent's own when shorter), an administrator changes the device (a revoked device gets 403),
-/// or a newer poll arrives.
+/// otherwise when the wait ends (the hub's, or the agent's own when shorter), an administrator
+/// changes the device (a revoked device gets 403), or a newer poll arrives.
 async fn poll(
     State(state): State<AgentState>,
     Extension(peer): Extension<Peer>,
@@ -213,10 +213,10 @@ async fn poll(
     if ready {
         return Ok(Json(answer));
     }
-    // The agent may ask for a shorter wait when its next report is due first.
-    let wait = message
-        .wait
-        .map_or(state.agent.wait(), |wait| wait.min(state.agent.wait()));
+    // The agent may ask for a shorter wait when its next report is due first. A phone gets no
+    // wait at all (ADR-013).
+    let hub = device.wait(state.agent.wait());
+    let wait = message.wait.map_or(hub, |wait| wait.min(hub));
     let wait = Duration::from_secs(u64::from(wait));
     tokio::select! {
         () = woken => {}

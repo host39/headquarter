@@ -339,6 +339,7 @@ impl Agent {
             agent: VERSION.to_owned(),
             supported: self.modules.capabilities(self.platform),
             policy: self.policy.clone(),
+            background: None,
             sent: now(),
         };
         self.request(paths::CAPABILITIES, encode(&message), REQUEST_TIMEOUT)?;
@@ -545,6 +546,8 @@ impl Agent {
                 .map(drop),
                 // The `.path` unit starts the update unit when the request appears.
                 Platform::Linux => Ok(()),
+                // Not reached: `Install::detect` refuses Android, where the app updates itself.
+                Platform::Android => Err("Android updates go through the app".to_owned()),
             });
         match handed {
             Ok(()) => {

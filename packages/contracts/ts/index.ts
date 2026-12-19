@@ -3,6 +3,7 @@
 // satisfy its generated type, so drift fails `make type-check`.
 
 import type { ActivityDto } from "@contracts/generated/ActivityDto";
+import type { BackgroundDto } from "@contracts/generated/BackgroundDto";
 import type { CommandDto } from "@contracts/generated/CommandDto";
 import type { CommandState } from "@contracts/generated/CommandState";
 import type { CreateCommandRequest } from "@contracts/generated/CreateCommandRequest";
@@ -32,6 +33,7 @@ import type { SharingCapabilityDto } from "@contracts/generated/SharingCapabilit
 import type { SharingDto } from "@contracts/generated/SharingDto";
 import type { SharingFieldChange } from "@contracts/generated/SharingFieldChange";
 import type { SharingFieldDto } from "@contracts/generated/SharingFieldDto";
+import type { StandbyBucket } from "@contracts/generated/StandbyBucket";
 import type { TelemetryDto } from "@contracts/generated/TelemetryDto";
 import type { TelemetryFieldDto } from "@contracts/generated/TelemetryFieldDto";
 import type { TelemetryHistoryDto } from "@contracts/generated/TelemetryHistoryDto";
@@ -42,6 +44,7 @@ import type { UpdateSharingRequest } from "@contracts/generated/UpdateSharingReq
 import { z } from "zod";
 
 export type { ActivityDto } from "@contracts/generated/ActivityDto";
+export type { BackgroundDto } from "@contracts/generated/BackgroundDto";
 export type { CommandDto } from "@contracts/generated/CommandDto";
 export type { CommandState } from "@contracts/generated/CommandState";
 export type { CreateCommandRequest } from "@contracts/generated/CreateCommandRequest";
@@ -74,6 +77,7 @@ export type { SharingCapabilityDto } from "@contracts/generated/SharingCapabilit
 export type { SharingDto } from "@contracts/generated/SharingDto";
 export type { SharingFieldChange } from "@contracts/generated/SharingFieldChange";
 export type { SharingFieldDto } from "@contracts/generated/SharingFieldDto";
+export type { StandbyBucket } from "@contracts/generated/StandbyBucket";
 export type { TelemetryDto } from "@contracts/generated/TelemetryDto";
 export type { TelemetryFieldDto } from "@contracts/generated/TelemetryFieldDto";
 export type { TelemetryHistoryDto } from "@contracts/generated/TelemetryHistoryDto";
@@ -122,7 +126,22 @@ export function detailsResponseSchema<T extends z.ZodType>(data: T) {
 export const devicePlatformSchema = z.enum([
   "linux",
   "openwrt",
+  "android",
 ]) satisfies z.ZodType<DevicePlatform>;
+
+export const standbyBucketSchema = z.enum([
+  "exempted",
+  "active",
+  "working_set",
+  "frequent",
+  "rare",
+  "restricted",
+]) satisfies z.ZodType<StandbyBucket>;
+
+export const backgroundSchema = z.object({
+  bucket: standbyBucketSchema,
+  exempt: z.boolean(),
+}) satisfies z.ZodType<BackgroundDto>;
 
 export const deviceStateSchema = z.enum([
   "pending",
@@ -169,6 +188,7 @@ export const deviceDetailsSchema = z.object({
   fingerprint: z.string(),
   keyRotationRequestedAt: z.iso.datetime({ offset: true }).nullable(),
   keyConflictAt: z.iso.datetime({ offset: true }).nullable(),
+  background: backgroundSchema.nullable(),
 }) satisfies z.ZodType<DeviceDetailsDto>;
 
 export const deviceSchema = z.object({
@@ -200,6 +220,7 @@ export const releasePackageSchema = z.enum([
   "tarball",
   "deb",
   "apk",
+  "android",
 ]) satisfies z.ZodType<ReleasePackage>;
 
 export const releaseArtifactSchema = z.object({
