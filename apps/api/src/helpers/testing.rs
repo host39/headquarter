@@ -8,7 +8,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use headquarter_core::testing::{FixedClock, MemoryDevices, MemoryHubKeys};
-use headquarter_core::{DeviceService, Environment, LogLevel};
+use headquarter_core::{DeviceService, Environment, LogLevel, TelemetryService};
 use headquarter_database::{DbConfig, DbSsl};
 use headquarter_middleware::{AuthConfig, RsAuth};
 use headquarter_protocol::KeyHash;
@@ -69,26 +69,42 @@ pub async fn auth() -> RsAuth {
 /// The pin every test token carries.
 pub const PIN: KeyHash = KeyHash([5; 32]);
 
-/// The device service on an in-memory repository and a fixed clock.
-pub fn devices() -> DeviceService {
-    DeviceService::new(
-        Arc::new(MemoryDevices::default()),
-        Arc::new(FixedClock::new()),
-        Arc::new(MemoryHubKeys::new(PIN)),
-    )
+/// The device and telemetry services on one in-memory repository and a fixed clock.
+#[derive(Clone)]
+pub struct Services {
+    pub devices: DeviceService,
+    pub telemetry: TelemetryService,
+    pub repository: Arc<MemoryDevices>,
+    pub clock: Arc<FixedClock>,
+}
+
+pub fn services() -> Services {
+    let repository = Arc::new(MemoryDevices::default());
+    let clock = Arc::new(FixedClock::new());
+    Services {
+        devices: DeviceService::new(
+            repository.clone(),
+            clock.clone(),
+            Arc::new(MemoryHubKeys::new(PIN)),
+        ),
+        telemetry: TelemetryService::new(repository.clone(), repository.clone(), clock.clone(), 45),
+        repository,
+        clock,
+    }
 }
 
 pub fn build(config: AppConfig, auth: RsAuth) -> Router {
-    with_services(config, auth, devices())
+    with_services(config, auth, services())
 }
 
-pub fn with_services(config: AppConfig, auth: RsAuth, devices: DeviceService) -> Router {
+pub fn with_services(config: AppConfig, auth: RsAuth, services: Services) -> Router {
     let db = headquarter_database::create_pool(&config.db);
     create_app(AppDependencies {
         config,
         db,
         auth,
-        devices,
+        devices: services.devices,
+        telemetry: services.telemetry,
         polls: Arc::default(),
     })
 }

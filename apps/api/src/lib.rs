@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::middleware::from_fn;
-use headquarter_core::{AgentService, DeviceService};
+use headquarter_core::{AgentService, DeviceService, TelemetryService};
 use headquarter_database::DbPool;
 use headquarter_middleware::{
     CorsOptions, RsAuth, cors, not_found, request_id, request_logger, security_headers,
@@ -27,6 +27,7 @@ pub struct AppDependencies {
     pub db: DbPool,
     pub auth: RsAuth,
     pub devices: DeviceService,
+    pub telemetry: TelemetryService,
     pub polls: Arc<Polls>,
 }
 
@@ -36,6 +37,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         db,
         auth,
         devices,
+        telemetry,
         polls,
     } = dependencies;
 
@@ -47,6 +49,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         config: Arc::new(config),
         db,
         devices,
+        telemetry,
         polls,
     };
 
@@ -65,6 +68,11 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
 
 /// The device listener's app. It shares `polls` with [`create_app`], so administrator actions
 /// reach held polls.
-pub fn create_device_app(agent: AgentService, devices: DeviceService, polls: Arc<Polls>) -> Router {
-    routes::agent::router(AgentState::new(agent, devices, polls))
+pub fn create_device_app(
+    agent: AgentService,
+    devices: DeviceService,
+    telemetry: TelemetryService,
+    polls: Arc<Polls>,
+) -> Router {
+    routes::agent::router(AgentState::new(agent, devices, telemetry, polls))
 }

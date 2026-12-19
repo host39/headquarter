@@ -11,7 +11,11 @@ ownerId: string | null, readOnly: boolean,
 /**
  * For a pending replacement: the device whose record it takes over once approved.
  */
-replaces: string | null, createdAt: string, updatedAt: string, lastSeenAt: string, approvedAt: string | null, 
+replaces: string | null, createdAt: string, updatedAt: string, lastSeenAt: string, 
+/**
+ * A request within the last 105 seconds (twice the long poll wait plus 15 seconds).
+ */
+online: boolean, approvedAt: string | null, 
 /**
  * When the device was rejected or revoked.
  */

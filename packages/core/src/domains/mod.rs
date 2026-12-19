@@ -4,3 +4,4 @@
 //! domain's public API from `lib.rs`.
 
 pub mod devices;
+pub mod telemetry;

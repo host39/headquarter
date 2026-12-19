@@ -1,6 +1,7 @@
 -- create_devices: apply. Order columns per .claude/rules/postgres-column-alignment.md.
 -- Devices, their enrollment tokens and the audit log (ADR-009, ADR-010). The settings columns
--- are written only by the agent's requests and by hub key rotations, never by full-row updates.
+-- are written only by the agent's requests, hub key rotations and sharing changes, never by
+-- full-row updates.
 
 CREATE TABLE devices (
   created_at    timestamptz NOT NULL,
@@ -17,6 +18,8 @@ CREATE TABLE devices (
   settings_version bigint   NOT NULL CHECK (settings_version > 0),
   settings_seen bigint      NOT NULL CHECK (settings_seen >= 0),
   revision      integer     NOT NULL,
+  -- Seconds between reports, set by the owner (ADR-008 limits).
+  report_interval integer   NOT NULL CHECK (report_interval BETWEEN 60 AND 86400),
   id            uuid        PRIMARY KEY,
   -- Cleared when the owner's account is deleted, until an administrator assigns a new owner.
   owner_id      uuid        REFERENCES auth.users (id) ON DELETE SET NULL,
@@ -39,6 +42,8 @@ CREATE TABLE devices (
   -- The agent's local policy (the ceiling) and the owner policy, as protocol JSON (ADR-010).
   device_policy jsonb       NOT NULL,
   owner_policy  jsonb       NOT NULL,
+  -- Days of history kept per field id (7, 30 or 90); a field left out keeps its latest value only.
+  field_history jsonb       NOT NULL,
   CHECK (replaces IS NULL OR state = 'pending'),
   CHECK (next_key_hash IS NULL OR rotation_requested_at IS NOT NULL),
   CHECK ((archived_at IS NOT NULL) = (state IN ('rejected', 'revoked')))

@@ -1,0 +1,28 @@
+meta {
+  name: 05-00 Telemetry Needs a Session
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/devices/00000000-0000-0000-0000-000000000000/telemetry
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-telemetry
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-telemetry
+}
+
+docs {
+  **Endpoint:** `GET /api/v1/devices/{deviceId}/telemetry`
+
+  **This test verifies:** a device's telemetry refuses a signed-out guest with `401` and the shared error envelope.
+}

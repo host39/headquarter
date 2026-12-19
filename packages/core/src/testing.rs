@@ -1,17 +1,18 @@
 //! In-memory fakes of the ports and a fixed clock, for tests here and in other crates (feature
 //! `testing`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use chrono::{DateTime, TimeDelta, TimeZone, Utc};
-use headquarter_protocol::{KeyHash, TokenId};
+use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Utc};
+use headquarter_protocol::{FieldId, KeyHash, TokenId};
 use uuid::Uuid;
 
 use crate::domains::devices::{
-    Announcement, Audit, Device, DeviceQuery, DeviceRepository, Enrollment, EnrollmentToken,
+    Announcement, Audit, Device, DeviceQuery, DeviceRepository, Enrollment, EnrollmentToken, Forget,
 };
+use crate::domains::telemetry::{Bucket, Point, Reading, Series, Stored, TelemetryRepository};
 use crate::ports::clock::Clock;
 use crate::ports::hub_keys::{HubKeys, Pins};
 use crate::shared::errors::{BoxError, DomainResult};
@@ -53,10 +54,13 @@ struct Store {
     devices: HashMap<Uuid, Device>,
     retired: HashSet<KeyHash>,
     audit: Vec<Audit>,
+    readings: HashMap<(Uuid, FieldId), Reading>,
+    points: Vec<(Uuid, Point)>,
 }
 
-/// [`DeviceRepository`] in memory, with the same transaction and revision rules as Postgres.
-/// Owners are not checked against accounts.
+/// [`DeviceRepository`] and [`TelemetryRepository`] in memory, with the same transaction and
+/// revision rules as Postgres. Owners are not checked against accounts. Rollups are computed
+/// from the raw samples when read, which are never dropped.
 #[derive(Default)]
 pub struct MemoryDevices(Mutex<Store>);
 
@@ -74,6 +78,26 @@ impl MemoryDevices {
     /// Whether `key` may never enroll again.
     pub fn retired(&self, key: KeyHash) -> bool {
         self.store().retired.contains(&key)
+    }
+
+    /// The device's stored readings, by field.
+    pub fn readings(&self, id: Uuid) -> BTreeMap<FieldId, Reading> {
+        self.store()
+            .readings
+            .iter()
+            .filter(|((device, _), _)| *device == id)
+            .map(|((_, field), reading)| (*field, reading.clone()))
+            .collect()
+    }
+
+    /// The device's stored raw samples, in the order they were stored.
+    pub fn points(&self, id: Uuid) -> Vec<Point> {
+        self.store()
+            .points
+            .iter()
+            .filter(|(device, _)| *device == id)
+            .map(|(_, point)| point.clone())
+            .collect()
     }
 
     fn store(&self) -> std::sync::MutexGuard<'_, Store> {
@@ -102,15 +126,28 @@ impl Store {
                 .any(|device| device.key == key || device.next_key == Some(key))
     }
 
-    /// Stores `device` like the Postgres `UPDATE`, which leaves the settings versions alone.
+    /// Stores `device` like the Postgres `UPDATE`, which leaves the settings versions and what
+    /// the device shares alone.
     fn write(&mut self, device: &Device) {
         let stored = &self.devices[&device.id];
         let device = Device {
             settings: stored.settings,
             settings_seen: stored.settings_seen,
+            owner_policy: stored.owner_policy.clone(),
+            interval: stored.interval,
+            history: stored.history.clone(),
             ..device.clone()
         };
         self.devices.insert(device.id, device);
+    }
+
+    fn forget(&mut self, id: Uuid, forget: &Forget) {
+        self.readings
+            .retain(|(device, field), _| *device != id || !forget.fields.contains(field));
+        self.points.retain(|(device, point)| {
+            *device != id
+                || !(forget.fields.contains(&point.field) || forget.history.contains(&point.field))
+        });
     }
 }
 
@@ -211,6 +248,29 @@ impl DeviceRepository for MemoryDevices {
         Ok(true)
     }
 
+    async fn share(
+        &self,
+        device: &Device,
+        forget: &Forget,
+        audits: &[Audit],
+    ) -> DomainResult<bool> {
+        let mut store = self.store();
+        if !store.current(device) {
+            return Ok(false);
+        }
+        let settings = store.devices[&device.id].settings + 1;
+        store.devices.insert(
+            device.id,
+            Device {
+                settings,
+                ..device.clone()
+            },
+        );
+        store.forget(device.id, forget);
+        store.audit.extend_from_slice(audits);
+        Ok(true)
+    }
+
     async fn replace(
         &self,
         pending: &Device,
@@ -235,6 +295,8 @@ impl DeviceRepository for MemoryDevices {
             return Ok(false);
         }
         store.devices.remove(&device.id);
+        store.readings.retain(|(id, _), _| *id != device.id);
+        store.points.retain(|(id, _)| *id != device.id);
         // Deleting a device deletes the pending enrollments that would replace it.
         store
             .devices
@@ -321,6 +383,124 @@ impl DeviceRepository for MemoryDevices {
             .collect();
         behind.sort();
         Ok(behind)
+    }
+}
+
+#[async_trait]
+impl TelemetryRepository for MemoryDevices {
+    async fn store(
+        &self,
+        device: &Device,
+        readings: &[Reading],
+        points: &[Point],
+    ) -> DomainResult<Stored> {
+        let mut store = self.store();
+        if store.devices.get(&device.id).map(|stored| stored.revision) != Some(device.revision) {
+            return Ok(Stored::Changed);
+        }
+        for reading in readings {
+            let key = (device.id, reading.field);
+            if store
+                .readings
+                .get(&key)
+                .is_none_or(|stored| stored.sampled_at <= reading.sampled_at)
+            {
+                store.readings.insert(key, reading.clone());
+            }
+        }
+        for point in points {
+            let duplicate = store.points.iter().any(|(id, stored)| {
+                *id == device.id
+                    && stored.field == point.field
+                    && stored.instance == point.instance
+                    && stored.time == point.time
+            });
+            if !duplicate {
+                store.points.push((device.id, point.clone()));
+            }
+        }
+        Ok(Stored::Stored)
+    }
+
+    async fn readings(&self, device: Uuid) -> DomainResult<Vec<Reading>> {
+        Ok(self.readings(device).into_values().collect())
+    }
+
+    async fn raw(
+        &self,
+        device: Uuid,
+        field: FieldId,
+        from: DateTime<Utc>,
+    ) -> DomainResult<Vec<Series>> {
+        Ok(self.series(device, field, from, |point| point.time))
+    }
+
+    async fn rollups(
+        &self,
+        device: Uuid,
+        field: FieldId,
+        from: DateTime<Utc>,
+        hours: u32,
+    ) -> DomainResult<Vec<Series>> {
+        let width = i64::from(hours) * 3600;
+        Ok(self.series(device, field, from, |point| {
+            let seconds = point.time.timestamp();
+            DateTime::from_timestamp(seconds - seconds.rem_euclid(width), 0).expect("in range")
+        }))
+    }
+
+    async fn prepare(&self, _from: NaiveDate, _to: NaiveDate) -> DomainResult<()> {
+        Ok(())
+    }
+
+    async fn drop_before(&self, _day: NaiveDate) -> DomainResult<u64> {
+        Ok(0)
+    }
+
+    async fn roll_up(&self, _since: DateTime<Utc>) -> DomainResult<u64> {
+        Ok(0)
+    }
+
+    async fn expire(&self, _now: DateTime<Utc>) -> DomainResult<u64> {
+        Ok(0)
+    }
+}
+
+impl MemoryDevices {
+    /// The stored samples of `field` from `from` on, grouped per instance by `bucket`.
+    fn series(
+        &self,
+        device: Uuid,
+        field: FieldId,
+        from: DateTime<Utc>,
+        bucket: impl Fn(&Point) -> DateTime<Utc>,
+    ) -> Vec<Series> {
+        let mut groups: BTreeMap<String, BTreeMap<DateTime<Utc>, Vec<f64>>> = BTreeMap::new();
+        for point in self.points(device) {
+            if point.field == field && point.time >= from {
+                groups
+                    .entry(point.instance.clone())
+                    .or_default()
+                    .entry(bucket(&point))
+                    .or_default()
+                    .push(point.value);
+            }
+        }
+        groups
+            .into_iter()
+            .map(|(instance, buckets)| Series {
+                instance,
+                points: buckets
+                    .into_iter()
+                    .map(|(start, values)| Bucket {
+                        start,
+                        minimum: values.iter().copied().fold(f64::INFINITY, f64::min),
+                        maximum: values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                        average: values.iter().sum::<f64>() / values.len() as f64,
+                    })
+                    .collect(),
+            })
+            .collect()
     }
 }
 

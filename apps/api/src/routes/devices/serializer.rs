@@ -10,7 +10,7 @@ use headquarter_core::{
 use headquarter_protocol::Platform;
 use uuid::Uuid;
 
-pub fn device(device: Device, caller: &Caller) -> DeviceDto {
+pub fn device(device: Device, caller: &Caller, online: bool) -> DeviceDto {
     let details = device.details_visible_to(caller).then(|| DeviceDetailsDto {
         hostname: device.hostname.clone(),
         agent_version: device.agent.clone(),
@@ -30,6 +30,7 @@ pub fn device(device: Device, caller: &Caller) -> DeviceDto {
         created_at: device.created_at.to_rfc3339(),
         updated_at: device.updated_at.to_rfc3339(),
         last_seen_at: device.last_seen_at.to_rfc3339(),
+        online,
         approved_at: device.approved_at.map(|at| at.to_rfc3339()),
         archived_at: device.archived_at.map(|at| at.to_rfc3339()),
         details,

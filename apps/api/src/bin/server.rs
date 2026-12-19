@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use headquarter_api::AppConfig;
-use headquarter_api::helpers::bootstrap::{ApiContext, purge};
+use headquarter_api::helpers::bootstrap::{self, ApiContext, purge};
 use headquarter_api::helpers::listener;
 use headquarter_core::BoxError;
 use headquarter_database::operations::migrate;
@@ -64,6 +64,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         db,
         auth,
         devices,
+        telemetry,
     } = context;
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
     let agents = agents(&config, tls, device_app).await?;
@@ -75,6 +76,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     );
 
     let cleanup = tokio::spawn(purge(auth, devices));
+    let jobs = tokio::spawn(bootstrap::telemetry(telemetry));
     // The peer address feeds RSAuth's per-IP limits and `AUTH_TRUSTED_PROXIES`.
     let served = axum::serve(
         listener,
@@ -83,6 +85,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     .with_graceful_shutdown(shutdown())
     .await;
     cleanup.abort();
+    jobs.abort();
     agents.abort();
     served?;
 

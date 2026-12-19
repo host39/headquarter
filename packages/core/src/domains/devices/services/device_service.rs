@@ -7,12 +7,14 @@
 
 use std::sync::Arc;
 
+use headquarter_protocol::limits::DEFAULT_INTERVAL;
 use headquarter_protocol::{KeyHash, Platform, Secret, Token, TokenId};
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::domains::devices::entities::{
-    Audit, AuditAction, Device, DeviceState, EnrollmentToken, Expiry, default_policy, hash, name,
+    Audit, AuditAction, Device, DeviceState, EnrollmentToken, Expiry, default_history,
+    default_policy, hash, name,
 };
 use crate::domains::devices::repositories::{DeviceQuery, DeviceRepository, Enrollment};
 use crate::ports::clock::Clock;
@@ -253,6 +255,8 @@ impl DeviceService {
             supported: message.supported,
             device_policy: message.policy,
             owner_policy: default_policy(token.platform, token.created_by == token.owner),
+            interval: DEFAULT_INTERVAL,
+            history: default_history(token.platform),
             settings: 1,
             settings_seen: 0,
             next_key: None,
@@ -427,6 +431,7 @@ impl DeviceService {
                 device.name = value;
             }
         }
+        let mut forget = None;
         if let Some(owner) = changes.owner
             && device.owner != Some(owner)
         {
@@ -439,13 +444,29 @@ impl DeviceService {
                     "to": owner,
                 }),
             ));
-            device.owner = Some(owner);
+            // A new owner starts from the catalog defaults, never from what the previous owner
+            // shared (ADR-010).
+            let next = Device {
+                owner: Some(owner),
+                ..device.clone().reset_sharing(actor == owner)
+            };
+            forget = Some(device.forget(&next));
+            device = next;
         }
         if audits.is_empty() {
             return Ok(device);
         }
         let device = device.changed(self.clock.now());
-        self.store(device, &audits).await
+        match forget {
+            None => self.store(device, &audits).await,
+            Some(forget) => {
+                if self.devices.share(&device, &forget, &audits).await? {
+                    self.find(device.id).await
+                } else {
+                    Err(changed())
+                }
+            }
+        }
     }
 
     /// Deletes a rejected or revoked device and everything stored for it except its audit

@@ -11,6 +11,7 @@ pub mod devices;
 pub mod docs;
 pub mod health;
 pub mod hub_key;
+pub mod telemetry;
 
 use headquarter_middleware::RsAuth;
 use utoipa::OpenApi;
@@ -26,6 +27,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .merge(health::router())
         .merge(devices::router(auth))
         .merge(hub_key::router(auth))
+        .merge(telemetry::router(auth))
         .nest("/api", auth.router())
 }
 

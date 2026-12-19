@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use headquarter_protocol::{KeyHash, TokenId};
 use uuid::Uuid;
 
-use crate::domains::devices::entities::{Audit, Device, EnrollmentToken};
+use crate::domains::devices::entities::{Audit, Device, EnrollmentToken, Forget};
 use crate::shared::errors::DomainResult;
 use crate::shared::types::{PaginatedResult, PaginationOptions};
 
@@ -35,8 +35,13 @@ pub trait DeviceRepository: Send + Sync {
     async fn list(&self, query: DeviceQuery) -> DomainResult<PaginatedResult<Device>>;
     /// Stores `device` when the stored row is still at `device.revision - 1`; `false` when another
     /// write came first or the device is gone. Fails with a validation error on `ownerId` when the
-    /// owner is not an account.
+    /// owner is not an account. Leaves what the device shares (owner policy, interval, history)
+    /// and the settings versions as stored.
     async fn update(&self, device: &Device, audits: &[Audit]) -> DomainResult<bool>;
+    /// Stores `device` like [`DeviceRepository::update`], and also what it shares; moves its
+    /// settings version on and deletes the telemetry in `forget`, in one transaction.
+    async fn share(&self, device: &Device, forget: &Forget, audits: &[Audit])
+    -> DomainResult<bool>;
     /// Approves a replacement, in one transaction: deletes the `pending` enrollment, retires the
     /// key of `target` and stores `target` (which carries the new key) under the same revision
     /// rule as [`DeviceRepository::update`]. `false` when either row changed.

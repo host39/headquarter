@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use headquarter_core::{AgentService, BoxError, DeviceService, SystemClock};
+use headquarter_core::{AgentService, BoxError, DeviceService, SystemClock, TelemetryService};
 use headquarter_database::operations::migrate;
-use headquarter_database::repositories::SqlxDeviceRepository;
+use headquarter_database::repositories::{SqlxDeviceRepository, SqlxTelemetryRepository};
 use headquarter_database::{DbPool, Env};
 use headquarter_logger::LoggerOptions;
 use headquarter_middleware::{AuthConfig, RsAuth};
@@ -28,6 +28,7 @@ pub struct ApiContext {
     pub db: DbPool,
     pub auth: RsAuth,
     pub devices: DeviceService,
+    pub telemetry: TelemetryService,
 }
 
 impl ApiContext {
@@ -60,16 +61,33 @@ impl ApiContext {
         let tls = Arc::new(listener::tls(provider, keys.clone())?);
         let repository = Arc::new(SqlxDeviceRepository::new(db.clone()));
         let devices = DeviceService::new(repository.clone(), Arc::new(SystemClock), keys.clone());
-        let agent = AgentService::new(repository, Arc::new(SystemClock), keys, DEFAULT_WAIT);
+        let agent = AgentService::new(
+            repository.clone(),
+            Arc::new(SystemClock),
+            keys,
+            DEFAULT_WAIT,
+        );
+        let telemetry = TelemetryService::new(
+            repository,
+            Arc::new(SqlxTelemetryRepository::new(db.clone())),
+            Arc::new(SystemClock),
+            DEFAULT_WAIT,
+        );
+        // Reports after downtime need the partitions of the last two days.
+        telemetry
+            .prepare()
+            .await
+            .map_err(|error| format!("api.telemetry.prepare.failed {error}"))?;
         let polls = Arc::new(Polls::default());
         let app = create_app(AppDependencies {
             config: config.clone(),
             db: db.clone(),
             auth: auth.clone(),
             devices: devices.clone(),
+            telemetry: telemetry.clone(),
             polls: polls.clone(),
         });
-        let device_app = create_device_app(agent, devices.clone(), polls);
+        let device_app = create_device_app(agent, devices.clone(), telemetry.clone(), polls);
 
         Ok(Self {
             config,
@@ -79,7 +97,28 @@ impl ApiContext {
             db,
             auth,
             devices,
+            telemetry,
         })
+    }
+}
+
+/// The telemetry storage jobs of ADR-011 while the server runs: every 5 minutes the next days'
+/// sample partitions and the rollups of hours that received samples; every hour the raw samples
+/// past 48 hours and the rollups past each field's history.
+pub async fn telemetry(telemetry: TelemetryService) {
+    let mut every = tokio::time::interval(Duration::from_secs(5 * 60));
+    let mut runs: u32 = 0;
+    loop {
+        every.tick().await;
+        match tokio::time::timeout(Duration::from_secs(120), telemetry.roll_up()).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => tracing::warn!(error = %error, "api.telemetry.roll-up.failed"),
+            Err(_) => tracing::warn!("api.telemetry.roll-up.timeout"),
+        }
+        if runs.is_multiple_of(12) {
+            cleanup("api.telemetry", telemetry.expire()).await;
+        }
+        runs = runs.wrapping_add(1);
     }
 }
 

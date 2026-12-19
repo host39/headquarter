@@ -21,7 +21,8 @@ use crate::config::AppState;
     ),
     tags(
         (name = "health", description = "Liveness and readiness checks"),
-        (name = "devices", description = "Enrollment tokens and device administration")
+        (name = "devices", description = "Enrollment tokens and device administration"),
+        (name = "telemetry", description = "What devices report and what their owners share")
     ),
     components(schemas(ErrorResponse))
 )]
