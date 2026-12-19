@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Assembles an agent release (ADR-012) from built binaries: one tarball per ISA (with the
-# systemd unit and install.sh, #13), a .deb for amd64, arm64 and armhf, the manifest
+# systemd unit and install.sh, #13), a .deb for amd64, arm64 and armhf, an OpenWrt .apk for
+# each OpenWrt architecture of each ISA (#14, signed when AGENT_APK_KEY is set), the manifest
 # `release.json` that the release key signs, and SHA256SUMS. Timestamps follow
 # SOURCE_DATE_EPOCH, the time of the tagged commit by default, so archives can be rebuilt.
 #
@@ -55,6 +56,14 @@ for pair in "${pairs[@]}"; do
     --arg sha256 "$(sha256sum "$output/$name.tar.gz" | cut -d' ' -f1)" \
     --argjson size "$(stat -c %s "$output/$name.tar.gz")" \
     '{file: $file, kind: "tarball", isa: $isa, target: $target, sha256: $sha256, size: $size}')")
+  while read -r apk; do
+    arch=$(basename "$apk" .apk)
+    arch=${arch#headquarter-agent_"${version}"_}
+    entries+=("$(jq -cn --arg file "$(basename "$apk")" --arg isa "$isa" --arg target "$target" \
+      --arg arch "$arch" --arg sha256 "$(sha256sum "$apk" | cut -d' ' -f1)" \
+      --argjson size "$(stat -c %s "$apk")" \
+      '{file: $file, kind: "apk", isa: $isa, arch: $arch, target: $target, sha256: $sha256, size: $size}')")
+  done < <(SOURCE_DATE_EPOCH=$epoch bash "$ROOT/scripts/agent-apk.sh" "$version" "$target" "$binary" "$output")
   case "$isa" in
     x86_64 | aarch64 | armv7) ;;
     *) continue ;;
@@ -68,5 +77,5 @@ done
 
 printf '%s\n' "${entries[@]}" | jq -s --arg version "$version" \
   '{name: "headquarter-agent", version: $version, artifacts: .}' > "$output/release.json"
-(cd "$output" && sha256sum -- *.tar.gz *.deb *.json > SHA256SUMS)
+(cd "$output" && sha256sum -- *.tar.gz *.deb *.apk *.json > SHA256SUMS)
 echo "Assembled headquarter-agent $version in $output"

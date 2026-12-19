@@ -190,7 +190,9 @@ jobs:
           docker run --rm --read-only --network host --env-file apps/api/.env.local headquarter-api:ci migrate
 
   # The agent's release binaries (#29, ADR-007): every target on the pinned nightly, its size budget,
-  # and an enrollment over TLS under QEMU; on x86_64 also the Linux packages (#13). Releases build the same way in agent-release.yml.
+  # and an enrollment over TLS under QEMU; on x86_64 also the Linux packages (#13); on x86_64 and
+  # mips the OpenWrt package installed in an OpenWrt 25.12 root file system (#14). Releases build
+  # the same way in agent-release.yml.
   agent:
     name: Agent ${{ matrix.target }}
     needs: scope
@@ -255,3 +257,23 @@ jobs:
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
           deb=$(bash scripts/agent-deb.sh "$version" "$TARGET" "$BINARY" dist)
           sudo bash scripts/agent-install-check.sh "$deb"
+
+      # mips_24kc runs in its OpenWrt root file system through QEMU registered with binfmt_misc.
+      - name: Register QEMU for MIPS containers
+        if: matrix.target == 'mips-unknown-linux-musl'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: mips
+
+      # The .apk in OpenWrt 25.12 (#14); on x86_64 also a real WireGuard interface's peers.
+      - name: Install the OpenWrt package
+        if: matrix.target == 'x86_64-unknown-linux-musl' || matrix.target == 'mips-unknown-linux-musl'
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          bash scripts/agent-apk.sh "$version" "$TARGET" "$BINARY" dist-openwrt > /dev/null
+          if [ "$TARGET" = x86_64-unknown-linux-musl ]; then
+            sudo apt-get install -y -q --no-install-recommends wireguard-tools
+            sudo bash scripts/agent-openwrt-check.sh dist-openwrt/*_x86_64.apk
+          else
+            bash scripts/agent-openwrt-check.sh dist-openwrt/*_mips_24kc.apk
+          fi

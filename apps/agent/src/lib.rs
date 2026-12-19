@@ -19,11 +19,14 @@ pub mod http;
 pub mod identity;
 pub mod log;
 pub mod modules;
-#[cfg(feature = "network")]
+#[cfg(any(feature = "network", feature = "router"))]
 pub mod netlink;
 pub mod store;
 pub mod system;
 pub mod tls;
+pub mod uci;
+#[cfg(feature = "router")]
+pub mod wireguard;
 
 pub use crate::agent::{Agent, Timing};
 pub use crate::config::{Config, ConfigError};

@@ -1,5 +1,6 @@
 //! The interface addresses of the machine from one rtnetlink dump (`RTM_GETADDR`), over a plain
-//! socket: no process, no C library call, no unsafe code.
+//! socket: no process, no C library call, no unsafe code. The framing helpers are shared with
+//! [`crate::wireguard`].
 
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -7,20 +8,20 @@ use std::time::Duration;
 
 use socket2::{Domain, Protocol, Socket, Type};
 
-const AF_NETLINK: i32 = 16;
+pub(crate) const AF_NETLINK: i32 = 16;
 const NETLINK_ROUTE: i32 = 0;
-const AF_INET: u8 = 2;
-const AF_INET6: u8 = 10;
-const NLMSG_ERROR: u16 = 2;
-const NLMSG_DONE: u16 = 3;
+pub(crate) const AF_INET: u8 = 2;
+pub(crate) const AF_INET6: u8 = 10;
+pub(crate) const NLMSG_ERROR: u16 = 2;
+pub(crate) const NLMSG_DONE: u16 = 3;
 const RTM_NEWADDR: u16 = 20;
 const RTM_GETADDR: u16 = 22;
-const NLM_F_REQUEST: u16 = 0x1;
-const NLM_F_DUMP: u16 = 0x300;
+pub(crate) const NLM_F_REQUEST: u16 = 0x1;
+pub(crate) const NLM_F_DUMP: u16 = 0x300;
 const IFA_ADDRESS: u16 = 1;
 const IFA_LOCAL: u16 = 2;
 /// Header of every netlink message: length, type, flags, sequence, port.
-const HEADER: usize = 16;
+pub(crate) const HEADER: usize = 16;
 /// `struct ifaddrmsg`: family, prefix length, flags, scope, interface index.
 const IFADDRMSG: usize = 8;
 
@@ -122,19 +123,19 @@ fn address(body: &[u8]) -> Option<Address> {
     })
 }
 
-fn align(length: usize) -> usize {
+pub(crate) fn align(length: usize) -> usize {
     (length + 3) & !3
 }
 
-fn array<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
+pub(crate) fn array<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
     bytes.get(at..at + N)?.try_into().ok()
 }
 
-fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
+pub(crate) fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
     array(bytes, at).map(u16::from_ne_bytes)
 }
 
-fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     array(bytes, at).map(u32::from_ne_bytes)
 }
 

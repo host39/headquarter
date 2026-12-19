@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stops and disables the service. The config and the device identity in /etc/headquarter-agent
+# stay, so a reinstall resumes without enrolling again.
+[ -s "${IPKG_INSTROOT}/lib/functions.sh" ] || exit 0
+. "${IPKG_INSTROOT}/lib/functions.sh"
+export root="${IPKG_INSTROOT}"
+export pkgname=headquarter-agent
+default_prerm

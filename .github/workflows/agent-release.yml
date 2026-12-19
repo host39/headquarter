@@ -2,8 +2,9 @@ name: Agent release
 
 # A version tag builds every agent target twice in separate jobs, fails when the two builds
 # differ, signs the release manifest with the release key and publishes a GitHub Release with
-# checksums, an SBOM and build attestations (#29, ADR-007, ADR-012). Only the publish job sees
-# the key: it runs in the `release` environment, which the owner protects with required reviewers.
+# checksums, an SBOM and build attestations (#29, ADR-007, ADR-012), then publishes the OpenWrt
+# apk feed on GitHub Pages (#14). Only the publish and feed jobs see the keys: they run in the
+# `release` environment, which the owner protects with required reviewers.
 on:
   push:
     tags: ["v*"]
@@ -158,8 +159,13 @@ jobs:
             }
           done
 
+      # The OpenWrt packages are signed with the feed key while they are built.
       - name: Assemble
-        run: bash scripts/agent-release.sh "$VERSION" first release
+        env:
+          AGENT_APK_KEY: ${{ secrets.AGENT_APK_KEY }}
+        run: |
+          [ -n "$AGENT_APK_KEY" ] || { echo "AGENT_APK_KEY is not set" >&2; exit 1; }
+          bash scripts/agent-release.sh "$VERSION" first release
 
       # One SBOM for the shipped dependency tree; the five targets share it.
       - name: SBOM
@@ -179,6 +185,7 @@ jobs:
           subject-path: |
             release/*.tar.gz
             release/*.deb
+            release/*.apk
             release/release.json
 
       - name: Attest the SBOM
@@ -187,6 +194,7 @@ jobs:
           subject-path: |
             release/*.tar.gz
             release/*.deb
+            release/*.apk
           sbom-path: release/headquarter-agent-${{ needs.version.outputs.version }}.cdx.json
 
       - name: Publish
@@ -198,3 +206,53 @@ jobs:
           [[ "$VERSION" != *-* ]] || prerelease=(--prerelease)
           gh release create "$TAG" release/* --verify-tag "${prerelease[@]}" \
             --title "Headquarter agent $VERSION" --generate-notes
+
+  # The signed apk feed on GitHub Pages: this release's packages and the previous release's, so a
+  # rollback can reinstall it. Pages serves only the latest deployment, so both come from the
+  # GitHub Releases. Pre-releases do not change the feed.
+  feed:
+    name: OpenWrt feed
+    needs: [version, publish]
+    if: ${{ !contains(needs.version.outputs.version, '-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download this release and the one before
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir packages
+          gh release download "$TAG" --pattern '*.apk' --dir packages
+          previous=$(gh release list --exclude-pre-releases --json tagName --jq '.[].tagName' |
+            grep -vx "$TAG" | sort -V | tail -n 1 || true)
+          if [ -n "$previous" ]; then
+            gh release download "$previous" --pattern '*.apk' --dir packages || true
+          fi
+
+      - name: Build the feed
+        env:
+          AGENT_APK_KEY: ${{ secrets.AGENT_APK_KEY }}
+        run: |
+          bash scripts/agent-feed.sh packages site/openwrt
+          touch site/.nojekyll
+
+      - name: Upload
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+      - name: Deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
