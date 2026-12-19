@@ -55,22 +55,22 @@ macro_rules! bytes {
     };
 }
 
-bytes!(
+bytes! {
     /// The lookup handle of an enrollment token. Not secret.
     TokenId, 9
-);
+}
 
-bytes!(
+bytes! {
     /// The secret of an enrollment token: 128 random bits. The hub stores only its SHA-256.
     /// `Debug` never prints it.
     Secret, 16
-);
+}
 
-bytes!(
+bytes! {
     /// The SHA-256 of a public key's Subject Public Key Info. Names a device to the hub and the
     /// hub to the agent (the pin).
     KeyHash, 32
-);
+}
 
 impl fmt::Debug for TokenId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
