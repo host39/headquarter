@@ -26,18 +26,19 @@ use crate::request_id;
 pub enum HttpError {
     /// An RSAuth rejection: keeps its error body, `WWW-Authenticate` and `Retry-After` intact.
     Auth(Box<rsauth::HttpError>),
-    /// A domain or infrastructure failure from a service.
-    Domain(DomainError),
+    /// A domain or infrastructure failure from a service. Boxed, like the other variants, so
+    /// every handler's `Result` stays small.
+    Domain(Box<DomainError>),
     /// A transport-level rejection (for example an oversized body) with a ready-made body.
     Status {
         status: StatusCode,
-        body: ErrorResponse,
+        body: Box<ErrorResponse>,
     },
 }
 
 impl From<DomainError> for HttpError {
     fn from(error: DomainError) -> Self {
-        Self::Domain(error)
+        Self::Domain(Box::new(error))
     }
 }
 
@@ -48,10 +49,10 @@ impl IntoResponse for HttpError {
                 return error.with_request_id(request_id::current()).into_response();
             }
             Self::Domain(error) => (status_code(&error), format_error(&error), Some(error)),
-            Self::Status { status, body } => (status, body, None),
+            Self::Status { status, body } => (status, *body, None),
         };
         body.request_id = request_id::current();
-        log(domain.as_ref(), status, &body);
+        log(domain.as_deref(), status, &body);
         (status, Json(body)).into_response()
     }
 }
@@ -60,7 +61,7 @@ impl IntoResponse for HttpError {
 pub async fn not_found() -> Response {
     HttpError::Status {
         status: StatusCode::NOT_FOUND,
-        body: ErrorResponse::new("Not found", "NOT_FOUND"),
+        body: Box::new(ErrorResponse::new("Not found", "NOT_FOUND")),
     }
     .into_response()
 }
