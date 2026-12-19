@@ -77,6 +77,20 @@ pub struct PollAnswer {
     pub settings: u64,
     /// At most [`POLL_COMMANDS`](crate::limits::POLL_COMMANDS), each handed out once.
     pub commands: Vec<Command>,
+    /// An administrator asked for a new device key: the agent generates one and sends [`Rotate`].
+    #[serde(default)]
+    pub rotate: bool,
+}
+
+/// Agent to hub, when a [`PollAnswer`] asks for it: the hash of the device's next key. The agent
+/// then reconnects with that key; the hub makes it the device key on its first request and
+/// refuses the old key from then on ([ADR-009], "Device Key Rotation").
+///
+/// [ADR-009]: https://github.com/host39/headquarter/blob/main/docs/adr/009-device-enrollment-identity-and-trust.md
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rotate {
+    pub key: KeyHash,
+    pub sent: u64,
 }
 
 /// Hub to agent: what the hub wants from this device.

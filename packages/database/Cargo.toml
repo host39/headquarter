@@ -30,5 +30,8 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 
+[dev-dependencies]
+headquarter-core = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true

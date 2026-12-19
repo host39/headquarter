@@ -1,5 +1,10 @@
+pub mod addresses;
 pub mod bootstrap;
-pub mod device_key;
+pub mod certificate;
+pub mod hub_keys;
+pub mod limits;
+pub mod listener;
+pub mod polls;
 
 #[cfg(test)]
 pub(crate) mod testing;

@@ -4,18 +4,20 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use headquarter_core::{
-    Audit, Device, DeviceQuery, DeviceRepository, DeviceState, DomainError, DomainResult,
-    Enrollment, EnrollmentToken, PaginatedResult,
+    Announcement, Audit, Device, DeviceQuery, DeviceRepository, DeviceState, DomainError,
+    DomainResult, Enrollment, EnrollmentToken, PaginatedResult,
 };
-use headquarter_protocol::{KeyHash, Platform, TokenId};
+use headquarter_protocol::{CapabilityId, DevicePolicy, KeyHash, Platform, Policy, TokenId};
+use sqlx::types::Json;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::types::DbPool;
 
 const DEVICE_COLUMNS: &str = "created_at, updated_at, last_seen_at, approved_at, archived_at, \
-     revision, id, owner_id, replaces, read_only, state, platform, name, hostname, agent_version, \
-     address, key_hash";
+     rotation_requested_at, key_conflict_at, settings_version, settings_seen, revision, id, \
+     owner_id, replaces, read_only, state, platform, name, hostname, agent_version, address, \
+     key_hash, next_key_hash, supported, device_policy, owner_policy";
 
 const TOKEN_COLUMNS: &str = "created_at, expires_at, used_at, created_by, owner_id, replaces, \
      read_only, require_approval, id, platform, name, secret_hash";
@@ -44,6 +46,10 @@ struct DeviceRow {
     last_seen_at: DateTime<Utc>,
     approved_at: Option<DateTime<Utc>>,
     archived_at: Option<DateTime<Utc>>,
+    rotation_requested_at: Option<DateTime<Utc>>,
+    key_conflict_at: Option<DateTime<Utc>>,
+    settings_version: i64,
+    settings_seen: i64,
     revision: i32,
     id: Uuid,
     owner_id: Option<Uuid>,
@@ -56,6 +62,10 @@ struct DeviceRow {
     agent_version: String,
     address: Option<String>,
     key_hash: Vec<u8>,
+    next_key_hash: Option<Vec<u8>>,
+    supported: Vec<String>,
+    device_policy: Json<DevicePolicy>,
+    owner_policy: Json<Policy>,
 }
 
 impl TryFrom<DeviceRow> for Device {
@@ -74,6 +84,21 @@ impl TryFrom<DeviceRow> for Device {
             hostname: row.hostname,
             agent: row.agent_version,
             address: row.address,
+            supported: row
+                .supported
+                .iter()
+                .map(|id| CapabilityId::parse(id).ok_or_else(|| invalid("devices.supported")))
+                .collect::<DomainResult<_>>()?,
+            device_policy: row.device_policy.0,
+            owner_policy: row.owner_policy.0,
+            settings: version(row.settings_version, "devices.settings-version")?,
+            settings_seen: version(row.settings_seen, "devices.settings-seen")?,
+            next_key: row
+                .next_key_hash
+                .map(|bytes| hash(bytes, "devices.next-key-hash").map(KeyHash))
+                .transpose()?,
+            rotation_requested_at: row.rotation_requested_at,
+            key_conflict_at: row.key_conflict_at,
             created_at: row.created_at,
             updated_at: row.updated_at,
             last_seen_at: row.last_seen_at,
@@ -128,6 +153,14 @@ fn platform(id: &str) -> DomainResult<Platform> {
     Platform::parse(id).ok_or_else(|| invalid("platform"))
 }
 
+fn version(value: i64, column: &str) -> DomainResult<u64> {
+    u64::try_from(value).map_err(|_| invalid(column))
+}
+
+fn supported(device: &Device) -> Vec<&'static str> {
+    device.supported.iter().map(|id| id.id()).collect()
+}
+
 fn hash(bytes: Vec<u8>, column: &str) -> DomainResult<[u8; 32]> {
     bytes.try_into().map_err(|_| invalid(column))
 }
@@ -155,6 +188,13 @@ fn failed(key: &'static str) -> impl Fn(sqlx::Error) -> DomainError {
     }
 }
 
+/// A value that does not fit its column.
+fn failed_value<E: std::error::Error + Send + Sync + 'static>(
+    key: &'static str,
+) -> impl Fn(E) -> DomainError {
+    move |error| DomainError::internal(key, error)
+}
+
 async fn record(
     tx: &mut Transaction<'_, Postgres>,
     audits: &[Audit],
@@ -178,7 +218,8 @@ async fn record(
     Ok(())
 }
 
-/// Writes `device` over the stored row at the previous revision; `false` when it moved on.
+/// Writes `device` over the stored row at the previous revision; `false` when it moved on. The
+/// settings versions stay as stored: only requests and hub key rotations move them.
 async fn write(
     tx: &mut Transaction<'_, Postgres>,
     device: &Device,
@@ -188,7 +229,8 @@ async fn write(
         "UPDATE devices SET updated_at = $3, last_seen_at = $4, approved_at = $5, \
          archived_at = $6, revision = $2, owner_id = $7, replaces = $8, read_only = $9, \
          state = $10, name = $11, hostname = $12, agent_version = $13, address = $14, \
-         key_hash = $15 \
+         key_hash = $15, next_key_hash = $16, supported = $17, device_policy = $18, \
+         owner_policy = $19, rotation_requested_at = $20, key_conflict_at = $21 \
          WHERE id = $1 AND revision = $2 - 1",
     )
     .bind(device.id)
@@ -206,6 +248,12 @@ async fn write(
     .bind(&device.agent)
     .bind(device.address.as_deref())
     .bind(device.key.0.as_slice())
+    .bind(device.next_key.as_ref().map(|key| key.0.as_slice()))
+    .bind(supported(device))
+    .bind(Json(&device.device_policy))
+    .bind(Json(&device.owner_policy))
+    .bind(device.rotation_requested_at)
+    .bind(device.key_conflict_at)
     .execute(&mut **tx)
     .await
     .map_err(failed(key))?;
@@ -228,6 +276,23 @@ async fn retire(
     .await
     .map_err(failed(key))?;
     Ok(())
+}
+
+/// Whether `key` is retired or is some device's announced next key. A device's current key is
+/// caught by the unique index instead.
+async fn known(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &KeyHash,
+    error: &'static str,
+) -> DomainResult<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM retired_keys WHERE key_hash = $1) \
+         OR EXISTS (SELECT 1 FROM devices WHERE next_key_hash = $1)",
+    )
+    .bind(key.0.as_slice())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(failed(error))
 }
 
 async fn commit(tx: Transaction<'_, Postgres>, key: &'static str) -> DomainResult<()> {
@@ -341,20 +406,16 @@ impl DeviceRepository for SqlxDeviceRepository {
         if !claimed {
             return Ok(Enrollment::TokenUsed);
         }
-        let retired: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM retired_keys WHERE key_hash = $1)")
-                .bind(device.key.0.as_slice())
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(failed(KEY))?;
-        if retired {
+        if known(&mut tx, &device.key, KEY).await? {
             return Ok(Enrollment::KeyKnown);
         }
         let inserted = sqlx::query(
             "INSERT INTO devices (created_at, updated_at, last_seen_at, approved_at, \
              archived_at, revision, id, owner_id, replaces, read_only, state, platform, name, \
-             hostname, agent_version, address, key_hash) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) \
+             hostname, agent_version, address, key_hash, settings_version, settings_seen, \
+             supported, device_policy, owner_policy) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
+             $18, $19, $20, $21, $22) \
              ON CONFLICT (key_hash) DO NOTHING",
         )
         .bind(device.created_at)
@@ -374,6 +435,11 @@ impl DeviceRepository for SqlxDeviceRepository {
         .bind(&device.agent)
         .bind(device.address.as_deref())
         .bind(device.key.0.as_slice())
+        .bind(i64::try_from(device.settings).map_err(failed_value(KEY))?)
+        .bind(i64::try_from(device.settings_seen).map_err(failed_value(KEY))?)
+        .bind(supported(device))
+        .bind(Json(&device.device_policy))
+        .bind(Json(&device.owner_policy))
         .execute(&mut *tx)
         .await
         .map_err(failed(KEY))?
@@ -492,17 +558,118 @@ impl DeviceRepository for SqlxDeviceRepository {
         commit(tx, KEY).await?;
         Ok(true)
     }
+
+    async fn by_key(&self, key: KeyHash) -> DomainResult<Option<Device>> {
+        let sql = format!(
+            "SELECT {DEVICE_COLUMNS} FROM devices WHERE key_hash = $1 OR next_key_hash = $1"
+        );
+        sqlx::query_as::<_, DeviceRow>(sqlx::AssertSqlSafe(sql))
+            .bind(key.0.as_slice())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("database.devices.by-key.failed"))?
+            .map(Device::try_from)
+            .transpose()
+    }
+
+    async fn seen(
+        &self,
+        id: Uuid,
+        at: DateTime<Utc>,
+        address: Option<&str>,
+        settings: Option<u64>,
+    ) -> DomainResult<()> {
+        const KEY: &str = "database.devices.seen.failed";
+        let settings = settings
+            .map(i64::try_from)
+            .transpose()
+            .map_err(failed_value(KEY))?;
+        sqlx::query(
+            "UPDATE devices SET last_seen_at = $2, address = $3, \
+             settings_seen = coalesce($4, settings_seen) WHERE id = $1",
+        )
+        .bind(id)
+        .bind(at)
+        .bind(address)
+        .bind(settings)
+        .execute(&self.pool)
+        .await
+        .map_err(failed(KEY))?;
+        Ok(())
+    }
+
+    async fn announce(&self, device: &Device, audit: &Audit) -> DomainResult<Announcement> {
+        const KEY: &str = "database.devices.announce.failed";
+        let Some(next) = device.next_key else {
+            return Ok(Announcement::Changed);
+        };
+        let mut tx = self.begin(KEY).await?;
+        let held: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM devices WHERE key_hash = $1)")
+                .bind(next.0.as_slice())
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(failed(KEY))?;
+        if held || known(&mut tx, &next, KEY).await? {
+            return Ok(Announcement::KeyKnown);
+        }
+        if !write(&mut tx, device, KEY).await? {
+            return Ok(Announcement::Changed);
+        }
+        record(&mut tx, std::slice::from_ref(audit), KEY).await?;
+        commit(tx, KEY).await?;
+        Ok(Announcement::Stored)
+    }
+
+    async fn promote(
+        &self,
+        device: &Device,
+        previous: KeyHash,
+        audit: &Audit,
+    ) -> DomainResult<bool> {
+        const KEY: &str = "database.devices.promote.failed";
+        let mut tx = self.begin(KEY).await?;
+        if !write(&mut tx, device, KEY).await? {
+            return Ok(false);
+        }
+        retire(&mut tx, &previous.0, device.updated_at, KEY).await?;
+        record(&mut tx, std::slice::from_ref(audit), KEY).await?;
+        commit(tx, KEY).await?;
+        Ok(true)
+    }
+
+    async fn bump_settings(&self, audit: &Audit) -> DomainResult<()> {
+        const KEY: &str = "database.devices.bump-settings.failed";
+        let mut tx = self.begin(KEY).await?;
+        sqlx::query("UPDATE devices SET settings_version = settings_version + 1")
+            .execute(&mut *tx)
+            .await
+            .map_err(failed(KEY))?;
+        record(&mut tx, std::slice::from_ref(audit), KEY).await?;
+        commit(tx, KEY).await
+    }
+
+    async fn behind(&self) -> DomainResult<Vec<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT id FROM devices WHERE state IN ('pending', 'active') \
+             AND settings_seen <> settings_version ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed("database.devices.behind.failed"))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
+    use headquarter_core::testing::MemoryHubKeys;
     use headquarter_core::{
-        BoxError, Caller, DeviceService, DeviceUpdate, Enroll, Level, NewToken, PaginationOptions,
-        SystemClock,
+        AgentService, BoxError, Caller, DeviceService, DeviceUpdate, Enroll, Level, NewToken,
+        PaginationOptions, SystemClock,
     };
-    use headquarter_protocol::Token;
+    use headquarter_protocol::{FieldId, Rotate, Token};
 
     use super::*;
     use crate::{DbConfig, Env, create_pool};
@@ -510,6 +677,7 @@ mod tests {
     struct Setup {
         pool: DbPool,
         service: DeviceService,
+        agent: AgentService,
         repository: SqlxDeviceRepository,
         admin: Caller,
     }
@@ -522,14 +690,14 @@ mod tests {
             level: Level::Administrator,
         };
         let repository = SqlxDeviceRepository::new(pool.clone());
-        let service = DeviceService::new(
-            Arc::new(SqlxDeviceRepository::new(pool.clone())),
-            Arc::new(SystemClock),
-            KeyHash([3; 32]),
-        );
+        let devices = Arc::new(SqlxDeviceRepository::new(pool.clone()));
+        let keys = Arc::new(MemoryHubKeys::new(KeyHash([3; 32])));
+        let service = DeviceService::new(devices.clone(), Arc::new(SystemClock), keys.clone());
+        let agent = AgentService::new(devices, Arc::new(SystemClock), keys, 45);
         Ok(Setup {
             pool,
             service,
+            agent,
             repository,
             admin,
         })
@@ -560,11 +728,20 @@ mod tests {
 
     fn enroll(token: &Token, key: KeyHash) -> Enroll {
         Enroll {
-            token: token.id,
-            secret: token.secret,
-            platform: Platform::Linux,
-            hostname: "nas".to_owned(),
-            agent: "0.1.0".to_owned(),
+            message: headquarter_protocol::Enroll {
+                token: token.id,
+                secret: token.secret,
+                platform: Platform::Linux,
+                hostname: "nas".to_owned(),
+                agent: "0.1.0".to_owned(),
+                supported: [CapabilityId::AgentUpdate].into(),
+                policy: DevicePolicy {
+                    read_only: false,
+                    fields: [FieldId::Cpu, FieldId::Containers].into(),
+                    capabilities: [CapabilityId::AgentUpdate].into(),
+                },
+                sent: 0,
+            },
             key,
             address: Some("10.0.0.2".to_owned()),
         }
@@ -761,6 +938,72 @@ mod tests {
             .await?;
         let stored = setup.repository.get(device.id).await?.expect("kept");
         assert_eq!(stored.owner, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres: run `make test-db`"]
+    async fn agent_requests_and_key_rotation() -> Result<(), BoxError> {
+        let setup = setup().await?;
+        let token = setup.token(None, false).await?;
+        let old = key();
+        let device = setup.service.enroll(enroll(&token, old)).await?;
+        let stored = setup.repository.get(device.id).await?.expect("stored");
+        assert_eq!(stored, device);
+        assert_eq!(
+            stored.device_policy.fields,
+            [FieldId::Cpu, FieldId::Containers].into()
+        );
+
+        let seen = setup
+            .agent
+            .authenticate(old, Some("10.0.0.9".to_owned()), Some(1))
+            .await?
+            .expect("known");
+        let stored = setup.repository.get(device.id).await?.expect("stored");
+        assert_eq!(stored.address.as_deref(), Some("10.0.0.9"));
+        assert_eq!(
+            (stored.settings_seen, stored.revision),
+            (1, device.revision)
+        );
+        assert!(!setup.repository.behind().await?.contains(&device.id));
+
+        let requested = setup.service.rotate_key(&setup.admin, seen.id).await?;
+        let new = key();
+        setup
+            .agent
+            .rotate(requested.clone(), Rotate { key: new, sent: 0 })
+            .await?;
+        let announced = setup.repository.by_key(new).await?.expect("by next key");
+        assert_eq!(announced.next_key, Some(new));
+        // A full-row write keeps the settings versions the requests stored.
+        assert_eq!(announced.settings_seen, 1);
+        let switched = setup
+            .agent
+            .authenticate(new, None, None)
+            .await?
+            .expect("new key");
+        assert_eq!((switched.key, switched.next_key), (new, None));
+        assert_eq!(setup.repository.by_key(old).await?, None);
+        let token = setup.token(None, true).await?;
+        let error = setup.service.enroll(enroll(&token, old)).await;
+        assert_eq!(error.expect_err("retired").code(), "KEY_KNOWN");
+
+        setup.service.start_hub_rotation(&setup.admin).await?;
+        let bumped = setup.repository.get(device.id).await?.expect("stored");
+        assert_eq!(bumped.settings, device.settings + 1);
+        assert!(setup.repository.behind().await?.contains(&device.id));
+        setup.service.cancel_hub_rotation(&setup.admin).await?;
+
+        assert_eq!(
+            setup.actions(device.id).await?,
+            [
+                "device.enrolled",
+                "device.key-rotation-requested",
+                "device.key-announced",
+                "device.key-rotated",
+            ]
+        );
         Ok(())
     }
 }

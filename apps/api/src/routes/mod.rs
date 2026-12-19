@@ -3,11 +3,14 @@
 //! People sign in through RSAuth's routes under `/api/auth` (accounts under `/api/admin`).
 //! Headquarter's own routes are grouped by access level (ADR-010): each group sits behind
 //! `headquarter_middleware::guard(auth, level)`, and handlers read the caller with `Identity`.
-//! Device routes never use RSAuth sessions (ADR-009).
+//! Device routes never use RSAuth sessions (ADR-009): they live in [`agent`] on the separate
+//! device listener.
 
+pub mod agent;
 pub mod devices;
 pub mod docs;
 pub mod health;
+pub mod hub_key;
 
 use headquarter_middleware::RsAuth;
 use utoipa::OpenApi;
@@ -22,6 +25,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
     OpenApiRouter::with_openapi(ApiDoc::openapi())
         .merge(health::router())
         .merge(devices::router(auth))
+        .merge(hub_key::router(auth))
         .nest("/api", auth.router())
 }
 

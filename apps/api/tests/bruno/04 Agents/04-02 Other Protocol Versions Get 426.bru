@@ -1,0 +1,29 @@
+meta {
+  name: 04-02 Other Protocol Versions Get 426
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{deviceUrl}}/agent/v2/poll
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "settings": 1,
+    "sent": 1
+  }
+}
+
+assert {
+  res.status: eq 426
+  res.body.version: eq 1
+}
+
+docs {
+  **Endpoint:** `POST /agent/v2/poll` on the device listener
+
+  **This test verifies:** a request for another protocol version gets `426` with the only version the hub speaks, so the device can show Needs Update.
+}

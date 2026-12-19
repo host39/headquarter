@@ -1,0 +1,859 @@
+//! The device listener's routes (`/agent/v1`, ADR-008, [`headquarter_protocol::paths`]).
+//!
+//! The listener ([`crate::helpers::listener`]) names the device by its client certificate's key;
+//! no route reads RSAuth headers or cookies. Enroll is the only route an unknown key may call.
+//! Every other route reloads the device, refuses it once rejected or revoked, records the request
+//! as last seen, and counts against the device's request budget (the held poll excepted).
+//!
+//! Request bodies are limited to 256 KiB as sent and 1 MiB after gzip decompression.
+
+use std::net::IpAddr;
+use std::pin::pin;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::header::RETRY_AFTER;
+use axum::http::{HeaderValue, StatusCode, Uri};
+use axum::middleware::from_fn;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Extension, Json, Router};
+use headquarter_contracts::ErrorResponse;
+use headquarter_core::{AgentService, Device, DeviceService, DomainError, Enroll};
+use headquarter_middleware::{HttpError, JsonBody, not_found, request_id, request_logger};
+use headquarter_protocol::limits::{BODY_BYTES, INFLATED_BYTES};
+use headquarter_protocol::{
+    Capabilities, Enrolled, Poll, PollAnswer, Report, Results, Rotate, Settings, VERSION,
+    VersionMismatch, paths,
+};
+use tower_http::decompression::RequestDecompressionLayer;
+use tower_http::limit::RequestBodyLimitLayer;
+use uuid::Uuid;
+
+use crate::helpers::addresses::Addresses;
+use crate::helpers::limits::Buckets;
+use crate::helpers::listener::Peer;
+use crate::helpers::polls::Polls;
+
+/// Requests a device may send at once besides its poll, and how often it gets one more: 60 a
+/// minute (ADR-008).
+const REQUESTS: u32 = 60;
+const REQUEST_EVERY: Duration = Duration::from_secs(1);
+/// Enroll attempts an address may make at once, and how often it gets one more.
+const ENROLLS: u32 = 10;
+const ENROLL_EVERY: Duration = Duration::from_secs(6);
+
+#[derive(Clone)]
+pub struct AgentState {
+    agent: AgentService,
+    devices: DeviceService,
+    polls: Arc<Polls>,
+    requests: Arc<Buckets<Uuid>>,
+    enrollments: Arc<Buckets<IpAddr>>,
+    addresses: Arc<Addresses>,
+}
+
+impl AgentState {
+    pub fn new(agent: AgentService, devices: DeviceService, polls: Arc<Polls>) -> Self {
+        // Online means a request within twice the wait plus 15 seconds (ADR-008).
+        let online = Duration::from_secs(2 * u64::from(agent.wait()) + 15);
+        Self {
+            agent,
+            devices,
+            polls,
+            requests: Arc::new(Buckets::new(REQUESTS, REQUEST_EVERY)),
+            enrollments: Arc::new(Buckets::new(ENROLLS, ENROLL_EVERY)),
+            addresses: Arc::new(Addresses::new(online)),
+        }
+    }
+}
+
+pub fn router(state: AgentState) -> Router {
+    // `layer` wraps everything added before it, so the last layer is the outermost.
+    Router::new()
+        .route(paths::ENROLL, post(enroll))
+        .route(paths::POLL, post(poll))
+        .route(paths::SETTINGS, post(settings))
+        .route(paths::CAPABILITIES, post(capabilities))
+        .route(paths::REPORTS, post(reports))
+        .route(paths::RESULTS, post(results))
+        .route(paths::ROTATE, post(rotate))
+        .fallback(fallback)
+        .layer(DefaultBodyLimit::max(INFLATED_BYTES))
+        .layer(RequestDecompressionLayer::new())
+        .layer(RequestBodyLimitLayer::new(BODY_BYTES))
+        .layer(from_fn(request_logger))
+        .layer(from_fn(request_id))
+        .with_state(state)
+}
+
+/// Why a device request was refused: an error response, or the request budget is spent.
+pub enum Refusal {
+    Http(HttpError),
+    Busy(Duration),
+}
+
+impl From<DomainError> for Refusal {
+    fn from(error: DomainError) -> Self {
+        Self::Http(error.into())
+    }
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Http(error) => error.into_response(),
+            Self::Busy(wait) => {
+                let mut response = status(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many requests. Try again later.",
+                    "RATE_LIMITED",
+                )
+                .into_response();
+                let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+                response
+                    .headers_mut()
+                    .insert(RETRY_AFTER, HeaderValue::from(seconds.max(1)));
+                response
+            }
+        }
+    }
+}
+
+type Answer<T> = Result<T, Refusal>;
+
+fn status(status: StatusCode, message: &str, code: &str) -> HttpError {
+    HttpError::Status {
+        status,
+        body: Box::new(ErrorResponse::new(message, code)),
+    }
+}
+
+async fn enroll(
+    State(state): State<AgentState>,
+    Extension(peer): Extension<Peer>,
+    JsonBody(message): JsonBody<headquarter_protocol::Enroll>,
+) -> Answer<Json<Enrolled>> {
+    state
+        .enrollments
+        .take(peer.address, Instant::now())
+        .map_err(Refusal::Busy)?;
+    let device = state
+        .devices
+        .enroll(Enroll {
+            message,
+            key: peer.key,
+            address: Some(peer.address.to_string()),
+        })
+        .await?;
+    tracing::info!(device = %device.id, address = %peer.address, "api.agent.enrolled");
+    Ok(Json(state.agent.enrolled(&device)?))
+}
+
+/// The long poll: answers at once when the agent's settings are behind or a key rotation is due,
+/// otherwise when the wait ends, an administrator changes the device (a revoked device gets 403),
+/// or a newer poll arrives.
+async fn poll(
+    State(state): State<AgentState>,
+    Extension(peer): Extension<Peer>,
+    JsonBody(message): JsonBody<Poll>,
+) -> Answer<Json<PollAnswer>> {
+    let mut device = authenticate(&state, peer, Some(message.settings)).await?;
+    let hold = state.polls.hold(device.id);
+    let mut woken = pin!(hold.notify.notified());
+    woken.as_mut().enable();
+    let (answer, ready) = state.agent.answer(&device, message.settings)?;
+    if ready {
+        return Ok(Json(answer));
+    }
+    let wait = Duration::from_secs(u64::from(state.agent.wait()));
+    tokio::select! {
+        () = woken => {}
+        () = tokio::time::sleep(wait) => return Ok(Json(answer)),
+    }
+    if !state.polls.current(&hold) {
+        // A newer poll took over.
+        return Ok(Json(answer));
+    }
+    device = state.agent.reload(device.id).await?;
+    Ok(Json(state.agent.answer(&device, message.settings)?.0))
+}
+
+async fn settings(
+    State(state): State<AgentState>,
+    Extension(peer): Extension<Peer>,
+) -> Answer<Json<Settings>> {
+    let device = limited(&state, peer).await?;
+    Ok(Json(state.agent.settings(&device)))
+}
+
+async fn capabilities(
+    State(state): State<AgentState>,
+    Extension(peer): Extension<Peer>,
+    JsonBody(message): JsonBody<Capabilities>,
+) -> Answer<StatusCode> {
+    let device = limited(&state, peer).await?;
+    state.agent.capabilities(device, message).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Checks a report against the catalog and the policies. Storing the values is #7.
+async fn reports(
+    State(state): State<AgentState>,
+    Extension(peer): Extension<Peer>,
+    JsonBody(report): JsonBody<Report>,
+) -> Answer<StatusCode> {
+    let device = limited(&state, peer).await?;
+    let samples = state.agent.report(&device, report)?;
+    tracing::debug!(device = %device.id, samples = samples.len(), "api.agent.report.accepted");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Checks command results. Recording them is #8.
+async fn results(
+    State(state): State<AgentState>,
+    Extension(peer): Extension<Peer>,
+    JsonBody(results): JsonBody<Results>,
+) -> Answer<StatusCode> {
+    let device = limited(&state, peer).await?;
+    state.agent.results(&device, &results)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn rotate(
+    State(state): State<AgentState>,
+    Extension(peer): Extension<Peer>,
+    JsonBody(message): JsonBody<Rotate>,
+) -> Answer<StatusCode> {
+    let device = limited(&state, peer).await?;
+    state.agent.rotate(device, message).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Another protocol version gets 426 with the one the hub speaks; anything else is not found.
+async fn fallback(uri: Uri) -> Response {
+    let version = uri
+        .path()
+        .strip_prefix("/agent/v")
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|version| version.parse::<u32>().ok());
+    match version {
+        Some(version) if version != VERSION => (
+            StatusCode::UPGRADE_REQUIRED,
+            Json(VersionMismatch { version: VERSION }),
+        )
+            .into_response(),
+        _ => not_found().await,
+    }
+}
+
+/// The device of a known key, after counting the request against its budget.
+async fn limited(state: &AgentState, peer: Peer) -> Answer<Device> {
+    let device = authenticate(state, peer, None).await?;
+    state
+        .requests
+        .take(device.id, Instant::now())
+        .map_err(Refusal::Busy)?;
+    Ok(device)
+}
+
+/// The device of a known key; 401 for a key no device holds.
+async fn authenticate(state: &AgentState, peer: Peer, settings: Option<u64>) -> Answer<Device> {
+    let device = state
+        .agent
+        .authenticate(peer.key, Some(peer.address.to_string()), settings)
+        .await?
+        .ok_or_else(|| {
+            Refusal::Http(status(
+                StatusCode::UNAUTHORIZED,
+                "This device is not enrolled.",
+                "UNAUTHORIZED",
+            ))
+        })?;
+    if let Some(previous) = state
+        .addresses
+        .record(device.id, peer.address, Instant::now())
+    {
+        let (previous, current) = (previous.to_string(), peer.address.to_string());
+        tracing::warn!(device = %device.id, previous, current, "api.agent.key-conflict");
+        if let Err(error) = state
+            .agent
+            .conflict(device.clone(), [&previous, &current])
+            .await
+        {
+            tracing::warn!(device = %device.id, error = %error, "api.agent.key-conflict.failed");
+        }
+    }
+    Ok(device)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::net::SocketAddr;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use axum::body::Bytes;
+    use axum::http::header::{CONTENT_ENCODING, CONTENT_TYPE, HOST, RETRY_AFTER};
+    use axum::http::{HeaderMap, Request, StatusCode};
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use headquarter_core::testing::{FixedClock, MemoryDevices};
+    use headquarter_core::{AgentService, Caller, DeviceService, HubKeys, Level, NewToken};
+    use headquarter_protocol::{KeyHash, Platform, Token, paths};
+    use http_body_util::{BodyExt, Full};
+    use hyper::client::conn::http1::SendRequest;
+    use hyper_util::rt::TokioIo;
+    use ring::rand::SystemRandom;
+    use ring::signature::Ed25519KeyPair;
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::crypto::{CryptoProvider, verify_tls13_signature};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+    use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+    use serde_json::{Value, json};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_rustls::TlsConnector;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::create_device_app;
+    use crate::helpers::certificate::{pin, self_signed};
+    use crate::helpers::hub_keys::HubKeyFiles;
+    use crate::helpers::limits::Network;
+    use crate::helpers::listener;
+
+    fn provider() -> Arc<CryptoProvider> {
+        Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+    }
+
+    /// The hub with its device listener on a free loopback port and in-memory services.
+    struct Hub {
+        address: SocketAddr,
+        keys: Arc<HubKeyFiles>,
+        devices: DeviceService,
+        polls: Arc<Polls>,
+        admin: Caller,
+        directory: PathBuf,
+    }
+
+    impl Drop for Hub {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    async fn start(networks: &str) -> Hub {
+        let directory = std::env::temp_dir().join(format!("headquarter-hub-{}", Uuid::now_v7()));
+        let keys = Arc::new(
+            HubKeyFiles::open(&directory.join("device.der"), provider()).expect("hub key"),
+        );
+        let repository = Arc::new(MemoryDevices::default());
+        let clock = Arc::new(FixedClock::new());
+        let devices = DeviceService::new(repository.clone(), clock.clone(), keys.clone());
+        // A one second wait keeps idle polls short.
+        let agent = AgentService::new(repository, clock, keys.clone(), 1);
+        let polls = Arc::new(Polls::default());
+        let app = create_device_app(agent, devices.clone(), polls.clone());
+        let tls = Arc::new(listener::tls(provider(), keys.clone()).expect("tls"));
+        let socket = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = socket.local_addr().expect("address");
+        let networks = Network::list(networks).expect("networks");
+        tokio::spawn(listener::serve(socket, tls, Arc::from(networks), app));
+        Hub {
+            address,
+            keys,
+            devices,
+            polls,
+            admin: Caller::Account {
+                id: Uuid::now_v7(),
+                level: Level::Administrator,
+            },
+            directory,
+        }
+    }
+
+    impl Hub {
+        async fn token(&self) -> Token {
+            let input = NewToken {
+                name: Some("Router".to_owned()),
+                platform: Some(Platform::OpenWrt),
+                ..NewToken::default()
+            };
+            self.devices
+                .create_token(&self.admin, input)
+                .await
+                .expect("token")
+                .0
+        }
+
+        fn pin(&self) -> KeyHash {
+            self.keys.pins().current
+        }
+    }
+
+    /// An agent's key and certificate.
+    struct Identity {
+        document: Vec<u8>,
+        certificate: CertificateDer<'static>,
+    }
+
+    impl Identity {
+        fn new() -> Self {
+            let document = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
+                .expect("key")
+                .as_ref()
+                .to_vec();
+            let pair = Ed25519KeyPair::from_pkcs8(&document).expect("parse");
+            Self {
+                certificate: self_signed(&pair, "agent"),
+                document,
+            }
+        }
+
+        fn key(&self) -> KeyHash {
+            pin(&self.certificate).expect("Ed25519")
+        }
+    }
+
+    /// Accepts the hub only by its pin, as the agent does.
+    #[derive(Debug)]
+    struct Pinned(KeyHash);
+
+    impl ServerCertVerifier for Pinned {
+        fn verify_server_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _name: &ServerName<'_>,
+            _ocsp: &[u8],
+            _now: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            if pin(end_entity) == Some(self.0) {
+                Ok(ServerCertVerified::assertion())
+            } else {
+                Err(rustls::Error::General("pin mismatch".to_owned()))
+            }
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _message: &[u8],
+            _certificate: &CertificateDer<'_>,
+            _signature: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Err(rustls::Error::General("TLS 1.3 only".to_owned()))
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            certificate: &CertificateDer<'_>,
+            signature: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            verify_tls13_signature(
+                message,
+                certificate,
+                signature,
+                &provider().signature_verification_algorithms,
+            )
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            vec![SignatureScheme::ED25519]
+        }
+    }
+
+    struct Response {
+        status: StatusCode,
+        headers: HeaderMap,
+        body: Value,
+    }
+
+    /// One keep-alive connection to the device listener.
+    struct Agent(SendRequest<Full<Bytes>>);
+
+    impl Agent {
+        async fn connect(
+            hub: &Hub,
+            identity: Option<&Identity>,
+            pin: KeyHash,
+        ) -> std::io::Result<Self> {
+            let builder = ClientConfig::builder_with_provider(provider())
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .expect("TLS 1.3")
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(Pinned(pin)));
+            let config = match identity {
+                Some(identity) => builder
+                    .with_client_auth_cert(
+                        vec![identity.certificate.clone()],
+                        PrivateKeyDer::Pkcs8(identity.document.clone().into()),
+                    )
+                    .expect("client certificate"),
+                None => builder.with_no_client_auth(),
+            };
+            let stream = TcpStream::connect(hub.address).await?;
+            let name = ServerName::try_from("headquarter").expect("name");
+            let tls = TlsConnector::from(Arc::new(config))
+                .connect(name, stream)
+                .await?;
+            let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+                .await
+                .map_err(std::io::Error::other)?;
+            tokio::spawn(connection);
+            Ok(Self(sender))
+        }
+
+        async fn send(&mut self, request: Request<Full<Bytes>>) -> Result<Response, hyper::Error> {
+            let response = self.0.send_request(request).await?;
+            let status = response.status();
+            let headers = response.headers().clone();
+            let bytes = response.into_body().collect().await?.to_bytes();
+            Ok(Response {
+                status,
+                headers,
+                body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            })
+        }
+
+        async fn post(&mut self, path: &str, body: &Value) -> Response {
+            self.send(json_request(path, body.to_string().into_bytes(), false))
+                .await
+                .expect("response")
+        }
+    }
+
+    fn json_request(path: &str, body: Vec<u8>, gzip: bool) -> Request<Full<Bytes>> {
+        let mut request = Request::post(path)
+            .header(HOST, "headquarter")
+            .header(CONTENT_TYPE, "application/json");
+        if gzip {
+            request = request.header(CONTENT_ENCODING, "gzip");
+        }
+        request.body(Full::new(Bytes::from(body))).expect("request")
+    }
+
+    fn enroll(token: &Token) -> Value {
+        json!({
+            "token": token.id.to_string(),
+            "secret": token.secret.to_string(),
+            "platform": "openwrt",
+            "hostname": "OpenWrt",
+            "agent": "0.1.0",
+            "supported": ["hosts.entries"],
+            "policy": {
+                "read_only": false,
+                "fields": ["health.cpu", "router.hosts"],
+                "capabilities": ["hosts.entries"],
+            },
+            "sent": 1,
+        })
+    }
+
+    fn report(field: &str, value: Value) -> Value {
+        json!({ "samples": [{ "time": 1, "values": { field: value } }], "sent": 2 })
+    }
+
+    fn poll(settings: u64) -> Value {
+        json!({ "settings": settings, "sent": 3 })
+    }
+
+    fn device_id(response: &Response) -> Uuid {
+        response.body["device"]
+            .as_str()
+            .expect("device id")
+            .parse()
+            .expect("uuid")
+    }
+
+    /// The issue's acceptance check over real mutual TLS: an enrolled agent sends a heartbeat and
+    /// a report; an unknown key and a revoked device are refused.
+    #[tokio::test]
+    async fn an_agent_enrolls_reports_and_is_revoked() {
+        let hub = start(Network::PRIVATE).await;
+        let identity = Identity::new();
+        let mut agent = Agent::connect(&hub, Some(&identity), hub.pin())
+            .await
+            .expect("connected");
+
+        let unknown = agent.post(paths::POLL, &poll(1)).await;
+        assert_eq!(unknown.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(unknown.body["code"], "UNAUTHORIZED");
+
+        let token = hub.token().await;
+        let enrolled = agent.post(paths::ENROLL, &enroll(&token)).await;
+        assert_eq!(enrolled.status, StatusCode::OK, "{}", enrolled.body);
+        assert_eq!(enrolled.body["state"], "pending");
+        assert_eq!(
+            enrolled.body["settings"]["pins"],
+            json!([hub.pin().to_string()])
+        );
+        let id = device_id(&enrolled);
+        let again = agent.post(paths::ENROLL, &enroll(&token)).await;
+        assert_eq!(again.body["code"], "TOKEN_USED");
+
+        // A pending device waits the full wait time, and may not report.
+        let pending = agent.post(paths::POLL, &poll(1)).await;
+        assert_eq!(pending.status, StatusCode::OK);
+        assert_eq!(pending.body["state"], "pending");
+        let refused = agent
+            .post(paths::REPORTS, &report("health.cpu", json!(12)))
+            .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+
+        // Approval wakes the held poll.
+        let mut waiting = Agent::connect(&hub, Some(&identity), hub.pin())
+            .await
+            .expect("connected");
+        let held = tokio::spawn(async move { waiting.post(paths::POLL, &poll(1)).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        hub.devices.approve(&hub.admin, id).await.expect("approved");
+        hub.polls.wake(id);
+        let woken = held.await.expect("poll");
+        assert_eq!(woken.body["state"], "active");
+
+        let heartbeat = agent.post(paths::POLL, &poll(1)).await;
+        assert_eq!(
+            (heartbeat.status, heartbeat.body["commands"].clone()),
+            (StatusCode::OK, json!([]))
+        );
+        let behind = agent.post(paths::POLL, &poll(0)).await;
+        assert_eq!(behind.body["settings"], 1);
+        let accepted = agent
+            .post(paths::REPORTS, &report("health.cpu", json!(12)))
+            .await;
+        assert_eq!(accepted.status, StatusCode::NO_CONTENT);
+        let ceiling = agent
+            .post(paths::REPORTS, &report("health.memory", json!(40)))
+            .await;
+        assert_eq!(ceiling.status, StatusCode::BAD_REQUEST);
+        let settings = agent
+            .send(json_request(paths::SETTINGS, Vec::new(), false))
+            .await
+            .expect("settings");
+        assert_eq!(settings.status, StatusCode::OK);
+        assert_eq!(settings.body["wait"], 1);
+        let capabilities = agent
+            .post(
+                paths::CAPABILITIES,
+                &json!({
+                    "agent": "0.1.1",
+                    "supported": [],
+                    "policy": { "read_only": true, "fields": ["health.cpu"], "capabilities": [] },
+                    "sent": 4,
+                }),
+            )
+            .await;
+        assert_eq!(capabilities.status, StatusCode::NO_CONTENT);
+
+        // Revocation ends a held poll with 403 and refuses every later request.
+        let mut waiting = Agent::connect(&hub, Some(&identity), hub.pin())
+            .await
+            .expect("connected");
+        let held = tokio::spawn(async move { waiting.post(paths::POLL, &poll(1)).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        hub.devices.revoke(&hub.admin, id).await.expect("revoked");
+        hub.polls.wake(id);
+        assert_eq!(held.await.expect("poll").status, StatusCode::FORBIDDEN);
+        let revoked = agent.post(paths::POLL, &poll(1)).await;
+        assert_eq!(revoked.status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn rotates_the_device_key() {
+        let hub = start(Network::PRIVATE).await;
+        let old = Identity::new();
+        let mut agent = Agent::connect(&hub, Some(&old), hub.pin())
+            .await
+            .expect("connected");
+        let token = hub.token().await;
+        let mut body = enroll(&token);
+        body["policy"]["fields"] = json!(["health.cpu"]);
+        let id = device_id(&agent.post(paths::ENROLL, &body).await);
+        hub.devices.approve(&hub.admin, id).await.expect("approved");
+
+        hub.devices
+            .rotate_key(&hub.admin, id)
+            .await
+            .expect("requested");
+        let asked = agent.post(paths::POLL, &poll(1)).await;
+        assert_eq!(asked.body["rotate"], true);
+        let new = Identity::new();
+        let rotate = json!({ "key": new.key().to_string(), "sent": 5 });
+        assert_eq!(
+            agent.post(paths::ROTATE, &rotate).await.status,
+            StatusCode::NO_CONTENT
+        );
+
+        let mut renewed = Agent::connect(&hub, Some(&new), hub.pin())
+            .await
+            .expect("connected");
+        let switched = renewed.post(paths::POLL, &poll(1)).await;
+        assert_eq!(
+            (switched.status, switched.body["rotate"].clone()),
+            (StatusCode::OK, json!(false))
+        );
+        let stale = agent.post(paths::POLL, &poll(1)).await;
+        assert_eq!(stale.status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn rotates_the_hub_key() {
+        let hub = start(Network::PRIVATE).await;
+        let identity = Identity::new();
+        let first = hub.pin();
+        let mut agent = Agent::connect(&hub, Some(&identity), first)
+            .await
+            .expect("connected");
+        let id = device_id(&agent.post(paths::ENROLL, &enroll(&hub.token().await)).await);
+
+        hub.devices
+            .start_hub_rotation(&hub.admin)
+            .await
+            .expect("started");
+        let next = hub.keys.pins().next.expect("next");
+        let poll_answer = agent.post(paths::POLL, &poll(1)).await;
+        assert_eq!(
+            poll_answer.body["settings"], 2,
+            "the new pins arrive at once"
+        );
+        let settings = agent
+            .send(json_request(paths::SETTINGS, Vec::new(), false))
+            .await
+            .expect("settings");
+        assert_eq!(
+            settings.body["pins"],
+            json!([first.to_string(), next.to_string()])
+        );
+
+        hub.devices
+            .complete_hub_rotation(&hub.admin)
+            .await
+            .expect("completed");
+        assert!(Agent::connect(&hub, Some(&identity), first).await.is_err());
+        let mut renewed = Agent::connect(&hub, Some(&identity), next)
+            .await
+            .expect("new pin");
+        let after = renewed.post(paths::POLL, &poll(2)).await;
+        assert_eq!(after.status, StatusCode::OK);
+        assert_eq!(
+            hub.devices
+                .get(&hub.admin, id)
+                .await
+                .expect("device")
+                .settings,
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn enforces_the_transport_rules() {
+        let hub = start(Network::PRIVATE).await;
+        let identity = Identity::new();
+        let mut agent = Agent::connect(&hub, Some(&identity), hub.pin())
+            .await
+            .expect("connected");
+
+        let mismatch = agent.post("/agent/v2/poll", &poll(1)).await;
+        assert_eq!(mismatch.status, StatusCode::UPGRADE_REQUIRED);
+        assert_eq!(mismatch.body, json!({ "version": VERSION }));
+        assert_eq!(
+            agent.post("/agent/v1/other", &poll(1)).await.status,
+            StatusCode::NOT_FOUND
+        );
+        // RSAuth's routes do not exist here.
+        assert_eq!(
+            agent.post("/api/auth/me", &json!({})).await.status,
+            StatusCode::NOT_FOUND
+        );
+
+        let large = vec![b' '; BODY_BYTES + 1];
+        let response = agent
+            .send(json_request(paths::REPORTS, large, false))
+            .await
+            .expect("response");
+        assert_eq!(response.status, StatusCode::PAYLOAD_TOO_LARGE);
+        // The hub closes a connection whose body it did not read.
+        let mut agent = Agent::connect(&hub, Some(&identity), hub.pin())
+            .await
+            .expect("connected");
+
+        // gzip bodies are inflated, up to the limit.
+        let id = device_id(&agent.post(paths::ENROLL, &enroll(&hub.token().await)).await);
+        hub.devices.approve(&hub.admin, id).await.expect("approved");
+        let gzip = |body: &[u8]| {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(body).expect("gzip");
+            encoder.finish().expect("gzip")
+        };
+        let compressed = gzip(report("health.cpu", json!(5)).to_string().as_bytes());
+        let response = agent
+            .send(json_request(paths::REPORTS, compressed, true))
+            .await
+            .expect("response");
+        assert_eq!(response.status, StatusCode::NO_CONTENT);
+        let bomb = gzip(&vec![b' '; INFLATED_BYTES + 1]);
+        assert!(bomb.len() < BODY_BYTES);
+        let response = agent
+            .send(json_request(paths::REPORTS, bomb, true))
+            .await
+            .expect("response");
+        assert_eq!(response.status, StatusCode::PAYLOAD_TOO_LARGE);
+        let mut agent = Agent::connect(&hub, Some(&identity), hub.pin())
+            .await
+            .expect("connected");
+
+        // The request budget: 60 at once, then 429 with Retry-After.
+        let mut last = None;
+        for _ in 0..REQUESTS {
+            let response = agent
+                .send(json_request(paths::SETTINGS, Vec::new(), false))
+                .await
+                .expect("response");
+            last = Some(response);
+            if last
+                .as_ref()
+                .is_some_and(|r| r.status == StatusCode::TOO_MANY_REQUESTS)
+            {
+                break;
+            }
+        }
+        let limited = last.expect("responses");
+        assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(limited.body["code"], "RATE_LIMITED");
+        assert!(limited.headers.contains_key(RETRY_AFTER));
+    }
+
+    #[tokio::test]
+    async fn refuses_connections_without_a_certificate_or_from_outside() {
+        let hub = start(Network::PRIVATE).await;
+        // TLS 1.3 clients learn of the refused certificate on their first read.
+        let refused = match Agent::connect(&hub, None, hub.pin()).await {
+            Err(_) => true,
+            Ok(mut agent) => agent
+                .send(json_request(
+                    paths::POLL,
+                    poll(1).to_string().into_bytes(),
+                    false,
+                ))
+                .await
+                .is_err(),
+        };
+        assert!(refused);
+        // The wrong pin fails on the agent's side.
+        assert!(
+            Agent::connect(&hub, Some(&Identity::new()), KeyHash([0; 32]))
+                .await
+                .is_err()
+        );
+
+        let outside = start("10.0.0.0/8").await;
+        assert!(
+            Agent::connect(&outside, Some(&Identity::new()), outside.pin())
+                .await
+                .is_err()
+        );
+    }
+}

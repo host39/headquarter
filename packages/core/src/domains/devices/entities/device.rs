@@ -1,7 +1,12 @@
 //! An enrolled device and its states (ADR-009, "Device States").
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
-use headquarter_protocol::{KeyHash, Platform};
+use headquarter_protocol::limits::DEFAULT_INTERVAL;
+use headquarter_protocol::{
+    CapabilityId, DevicePolicy, FieldId, KeyHash, Platform, Policy, Settings, State,
+};
 use uuid::Uuid;
 
 use crate::shared::errors::{DomainError, DomainResult};
@@ -55,8 +60,25 @@ pub struct Device {
     pub hostname: String,
     /// Agent version.
     pub agent: String,
-    /// The address the device enrolled from.
+    /// The address of the device's latest request.
     pub address: Option<String>,
+    /// Capabilities the agent build supports, from Enroll and Capabilities.
+    pub supported: BTreeSet<CapabilityId>,
+    /// The agent's local policy: the ceiling of what it collects and runs (ADR-010).
+    pub device_policy: DevicePolicy,
+    /// What the owner shares (ADR-010). Starts at the catalog defaults; editing it is #7.
+    pub owner_policy: Policy,
+    /// The version of what [`Settings`] holds; changes with every change to it.
+    pub settings: u64,
+    /// The settings version the agent last said it holds.
+    pub settings_seen: u64,
+    /// The key the agent announced with Rotate; it becomes the device key on its first use.
+    pub next_key: Option<KeyHash>,
+    /// When an administrator asked for a new device key, until the agent switches to it.
+    pub rotation_requested_at: Option<DateTime<Utc>>,
+    /// When the hub saw the device key used from two addresses in turn (ADR-009, clone detection).
+    /// A mark for administrators; the device keeps working.
+    pub key_conflict_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub last_seen_at: DateTime<Utc>,
@@ -77,6 +99,45 @@ impl Device {
     /// Managers see the rest of other people's devices (ADR-010, awaiting the owner's choice).
     pub fn details_visible_to(&self, caller: &Caller) -> bool {
         caller.reaches(Level::Administrator) || self.owned_by(caller)
+    }
+
+    /// What the agent may collect and run: the intersection of both policies. Read Only from the
+    /// enrollment token allows no capability, whatever the agent's own setting says.
+    pub fn effective(&self) -> Policy {
+        DevicePolicy {
+            read_only: self.read_only || self.device_policy.read_only,
+            ..self.device_policy.clone()
+        }
+        .effective(&self.owner_policy)
+    }
+
+    /// The state an agent sees; `None` for a rejected or revoked device, which is refused.
+    pub fn wire_state(&self) -> Option<State> {
+        match self.state {
+            DeviceState::Pending => Some(State::Pending),
+            DeviceState::Active => Some(State::Active),
+            DeviceState::Rejected | DeviceState::Revoked => None,
+        }
+    }
+
+    /// What the hub wants from the agent. `pins` are the hub keys the agent should accept.
+    pub fn wire_settings(&self, pins: Vec<KeyHash>, wait: u32) -> Settings {
+        let mut policy = self.owner_policy.clone();
+        if self.read_only {
+            policy.capabilities.clear();
+        }
+        Settings {
+            version: self.settings,
+            interval: DEFAULT_INTERVAL,
+            wait,
+            policy,
+            pins,
+        }
+    }
+
+    /// Whether the agent should generate a new key: asked for and not yet announced.
+    pub fn rotation_due(&self) -> bool {
+        self.rotation_requested_at.is_some() && self.next_key.is_none()
     }
 
     fn owned_by(&self, caller: &Caller) -> bool {
@@ -129,6 +190,31 @@ impl Device {
         })
     }
 
+    /// Asks the agent for a new key on its next poll; drops a key it announced earlier.
+    pub(crate) fn request_rotation(self, now: DateTime<Utc>) -> DomainResult<Self> {
+        self.expect(
+            DeviceState::Active,
+            "Only an active device can rotate its key.",
+        )?;
+        Ok(Self {
+            rotation_requested_at: Some(now),
+            next_key: None,
+            ..self.changed(now)
+        })
+    }
+
+    /// The device after its agent's first request with the announced key: the old key is retired.
+    pub(crate) fn promote(self, now: DateTime<Utc>) -> Option<Self> {
+        let next = self.next_key?;
+        Some(Self {
+            key: next,
+            next_key: None,
+            rotation_requested_at: None,
+            key_conflict_at: None,
+            ..self.changed(now)
+        })
+    }
+
     fn expect(&self, state: DeviceState, message: &str) -> DomainResult<()> {
         if self.state == state {
             Ok(())
@@ -136,6 +222,22 @@ impl Device {
             Err(DomainError::business_rule(message, "DEVICE_STATE")
                 .with_context("state", self.state.id()))
         }
+    }
+}
+
+/// The owner policy a new device starts with (ADR-010): Standard fields shared, Personal fields
+/// shared only when the owner created the token, every capability off.
+pub(crate) fn default_policy(platform: Platform, owner_created_token: bool) -> Policy {
+    Policy {
+        fields: FieldId::ALL
+            .iter()
+            .copied()
+            .filter(|id| {
+                let field = id.field();
+                field.supports(platform) && field.class.shared_by_default(owner_created_token)
+            })
+            .collect(),
+        capabilities: BTreeSet::new(),
     }
 }
 
@@ -163,16 +265,6 @@ pub(crate) fn name(value: &str) -> DomainResult<String> {
     Ok(value.to_owned())
 }
 
-/// Text a device sent: at most `bytes` long, no control characters.
-pub(crate) fn text(value: &str, bytes: usize, field: &str) -> DomainResult<String> {
-    if value.len() > bytes || value.chars().any(char::is_control) {
-        return Err(
-            DomainError::validation(format!("The {field} is not valid.")).with_field(field),
-        );
-    }
-    Ok(value.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use chrono::TimeDelta;
@@ -193,6 +285,14 @@ mod tests {
             hostname: "OpenWrt".to_owned(),
             agent: "0.1.0".to_owned(),
             address: None,
+            supported: BTreeSet::new(),
+            device_policy: DevicePolicy::default(),
+            owner_policy: Policy::default(),
+            settings: 1,
+            settings_seen: 0,
+            next_key: None,
+            rotation_requested_at: None,
+            key_conflict_at: None,
             created_at: now,
             updated_at: now,
             last_seen_at: now,
@@ -273,6 +373,76 @@ mod tests {
     }
 
     #[test]
+    fn effective_policy_honours_read_only_from_the_token() {
+        let mut subject = device(DeviceState::Active, None);
+        subject.device_policy = DevicePolicy {
+            read_only: false,
+            fields: BTreeSet::from([FieldId::Cpu, FieldId::Hosts]),
+            capabilities: BTreeSet::from([CapabilityId::HostsEntries]),
+        };
+        subject.owner_policy = Policy {
+            fields: BTreeSet::from([FieldId::Cpu]),
+            capabilities: BTreeSet::from([CapabilityId::HostsEntries]),
+        };
+        assert_eq!(
+            subject.effective().capabilities,
+            BTreeSet::from([CapabilityId::HostsEntries])
+        );
+        assert_eq!(subject.effective().fields, BTreeSet::from([FieldId::Cpu]));
+        subject.read_only = true;
+        assert!(subject.effective().capabilities.is_empty());
+        assert!(
+            subject
+                .wire_settings(vec![], 45)
+                .policy
+                .capabilities
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn default_policy_follows_the_field_classes() {
+        let shared = default_policy(Platform::OpenWrt, true);
+        let withheld = default_policy(Platform::OpenWrt, false);
+        assert!(
+            shared.fields.contains(&FieldId::Hosts) && !withheld.fields.contains(&FieldId::Hosts)
+        );
+        assert!(withheld.fields.contains(&FieldId::Cpu));
+        assert!(
+            !default_policy(Platform::Linux, true)
+                .fields
+                .contains(&FieldId::Hosts)
+        );
+        assert!(shared.capabilities.is_empty());
+    }
+
+    #[test]
+    fn rotation_switches_to_the_announced_key() {
+        let now = Utc::now();
+        let requested = device(DeviceState::Active, None)
+            .request_rotation(now)
+            .expect("active");
+        assert!(requested.rotation_due());
+        assert!(requested.clone().promote(now).is_none());
+        let announced = Device {
+            next_key: Some(KeyHash([9; 32])),
+            ..requested
+        };
+        assert!(!announced.rotation_due());
+        let promoted = announced.promote(now).expect("announced");
+        assert_eq!(promoted.key, KeyHash([9; 32]));
+        assert_eq!(
+            (promoted.next_key, promoted.rotation_requested_at),
+            (None, None)
+        );
+        assert!(
+            device(DeviceState::Pending, None)
+                .request_rotation(now)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn validates_names() {
         assert_eq!(name("  Living room  ").expect("valid"), "Living room");
         assert!(name(" ").is_err());
@@ -285,12 +455,5 @@ mod tests {
             64
         );
         assert!(name("bad\nname").is_err());
-    }
-
-    #[test]
-    fn validates_device_text() {
-        assert_eq!(text("OpenWrt", 8, "hostname").expect("valid"), "OpenWrt");
-        assert!(text("too-long-name", 8, "hostname").is_err());
-        assert!(text("tab\there", 64, "hostname").is_err());
     }
 }

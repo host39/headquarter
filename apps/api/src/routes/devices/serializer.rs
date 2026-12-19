@@ -16,6 +16,8 @@ pub fn device(device: Device, caller: &Caller) -> DeviceDto {
         agent_version: device.agent.clone(),
         address: device.address.clone(),
         fingerprint: device.key.fingerprint(),
+        key_rotation_requested_at: device.rotation_requested_at.map(|at| at.to_rfc3339()),
+        key_conflict_at: device.key_conflict_at.map(|at| at.to_rfc3339()),
     });
     DeviceDto {
         id: device.id.to_string(),

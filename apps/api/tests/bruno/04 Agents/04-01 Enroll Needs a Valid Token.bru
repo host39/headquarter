@@ -1,0 +1,35 @@
+meta {
+  name: 04-01 Enroll Needs a Valid Token
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{deviceUrl}}/agent/v1/enroll
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "token": "AAAAAAAAAAAA",
+    "secret": "AAAAAAAAAAAAAAAAAAAAAA",
+    "platform": "linux",
+    "hostname": "bruno",
+    "agent": "0.1.0",
+    "supported": [],
+    "policy": { "read_only": true, "fields": ["health.cpu"], "capabilities": [] },
+    "sent": 1
+  }
+}
+
+assert {
+  res.status: eq 403
+  res.body.error: eq The enrollment token is not valid.
+}
+
+docs {
+  **Endpoint:** `POST /agent/v1/enroll` on the device listener
+
+  **This test verifies:** an unknown token is refused with `403` and reveals nothing about it.
+}

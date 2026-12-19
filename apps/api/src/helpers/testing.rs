@@ -7,7 +7,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
-use headquarter_core::testing::{FixedClock, MemoryDevices};
+use headquarter_core::testing::{FixedClock, MemoryDevices, MemoryHubKeys};
 use headquarter_core::{DeviceService, Environment, LogLevel};
 use headquarter_database::{DbConfig, DbSsl};
 use headquarter_middleware::{AuthConfig, RsAuth};
@@ -20,6 +20,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::config::AppConfig;
+use crate::helpers::limits::Network;
 use crate::{AppDependencies, create_app};
 
 /// Local config whose database is unreachable (port 1), so readiness reports `down`.
@@ -32,6 +33,9 @@ pub fn config() -> AppConfig {
         auto_migrate: false,
         cors_allowed_origins: Vec::new(),
         device_key_file: PathBuf::from("unused-in-tests.der"),
+        device_host: "127.0.0.1".to_owned(),
+        device_port: 3443,
+        device_networks: Network::list(Network::PRIVATE).expect("valid"),
         db: DbConfig {
             host: "127.0.0.1".to_owned(),
             port: 1,
@@ -70,7 +74,7 @@ pub fn devices() -> DeviceService {
     DeviceService::new(
         Arc::new(MemoryDevices::default()),
         Arc::new(FixedClock::new()),
-        PIN,
+        Arc::new(MemoryHubKeys::new(PIN)),
     )
 }
 
@@ -85,6 +89,7 @@ pub fn with_services(config: AppConfig, auth: RsAuth, devices: DeviceService) ->
         db,
         auth,
         devices,
+        polls: Arc::default(),
     })
 }
 

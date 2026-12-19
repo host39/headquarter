@@ -3,7 +3,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use headquarter_protocol::TokenId;
+use headquarter_protocol::{KeyHash, TokenId};
 use uuid::Uuid;
 
 use crate::domains::devices::entities::{Audit, Device, EnrollmentToken};
@@ -44,6 +44,44 @@ pub trait DeviceRepository: Send + Sync {
     -> DomainResult<bool>;
     /// Deletes `device` (still at its revision) and retires its key; `false` when it changed.
     async fn delete(&self, device: &Device, audit: &Audit) -> DomainResult<bool>;
+
+    /// The device whose current or announced next key is `key`.
+    async fn by_key(&self, key: KeyHash) -> DomainResult<Option<Device>>;
+    /// Records an authenticated request: last seen, address, and the settings version the agent
+    /// holds when it says. Leaves the revision alone, so it never conflicts with an
+    /// administrator's write.
+    async fn seen(
+        &self,
+        id: Uuid,
+        at: DateTime<Utc>,
+        address: Option<&str>,
+        settings: Option<u64>,
+    ) -> DomainResult<()>;
+    /// Stores `device`, which carries the next key the agent announced, under the revision rule
+    /// of [`DeviceRepository::update`].
+    async fn announce(&self, device: &Device, audit: &Audit) -> DomainResult<Announcement>;
+    /// Stores `device` after it switched to its announced key, under the revision rule of
+    /// [`DeviceRepository::update`], and retires `previous`, in one transaction.
+    async fn promote(
+        &self,
+        device: &Device,
+        previous: KeyHash,
+        audit: &Audit,
+    ) -> DomainResult<bool>;
+    /// Moves the settings version of every device on, so each agent fetches its settings again.
+    async fn bump_settings(&self, audit: &Audit) -> DomainResult<()>;
+    /// Pending and active devices whose agent does not hold its latest settings version.
+    async fn behind(&self) -> DomainResult<Vec<Uuid>>;
+}
+
+/// The result of [`DeviceRepository::announce`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Announcement {
+    Stored,
+    /// Another write came first.
+    Changed,
+    /// The key belongs to a device, or to a deleted or replaced one.
+    KeyKnown,
 }
 
 /// The result of [`DeviceRepository::enroll`].

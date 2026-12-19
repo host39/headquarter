@@ -23,3 +23,6 @@ pub const REPORTS: &str = "/agent/v1/reports";
 
 /// [`Results`](crate::Results), answered with 204.
 pub const RESULTS: &str = "/agent/v1/results";
+
+/// [`Rotate`](crate::Rotate), answered with 204.
+pub const ROTATE: &str = "/agent/v1/rotate";

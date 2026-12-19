@@ -19,6 +19,17 @@ pub enum AuditAction {
     DeviceRenamed,
     OwnerChanged,
     DeviceDeleted,
+    /// An administrator asked the device for a new key.
+    KeyRotationRequested,
+    /// The agent announced its next key.
+    KeyAnnounced,
+    /// The agent connected with its next key, which replaced the old one.
+    KeyRotated,
+    /// The device key was used from two addresses in turn.
+    KeyConflict,
+    HubRotationStarted,
+    HubRotationCompleted,
+    HubRotationCancelled,
 }
 
 impl AuditAction {
@@ -34,11 +45,18 @@ impl AuditAction {
             Self::DeviceRenamed => "device.renamed",
             Self::OwnerChanged => "device.owner-changed",
             Self::DeviceDeleted => "device.deleted",
+            Self::KeyRotationRequested => "device.key-rotation-requested",
+            Self::KeyAnnounced => "device.key-announced",
+            Self::KeyRotated => "device.key-rotated",
+            Self::KeyConflict => "device.key-conflict",
+            Self::HubRotationStarted => "hub-key.rotation-started",
+            Self::HubRotationCompleted => "hub-key.rotation-completed",
+            Self::HubRotationCancelled => "hub-key.rotation-cancelled",
         }
     }
 }
 
-/// One audit entry. `actor` is the account that acted, or `None` when a device did (enrollment).
+/// One audit entry. `actor` is the account that acted, or `None` when a device or the hub did.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Audit {
     pub id: Uuid,

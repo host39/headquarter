@@ -1,21 +1,22 @@
 //! Enrollment and device administration use cases (ADR-009, ADR-010).
 //!
-//! Administrators create tokens and approve, reject, revoke, rename, reassign and delete devices.
+//! Administrators create tokens; approve, reject, revoke, rename, reassign and delete devices;
+//! ask a device for a new key; and rotate the hub's device listener key.
 //! Users see the devices they own; managers see every device without its details. The route
 //! guards check the same levels; the service checks them again, so no caller depends on wiring.
 
 use std::sync::Arc;
 
-use headquarter_protocol::limits::TEXT_BYTES;
 use headquarter_protocol::{KeyHash, Platform, Secret, Token, TokenId};
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::domains::devices::entities::{
-    Audit, AuditAction, Device, DeviceState, EnrollmentToken, Expiry, hash, name, text,
+    Audit, AuditAction, Device, DeviceState, EnrollmentToken, Expiry, default_policy, hash, name,
 };
 use crate::domains::devices::repositories::{DeviceQuery, DeviceRepository, Enrollment};
 use crate::ports::clock::Clock;
+use crate::ports::hub_keys::{HubKeys, Pins};
 use crate::shared::errors::{DomainError, DomainResult};
 use crate::shared::types::{Caller, Level, PaginatedResult, PaginationOptions};
 
@@ -38,13 +39,18 @@ pub struct NewToken {
 /// from its TLS connection.
 #[derive(Clone, Debug)]
 pub struct Enroll {
-    pub token: TokenId,
-    pub secret: Secret,
-    pub platform: Platform,
-    pub hostname: String,
-    pub agent: String,
+    pub message: headquarter_protocol::Enroll,
     pub key: KeyHash,
     pub address: Option<String>,
+}
+
+/// The hub's device listener keys and the devices that have not fetched the latest pins.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HubKey {
+    pub pins: Pins,
+    /// Pending and active devices whose agent has not fetched its latest settings. During a
+    /// rotation these have not stored the next pin yet.
+    pub behind: Vec<Uuid>,
 }
 
 /// Input of [`DeviceService::update`]; `None` keeps a value.
@@ -58,16 +64,20 @@ pub struct DeviceUpdate {
 pub struct DeviceService {
     devices: Arc<dyn DeviceRepository>,
     clock: Arc<dyn Clock>,
-    /// The pin of the hub's device listener key, carried in every token.
-    pin: KeyHash,
+    /// The hub's device listener keys; every token carries the current pin.
+    keys: Arc<dyn HubKeys>,
 }
 
 impl DeviceService {
-    pub fn new(devices: Arc<dyn DeviceRepository>, clock: Arc<dyn Clock>, pin: KeyHash) -> Self {
+    pub fn new(
+        devices: Arc<dyn DeviceRepository>,
+        clock: Arc<dyn Clock>,
+        keys: Arc<dyn HubKeys>,
+    ) -> Self {
         Self {
             devices,
             clock,
-            pin,
+            keys,
         }
     }
 
@@ -121,7 +131,7 @@ impl DeviceService {
         let token = Token {
             id: TokenId(random()?),
             secret: Secret(random()?),
-            pin: self.pin,
+            pin: self.keys.pins().current,
         };
         let record = EnrollmentToken {
             id: token.id,
@@ -190,9 +200,21 @@ impl DeviceService {
     /// anything else about the token is revealed.
     pub async fn enroll(&self, input: Enroll) -> DomainResult<Device> {
         let now = self.clock.now();
+        let Enroll {
+            message,
+            key,
+            address,
+        } = input;
+        message
+            .validate()
+            .map_err(|error| DomainError::validation(error.to_string()))?;
         let invalid = || DomainError::forbidden("The enrollment token is not valid.");
-        let token = self.devices.token(input.token).await?.ok_or_else(invalid)?;
-        if !token.matches(&input.secret) {
+        let token = self
+            .devices
+            .token(message.token)
+            .await?
+            .ok_or_else(invalid)?;
+        if !token.matches(&message.secret) {
             return Err(invalid());
         }
         if token.used_at.is_some() {
@@ -204,10 +226,10 @@ impl DeviceService {
                 "TOKEN_EXPIRED",
             ));
         }
-        if token.platform != input.platform {
+        if token.platform != message.platform {
             return Err(DomainError::validation(format!(
                 "The token is for a {} device, but this agent runs on {}.",
-                token.platform, input.platform
+                token.platform, message.platform
             ))
             .with_field("platform"));
         }
@@ -224,10 +246,18 @@ impl DeviceService {
             owner: Some(token.owner),
             read_only: token.read_only,
             replaces: token.replaces,
-            key: input.key,
-            hostname: text(&input.hostname, TEXT_BYTES, "hostname")?,
-            agent: text(&input.agent, TEXT_BYTES, "agent")?,
-            address: input.address,
+            key,
+            hostname: message.hostname,
+            agent: message.agent,
+            address,
+            supported: message.supported,
+            device_policy: message.policy,
+            owner_policy: default_policy(token.platform, token.created_by == token.owner),
+            settings: 1,
+            settings_seen: 0,
+            next_key: None,
+            rotation_requested_at: None,
+            key_conflict_at: None,
             created_at: now,
             updated_at: now,
             last_seen_at: now,
@@ -446,6 +476,98 @@ impl DeviceService {
         }
     }
 
+    /// Asks an active device for a new key on its next poll (ADR-009, "Device Key Rotation").
+    pub async fn rotate_key(&self, caller: &Caller, id: Uuid) -> DomainResult<Device> {
+        let actor = administrator(caller)?;
+        let device = self.find(id).await?.request_rotation(self.clock.now())?;
+        let audit = self.audit(
+            actor,
+            &device,
+            AuditAction::KeyRotationRequested,
+            json!({
+                "fingerprint": device.key.fingerprint(),
+            }),
+        );
+        self.store(device, &[audit]).await
+    }
+
+    pub async fn hub_key(&self, caller: &Caller) -> DomainResult<HubKey> {
+        administrator(caller)?;
+        Ok(HubKey {
+            pins: self.keys.pins(),
+            behind: self.devices.behind().await?,
+        })
+    }
+
+    /// Generates the hub's next device listener key; agents learn its pin with their settings
+    /// (ADR-009, "Hub Key Rotation").
+    pub async fn start_hub_rotation(&self, caller: &Caller) -> DomainResult<HubKey> {
+        let actor = administrator(caller)?;
+        if self.keys.pins().next.is_some() {
+            return Err(rotation_state("A hub key rotation is already in progress."));
+        }
+        let next = self
+            .keys
+            .start()
+            .map_err(|error| DomainError::internal("devices.hub-key.start.failed", error))?;
+        self.hub_changed(
+            actor,
+            AuditAction::HubRotationStarted,
+            json!({ "next": next.fingerprint() }),
+        )
+        .await?;
+        self.hub_key(caller).await
+    }
+
+    /// Switches the device listener to the next key. Agents that have not stored its pin must
+    /// enroll again. Starting and completing at once is the emergency rotation.
+    pub async fn complete_hub_rotation(&self, caller: &Caller) -> DomainResult<HubKey> {
+        let actor = administrator(caller)?;
+        let Some(next) = self.keys.pins().next else {
+            return Err(rotation_state("No hub key rotation is in progress."));
+        };
+        let behind = self.devices.behind().await?.len();
+        self.keys
+            .complete()
+            .map_err(|error| DomainError::internal("devices.hub-key.complete.failed", error))?;
+        self.hub_changed(
+            actor,
+            AuditAction::HubRotationCompleted,
+            json!({ "current": next.fingerprint(), "behind": behind }),
+        )
+        .await?;
+        self.hub_key(caller).await
+    }
+
+    pub async fn cancel_hub_rotation(&self, caller: &Caller) -> DomainResult<HubKey> {
+        let actor = administrator(caller)?;
+        let Some(next) = self.keys.pins().next else {
+            return Err(rotation_state("No hub key rotation is in progress."));
+        };
+        self.keys
+            .cancel()
+            .map_err(|error| DomainError::internal("devices.hub-key.cancel.failed", error))?;
+        self.hub_changed(
+            actor,
+            AuditAction::HubRotationCancelled,
+            json!({ "next": next.fingerprint() }),
+        )
+        .await?;
+        self.hub_key(caller).await
+    }
+
+    /// Records a change of the hub keys and moves every device's settings version on, so each
+    /// agent fetches the new pins.
+    async fn hub_changed(
+        &self,
+        actor: Uuid,
+        action: AuditAction,
+        details: serde_json::Value,
+    ) -> DomainResult<()> {
+        let audit = Audit::new(self.clock.now(), Some(actor), None, action, details);
+        self.devices.bump_settings(&audit).await
+    }
+
     async fn find(&self, id: Uuid) -> DomainResult<Device> {
         self.devices.get(id).await?.ok_or_else(|| missing(id))
     }
@@ -504,7 +626,11 @@ fn used() -> DomainError {
     )
 }
 
-fn changed() -> DomainError {
+fn rotation_state(message: &str) -> DomainError {
+    DomainError::business_rule(message, "HUB_ROTATION_STATE")
+}
+
+pub(crate) fn changed() -> DomainError {
     DomainError::business_rule(
         "The device changed while this request ran. Reload it and try again.",
         "DEVICE_CHANGED",
@@ -523,8 +649,10 @@ fn random<const N: usize>() -> DomainResult<[u8; N]> {
 mod tests {
     use chrono::TimeDelta;
 
+    use headquarter_protocol::{DevicePolicy, FieldId};
+
     use super::*;
-    use crate::testing::{FixedClock, MemoryDevices};
+    use crate::testing::{FixedClock, MemoryDevices, MemoryHubKeys};
 
     const PIN: KeyHash = KeyHash([3; 32]);
 
@@ -532,16 +660,19 @@ mod tests {
         service: DeviceService,
         repository: Arc<MemoryDevices>,
         clock: Arc<FixedClock>,
+        keys: Arc<MemoryHubKeys>,
         admin: Caller,
     }
 
     fn setup() -> Setup {
         let repository = Arc::new(MemoryDevices::default());
         let clock = Arc::new(FixedClock::new());
+        let keys = Arc::new(MemoryHubKeys::new(PIN));
         Setup {
-            service: DeviceService::new(repository.clone(), clock.clone(), PIN),
+            service: DeviceService::new(repository.clone(), clock.clone(), keys.clone()),
             repository,
             clock,
+            keys,
             admin: account(Level::Administrator),
         }
     }
@@ -563,14 +694,29 @@ mod tests {
 
     fn enroll(token: &Token, key: u8) -> Enroll {
         Enroll {
-            token: token.id,
-            secret: token.secret,
-            platform: Platform::OpenWrt,
-            hostname: "OpenWrt".to_owned(),
-            agent: "0.1.0".to_owned(),
+            message: headquarter_protocol::Enroll {
+                token: token.id,
+                secret: token.secret,
+                platform: Platform::OpenWrt,
+                hostname: "OpenWrt".to_owned(),
+                agent: "0.1.0".to_owned(),
+                supported: Default::default(),
+                policy: DevicePolicy {
+                    read_only: false,
+                    fields: [FieldId::Cpu].into(),
+                    capabilities: Default::default(),
+                },
+                sent: 0,
+            },
             key: KeyHash([key; 32]),
             address: Some("192.168.1.1".to_owned()),
         }
+    }
+
+    fn with(input: Enroll, change: impl FnOnce(&mut headquarter_protocol::Enroll)) -> Enroll {
+        let mut input = input;
+        change(&mut input.message);
+        input
     }
 
     impl Setup {
@@ -705,6 +851,10 @@ mod tests {
         assert_eq!(device.owner, Some(owner));
         assert!(device.read_only);
         assert_eq!(device.approved_at, None);
+        assert_eq!(device.device_policy.fields, [FieldId::Cpu].into());
+        // The administrator created the token for someone else: Personal fields start off.
+        assert!(device.owner_policy.fields.contains(&FieldId::Cpu));
+        assert!(!device.owner_policy.fields.contains(&FieldId::Hosts));
         assert_eq!(setup.actions(), ["token.created", "device.enrolled"]);
         assert_eq!(setup.repository.audit()[1].actor, None);
 
@@ -745,23 +895,19 @@ mod tests {
         let setup = setup();
         let token = setup.token(router()).await;
 
-        let wrong_secret = Enroll {
-            secret: Secret([0; 16]),
-            ..enroll(&token, 1)
-        };
-        let unknown = Enroll {
-            token: TokenId([0; 9]),
-            ..enroll(&token, 1)
-        };
+        let wrong_secret = with(enroll(&token, 1), |message| {
+            message.secret = Secret([0; 16])
+        });
+        let unknown = with(enroll(&token, 1), |message| message.token = TokenId([0; 9]));
         for input in [wrong_secret, unknown] {
             let error = setup.service.enroll(input).await.expect_err("refused");
             assert_eq!(error.code(), "FORBIDDEN");
         }
 
-        let linux = Enroll {
-            platform: Platform::Linux,
-            ..enroll(&token, 1)
-        };
+        let linux = with(enroll(&token, 1), |message| {
+            message.platform = Platform::Linux;
+            message.policy.fields.clear();
+        });
         let error = setup.service.enroll(linux).await.expect_err("wrong type");
         assert_eq!(
             error.to_string(),
@@ -775,6 +921,128 @@ mod tests {
             .await
             .expect_err("expired");
         assert_eq!(error.code(), "TOKEN_EXPIRED");
+    }
+
+    #[tokio::test]
+    async fn refuses_an_invalid_enroll_message() {
+        let setup = setup();
+        let token = setup.token(router()).await;
+        let linux_field = with(enroll(&token, 1), |message| {
+            message.policy.fields.insert(FieldId::Containers);
+        });
+        let error = setup
+            .service
+            .enroll(linux_field)
+            .await
+            .expect_err("invalid");
+        assert_eq!(error.code(), "VALIDATION_ERROR");
+        let hostname = with(enroll(&token, 1), |message| {
+            message.hostname = "a\nb".to_owned()
+        });
+        assert!(setup.service.enroll(hostname).await.is_err());
+        // The token is still unused.
+        setup
+            .service
+            .enroll(enroll(&token, 1))
+            .await
+            .expect("valid");
+    }
+
+    #[tokio::test]
+    async fn the_owner_shares_personal_fields_on_own_tokens() {
+        let setup = setup();
+        let device = setup.device(setup.admin.id(), 1, false).await;
+        assert!(device.owner_policy.fields.contains(&FieldId::Hosts));
+    }
+
+    #[tokio::test]
+    async fn asks_an_active_device_for_a_new_key() {
+        let setup = setup();
+        let pending = setup.device(None, 1, false).await;
+        let error = setup
+            .service
+            .rotate_key(&setup.admin, pending.id)
+            .await
+            .expect_err("pending");
+        assert_eq!(error.code(), "DEVICE_STATE");
+        let active = setup.device(None, 2, true).await;
+        let device = setup
+            .service
+            .rotate_key(&setup.admin, active.id)
+            .await
+            .expect("active");
+        assert!(device.rotation_due());
+        assert_eq!(
+            setup.actions().last(),
+            Some(&"device.key-rotation-requested")
+        );
+        let user = account(Level::User);
+        assert!(setup.service.rotate_key(&user, active.id).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn rotates_the_hub_key() {
+        let setup = setup();
+        let device = setup.device(None, 1, true).await;
+        let error = setup
+            .service
+            .complete_hub_rotation(&setup.admin)
+            .await
+            .expect_err("not started");
+        assert_eq!(error.code(), "HUB_ROTATION_STATE");
+
+        let started = setup
+            .service
+            .start_hub_rotation(&setup.admin)
+            .await
+            .expect("started");
+        let next = started.pins.next.expect("next key");
+        assert_eq!(started.pins.current, PIN);
+        // The settings moved on, so the device has not fetched the next pin yet.
+        assert_eq!(started.behind, [device.id]);
+        assert!(
+            setup
+                .service
+                .start_hub_rotation(&setup.admin)
+                .await
+                .is_err()
+        );
+        let (token, _) = setup
+            .service
+            .create_token(&setup.admin, router())
+            .await
+            .expect("token");
+        assert_eq!(
+            token.pin, PIN,
+            "tokens carry the current key until completion"
+        );
+
+        let completed = setup
+            .service
+            .complete_hub_rotation(&setup.admin)
+            .await
+            .expect("completed");
+        assert_eq!((completed.pins.current, completed.pins.next), (next, None));
+        assert_eq!(setup.keys.pins().current, next);
+        assert!(setup.actions().ends_with(&[
+            "hub-key.rotation-started",
+            "token.created",
+            "hub-key.rotation-completed"
+        ]));
+
+        setup
+            .service
+            .start_hub_rotation(&setup.admin)
+            .await
+            .expect("started again");
+        let cancelled = setup
+            .service
+            .cancel_hub_rotation(&setup.admin)
+            .await
+            .expect("cancelled");
+        assert_eq!((cancelled.pins.current, cancelled.pins.next), (next, None));
+        let user = account(Level::Manager);
+        assert!(setup.service.hub_key(&user).await.is_err());
     }
 
     #[tokio::test]

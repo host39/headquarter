@@ -83,17 +83,22 @@ pub struct CreatedEnrollmentTokenDto {
     pub enrollment: EnrollmentTokenDto,
 }
 
-/// What the agent reported at enrollment, for administrators and the device's owner.
+/// What the agent reports, for administrators and the device's owner.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceDetailsDto {
     pub hostname: String,
     pub agent_version: String,
-    /// The address the device enrolled from.
+    /// The address of the device's latest request.
     pub address: Option<String>,
     /// The key fingerprint to compare with `headquarter-agent status` before approving.
     pub fingerprint: String,
+    /// When an administrator asked for a new device key, until the agent switches to it.
+    pub key_rotation_requested_at: Option<String>,
+    /// When the key was used from two addresses in turn: a copied or stolen key, or a device
+    /// that moves between networks. The device keeps working; revoke it or rotate its key.
+    pub key_conflict_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -117,6 +122,22 @@ pub struct DeviceDto {
     pub archived_at: Option<String>,
     /// `null` for managers looking at someone else's device.
     pub details: Option<DeviceDetailsDto>,
+}
+
+/// The hub's device listener key and its rotation (`/api/v1/hub-key`).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct HubKeyDto {
+    /// The pin of the key the device listener serves; new enrollment tokens carry it.
+    pub pin: String,
+    pub fingerprint: String,
+    /// The key a rotation will switch to, while one is in progress.
+    pub next_pin: Option<String>,
+    pub next_fingerprint: Option<String>,
+    /// Pending and active devices that have not fetched their latest settings. During a
+    /// rotation these have not stored the next pin yet and must enroll again if it completes.
+    pub behind: Vec<String>,
 }
 
 /// `PATCH /api/v1/devices/{deviceId}`: rename a device or assign its owner.

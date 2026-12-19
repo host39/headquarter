@@ -1,4 +1,5 @@
-//! HTTP adapter: builds the axum app from its dependencies.
+//! HTTP adapter: builds the axum apps from their dependencies: [`create_app`] for people on the
+//! administration API and [`create_device_app`] for agents on the device listener.
 //!
 //! The server gets its dependencies from [`helpers::bootstrap::ApiContext::create`].
 //! Route handlers never wire services themselves.
@@ -11,19 +12,22 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::middleware::from_fn;
-use headquarter_core::DeviceService;
+use headquarter_core::{AgentService, DeviceService};
 use headquarter_database::DbPool;
 use headquarter_middleware::{
     CorsOptions, RsAuth, cors, not_found, request_id, request_logger, security_headers,
 };
 
 pub use crate::config::{AppConfig, AppState};
+use crate::helpers::polls::Polls;
+use crate::routes::agent::AgentState;
 
 pub struct AppDependencies {
     pub config: AppConfig,
     pub db: DbPool,
     pub auth: RsAuth,
     pub devices: DeviceService,
+    pub polls: Arc<Polls>,
 }
 
 pub fn create_app(dependencies: AppDependencies) -> Router {
@@ -32,6 +36,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         db,
         auth,
         devices,
+        polls,
     } = dependencies;
 
     let cors_options = CorsOptions {
@@ -42,6 +47,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         config: Arc::new(config),
         db,
         devices,
+        polls,
     };
 
     let (router, openapi) = routes::router(&auth).split_for_parts();
@@ -55,4 +61,10 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         .layer(from_fn(security_headers))
         .layer(cors(cors_options))
         .with_state(state)
+}
+
+/// The device listener's app. It shares `polls` with [`create_app`], so administrator actions
+/// reach held polls.
+pub fn create_device_app(agent: AgentService, devices: DeviceService, polls: Arc<Polls>) -> Router {
+    routes::agent::router(AgentState::new(agent, devices, polls))
 }

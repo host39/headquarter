@@ -5,7 +5,8 @@
 //! | `GET /api/v1/devices`, `GET /api/v1/devices/{deviceId}` | User (own devices; managers and administrators see all) |
 //! | Everything else | Administrator |
 //!
-//! The agent's Enroll call arrives on the device listener (#26), never here.
+//! The agent's calls arrive on the device listener ([`crate::routes::agent`]), never here. A
+//! change an agent must learn about wakes its held poll.
 
 mod serializer;
 
@@ -45,6 +46,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .routes(routes!(approve_device))
         .routes(routes!(reject_device))
         .routes(routes!(revoke_device))
+        .routes(routes!(rotate_device_key))
         .layer(guard(auth, Level::Administrator));
     signed_in.merge(administrators)
 }
@@ -249,7 +251,9 @@ pub async fn delete_device(
     Identity(caller): Identity,
     Path(device_id): Path<String>,
 ) -> Result<StatusCode, HttpError> {
-    state.devices.delete(&caller, parse(&device_id)?).await?;
+    let id = parse(&device_id)?;
+    state.devices.delete(&caller, id).await?;
+    state.polls.wake(id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -272,6 +276,7 @@ pub async fn approve_device(
     Path(device_id): Path<String>,
 ) -> DeviceResponse {
     let device = state.devices.approve(&caller, parse(&device_id)?).await?;
+    state.polls.wake(device.id);
     Ok(respond(device, &caller))
 }
 
@@ -294,6 +299,7 @@ pub async fn reject_device(
     Path(device_id): Path<String>,
 ) -> DeviceResponse {
     let device = state.devices.reject(&caller, parse(&device_id)?).await?;
+    state.polls.wake(device.id);
     Ok(respond(device, &caller))
 }
 
@@ -316,6 +322,33 @@ pub async fn revoke_device(
     Path(device_id): Path<String>,
 ) -> DeviceResponse {
     let device = state.devices.revoke(&caller, parse(&device_id)?).await?;
+    state.polls.wake(device.id);
+    Ok(respond(device, &caller))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/devices/{deviceId}/rotate-key",
+    tag = "devices",
+    params(("deviceId" = String, Path, description = "Device id")),
+    responses(
+        (status = OK, description = "The agent generates a new key on its next poll and switches to it", body = DetailsResponse<DeviceDto>),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "Not an administrator", body = ErrorResponse),
+        (status = NOT_FOUND, description = "No such device", body = ErrorResponse),
+        (status = UNPROCESSABLE_ENTITY, description = "Not active", body = ErrorResponse)
+    )
+)]
+pub async fn rotate_device_key(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    Path(device_id): Path<String>,
+) -> DeviceResponse {
+    let device = state
+        .devices
+        .rotate_key(&caller, parse(&device_id)?)
+        .await?;
+    state.polls.wake(device.id);
     Ok(respond(device, &caller))
 }
 
@@ -411,7 +444,7 @@ mod tests {
                 .expect("valid token")
         }
 
-        /// Enrolls a device the way the device listener will (#26), and returns its id.
+        /// Enrolls a device the way the device listener does, and returns its id.
         async fn enroll(&self, owner: &Account, key: u8) -> String {
             let token = self
                 .token(json!({ "name": "Router", "platform": "openwrt", "ownerId": owner.id }))
@@ -419,11 +452,16 @@ mod tests {
             let device = self
                 .devices
                 .enroll(Enroll {
-                    token: token.id,
-                    secret: token.secret,
-                    platform: Platform::OpenWrt,
-                    hostname: "OpenWrt".to_owned(),
-                    agent: "0.1.0".to_owned(),
+                    message: headquarter_protocol::Enroll {
+                        token: token.id,
+                        secret: token.secret,
+                        platform: Platform::OpenWrt,
+                        hostname: "OpenWrt".to_owned(),
+                        agent: "0.1.0".to_owned(),
+                        supported: Default::default(),
+                        policy: Default::default(),
+                        sent: 0,
+                    },
                     key: KeyHash([key; 32]),
                     address: Some("192.168.1.1".to_owned()),
                 })
@@ -434,7 +472,7 @@ mod tests {
     }
 
     /// Every route with the lowest level it allows.
-    const ROUTES: [(&str, &str, Level); 10] = [
+    const ROUTES: [(&str, &str, Level); 13] = [
         ("GET", "/api/v1/devices", Level::User),
         ("GET", "/api/v1/devices/{id}", Level::User),
         ("POST", "/api/v1/enrollment-tokens", Level::Administrator),
@@ -449,6 +487,13 @@ mod tests {
         ("POST", "/api/v1/devices/{id}/approve", Level::Administrator),
         ("POST", "/api/v1/devices/{id}/reject", Level::Administrator),
         ("POST", "/api/v1/devices/{id}/revoke", Level::Administrator),
+        (
+            "POST",
+            "/api/v1/devices/{id}/rotate-key",
+            Level::Administrator,
+        ),
+        ("GET", "/api/v1/hub-key", Level::Administrator),
+        ("DELETE", "/api/v1/hub-key/rotation", Level::Administrator),
     ];
 
     #[tokio::test]

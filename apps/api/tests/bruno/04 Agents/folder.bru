@@ -1,0 +1,10 @@
+meta {
+  name: 04 Agents
+  seq: 5
+}
+
+docs {
+  The device listener (`{{deviceUrl}}`, mutual TLS). `scripts/test-bruno.sh` makes a throwaway Ed25519 client certificate, which no device holds, and runs with `--insecure` because the hub serves a self-signed certificate that agents trust by its pin.
+
+  Enrollment needs a token from an administrator, and administrators sign in with OPAQUE, which Bruno cannot run. The enrolled agent's heartbeat, report, key rotation and revocation are covered over real mutual TLS by the tests in `apps/api/src/routes/agent.rs`.
+}
