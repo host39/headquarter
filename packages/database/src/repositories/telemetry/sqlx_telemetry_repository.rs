@@ -36,6 +36,14 @@ struct ReadingRow {
 }
 
 #[derive(sqlx::FromRow)]
+struct LatestRow {
+    device_id: Uuid,
+    sampled_at: DateTime<Utc>,
+    received_at: DateTime<Utc>,
+    value: Json<Value>,
+}
+
+#[derive(sqlx::FromRow)]
 struct BucketRow {
     start: DateTime<Utc>,
     minimum: f64,
@@ -138,6 +146,32 @@ impl TelemetryRepository for SqlxTelemetryRepository {
                     sampled_at: row.sampled_at,
                     received_at: row.received_at,
                 })
+            })
+            .collect())
+    }
+
+    async fn latest(&self, field: FieldId) -> DomainResult<Vec<(Uuid, Reading)>> {
+        const KEY: &str = "database.telemetry.latest.failed";
+        let rows: Vec<LatestRow> = sqlx::query_as(
+            "SELECT device_id, sampled_at, received_at, value FROM telemetry_latest \
+             WHERE field = $1",
+        )
+        .bind(field.id())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed(KEY))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                (
+                    row.device_id,
+                    Reading {
+                        field,
+                        value: row.value.0,
+                        sampled_at: row.sampled_at,
+                        received_at: row.received_at,
+                    },
+                )
             })
             .collect())
     }
@@ -480,6 +514,12 @@ mod tests {
             .and_then(|state| state.reading.clone())
             .expect("stored");
         assert_eq!(cpu.value, Value::Number(30.0));
+        let latest = SqlxTelemetryRepository::new(setup.pool.clone())
+            .latest(FieldId::Cpu)
+            .await?;
+        let mine: Vec<_> = latest.iter().filter(|(device, _)| *device == id).collect();
+        assert_eq!(mine.len(), 1, "one latest reading per device");
+        assert_eq!(mine[0].1.value, Value::Number(30.0));
 
         let raw = setup
             .telemetry

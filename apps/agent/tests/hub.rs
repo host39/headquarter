@@ -24,11 +24,11 @@ use headquarter_api::helpers::hub_keys::HubKeyFiles;
 use headquarter_api::helpers::limits::Network;
 use headquarter_api::helpers::listener;
 use headquarter_api::helpers::polls::Polls;
-use headquarter_core::testing::MemoryDevices;
+use headquarter_core::testing::{MemoryApps, MemoryDevices};
 use headquarter_core::{
-    AgentService, Caller, CommandService, CommandState, Device, DeviceRepository, DeviceService,
-    DeviceUpdate, HubKeys, Level, LogConfig, LogService, NewToken, Release, ReleaseRepository,
-    ReleaseService, SharingUpdate, SystemClock, TelemetryService,
+    AgentService, AppService, Caller, CommandService, CommandState, Device, DeviceRepository,
+    DeviceService, DeviceUpdate, HubKeys, Level, LogConfig, LogService, NewToken, Release,
+    ReleaseRepository, ReleaseService, SharingUpdate, SystemClock, TelemetryService,
 };
 use headquarter_protocol::{
     Action, CapabilityId, FieldId, KeyHash, Keys, Outcome, Platform, Refusal, State, Token, Update,
@@ -96,6 +96,7 @@ impl Hub {
             telemetry,
             self.releases(),
             logs,
+            AppService::new(Arc::new(MemoryApps::default()), Arc::new(SystemClock), None),
             self.polls.clone(),
         );
         let tls = Arc::new(listener::tls(provider(), self.keys.clone()).expect("tls"));

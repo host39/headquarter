@@ -19,8 +19,8 @@ use crate::domains::devices::{
     MAX_LOG_DAYS,
 };
 use crate::domains::logs::entities::{
-    AppRetention, DeviceLogs, LogFilter, LogMatch, LogQuery, LogSelector, LogStatus, LogsIngested,
-    StoredLine,
+    AppLines, AppRetention, AppTags, DeviceLogs, LogFilter, LogMatch, LogQuery, LogSelector,
+    LogStatus, LogsIngested, StoredLine,
 };
 use crate::domains::logs::repositories::{LogRepository, LogStore};
 use crate::ports::clock::Clock;
@@ -74,6 +74,30 @@ pub struct LogRequest {
     pub search: Option<String>,
     /// Default 200, at most 1000.
     pub limit: Option<u32>,
+}
+
+/// A checked read: everything of a [`LogQuery`] but the device, its sources and the app.
+struct Window {
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    minimum: Level,
+    search: Option<String>,
+    limit: u32,
+}
+
+impl Window {
+    fn query(&self, device: Uuid, keys: Vec<LogKey>, app: Option<AppLines>) -> LogQuery {
+        LogQuery {
+            device,
+            keys,
+            from: self.from,
+            to: self.to,
+            minimum: self.minimum,
+            search: self.search.clone(),
+            limit: self.limit,
+            app,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -131,8 +155,14 @@ impl LogService {
     /// Stores the lines of an active device that both policies allow, at or above each source's
     /// minimum level. A line from a source or file outside the device policy means the agent broke
     /// its own ceiling, so the whole batch is refused. Lines the owner stopped sharing are dropped,
-    /// since the agent may not have fetched that change yet.
-    pub async fn ingest(&self, device: &Device, message: Logs) -> DomainResult<LogsIngested> {
+    /// since the agent may not have fetched that change yet. Container lines carry the key of the
+    /// app they belong to (#99).
+    pub async fn ingest(
+        &self,
+        device: &Device,
+        message: Logs,
+        tags: &AppTags,
+    ) -> DomainResult<LogsIngested> {
         if device.state != DeviceState::Active {
             return Err(DomainError::forbidden(
                 "This device is not active, so it sends no logs.",
@@ -187,16 +217,20 @@ impl LogService {
             };
             let oldest = now - TimeDelta::days(i64::from(device.log_days(&key, self.config.days)));
             match DateTime::from_timestamp_millis(millis(line.time).saturating_add(shift)) {
-                Some(time) if time <= now + AHEAD && time >= oldest => lines.push(StoredLine {
-                    time,
-                    device: device.id,
-                    level: line.level,
-                    source: line.source,
-                    name: line.name,
-                    path: line.path,
-                    message: line.message,
-                    extra: line.extra,
-                }),
+                Some(time) if time <= now + AHEAD && time >= oldest => {
+                    let mut stored = StoredLine {
+                        time,
+                        device: device.id,
+                        level: line.level,
+                        source: line.source,
+                        name: line.name,
+                        path: line.path,
+                        message: line.message,
+                        extra: line.extra,
+                    };
+                    tags.tag(&mut stored);
+                    lines.push(stored);
+                }
                 _ => counts.out_of_range += 1,
             }
         }
@@ -236,6 +270,63 @@ impl LogService {
                 lines: Vec::new(),
             });
         }
+        let window = self.window(&request)?;
+        let lines = store.query(&window.query(device.id, keys, None)).await?;
+        Ok(DeviceLogs {
+            status: LogStatus::Collecting,
+            lines,
+        })
+    }
+
+    /// An app's container lines on the devices it runs on, newest first (#99): from each device
+    /// whose owner shares Docker or Podman logs now. `devices` names each device and the app's
+    /// lines there. The caller is checked by the apps, which only let administrators read these.
+    pub async fn app(
+        &self,
+        devices: Vec<(Uuid, AppLines)>,
+        request: LogRequest,
+    ) -> DomainResult<DeviceLogs> {
+        let empty = |status| DeviceLogs {
+            status,
+            lines: Vec::new(),
+        };
+        let Some(store) = &self.store else {
+            return Ok(empty(LogStatus::Off));
+        };
+        if devices.is_empty() {
+            return Ok(empty(LogStatus::NotLinked));
+        }
+        let window = self.window(&request)?;
+        let mut status = LogStatus::SourceOff;
+        let mut lines = Vec::new();
+        for (id, app) in devices {
+            let Some(device) = self.devices.get(id).await? else {
+                continue;
+            };
+            let keys: Vec<LogKey> = shared(&device)
+                .into_iter()
+                .filter(|key| matches!(key, LogKey::Source(Source::Docker | Source::Podman)))
+                .collect();
+            if keys.is_empty() {
+                let allowed = [Source::Docker, Source::Podman]
+                    .iter()
+                    .filter_map(|source| source.field())
+                    .any(|field| device.device_policy.fields.contains(&field));
+                if allowed && status == LogStatus::SourceOff {
+                    status = LogStatus::NotShared;
+                }
+                continue;
+            }
+            status = LogStatus::Collecting;
+            lines.extend(store.query(&window.query(id, keys, Some(app))).await?);
+        }
+        lines.sort_by_key(|line| std::cmp::Reverse(line.time));
+        lines.truncate(window.limit as usize);
+        Ok(DeviceLogs { status, lines })
+    }
+
+    /// The checked time range, level, search and limit of a read.
+    fn window(&self, request: &LogRequest) -> DomainResult<Window> {
         let to = request.to.unwrap_or_else(|| self.clock.now());
         let from = request.from.unwrap_or(to - TimeDelta::hours(24));
         if from >= to {
@@ -250,6 +341,7 @@ impl LogService {
         }
         let search = request
             .search
+            .as_ref()
             .map(|search| search.trim().to_owned())
             .filter(|search| !search.is_empty());
         if search.as_ref().is_some_and(|search| search.len() > 256) {
@@ -257,20 +349,12 @@ impl LogService {
                 DomainError::validation("Search is at most 256 bytes.").with_field("search")
             );
         }
-        let lines = store
-            .query(&LogQuery {
-                device: device.id,
-                keys,
-                from,
-                to,
-                minimum: request.minimum.unwrap_or(Level::Debug),
-                search,
-                limit,
-            })
-            .await?;
-        Ok(DeviceLogs {
-            status: LogStatus::Collecting,
-            lines,
+        Ok(Window {
+            from,
+            to,
+            minimum: request.minimum.unwrap_or(Level::Debug),
+            search,
+            limit,
         })
     }
 
@@ -776,6 +860,7 @@ mod tests {
             .ingest(
                 &device,
                 batch(vec![line(now, Level::Error, Source::Journal, "a")], now),
+                &AppTags::default(),
             )
             .await
             .expect("ingest");
@@ -809,6 +894,7 @@ mod tests {
                     ],
                     now,
                 ),
+                &AppTags::default(),
             )
             .await
             .expect("ingest");
@@ -828,6 +914,7 @@ mod tests {
             .ingest(
                 &device,
                 batch(vec![line(now, Level::Info, Source::Podman, "x")], now),
+                &AppTags::default(),
             )
             .await
             .expect_err("podman is off on the device");
@@ -837,6 +924,7 @@ mod tests {
             .ingest(
                 &device,
                 batch(vec![file(now, "/etc/shadow", "/etc/*")], now),
+                &AppTags::default(),
             )
             .await
             .expect_err("file outside the device's patterns");
@@ -864,6 +952,7 @@ mod tests {
                     ],
                     behind,
                 ),
+                &AppTags::default(),
             )
             .await
             .expect("ingest");
@@ -888,6 +977,7 @@ mod tests {
             .ingest(
                 &device,
                 batch(vec![line(now, Level::Info, Source::Journal, "x")], now),
+                &AppTags::default(),
             )
             .await
             .expect("ingest");
@@ -924,6 +1014,7 @@ mod tests {
                     ],
                     now,
                 ),
+                &AppTags::default(),
             )
             .await
             .expect("ingest");
@@ -1031,6 +1122,7 @@ mod tests {
                     vec![file(now, "/var/log/app/web.log", "/var/log/app/*.log")],
                     now,
                 ),
+                &AppTags::default(),
             )
             .await
             .expect("ingest");
@@ -1088,6 +1180,7 @@ mod tests {
             .ingest(
                 &device,
                 batch(vec![line(now, Level::Info, Source::Journal, "x")], now),
+                &AppTags::default(),
             )
             .await
             .expect("ingest");
@@ -1145,6 +1238,7 @@ mod tests {
                     ],
                     now,
                 ),
+                &AppTags::default(),
             )
             .await
             .expect("ingest");
@@ -1201,6 +1295,7 @@ mod tests {
                     ],
                     now,
                 ),
+                &AppTags::default(),
             )
             .await
             .expect("ingest");
@@ -1254,6 +1349,7 @@ mod tests {
                     ],
                     now,
                 ),
+                &AppTags::default(),
             )
             .await
             .expect("ingest");

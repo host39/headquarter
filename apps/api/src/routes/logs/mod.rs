@@ -20,7 +20,7 @@ use headquarter_contracts::{
     AddLogPathRequest, DetailsResponse, DeviceLogsDto, ErrorResponse, LogLevel, LogLineDto,
     LogStorageDto, LogsStatus, SharingDto,
 };
-use headquarter_core::{DeviceLogs, DomainError, Level, LogRequest, LogStatus};
+use headquarter_core::{DeviceLogs, DomainError, Level, LogRequest, LogStatus, StoredLine};
 use headquarter_middleware::{HttpError, Identity, JsonBody, QueryParams, RsAuth, guard};
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -204,28 +204,35 @@ async fn view(
 fn lines(id: Uuid, logs: DeviceLogs) -> DeviceLogsDto {
     DeviceLogsDto {
         device_id: id.to_string(),
-        status: match logs.status {
-            LogStatus::Off => LogsStatus::Off,
-            LogStatus::NotShared => LogsStatus::NotShared,
-            LogStatus::Collecting => LogsStatus::Collecting,
-        },
-        lines: logs
-            .lines
-            .into_iter()
-            .map(|line| LogLineDto {
-                time: line.time.to_rfc3339(),
-                level: level(line.level),
-                source: line.source.id().to_owned(),
-                name: line.name,
-                path: line.path,
-                message: line.message,
-                extra: line.extra,
-            })
-            .collect(),
+        status: status(logs.status),
+        lines: logs.lines.into_iter().map(line).collect(),
     }
 }
 
-fn time(value: &str, field: &str) -> Result<DateTime<Utc>, DomainError> {
+pub fn status(status: LogStatus) -> LogsStatus {
+    match status {
+        LogStatus::Off => LogsStatus::Off,
+        LogStatus::NotShared => LogsStatus::NotShared,
+        LogStatus::SourceOff => LogsStatus::SourceOff,
+        LogStatus::NotLinked => LogsStatus::NotLinked,
+        LogStatus::Collecting => LogsStatus::Collecting,
+    }
+}
+
+pub fn line(line: StoredLine) -> LogLineDto {
+    LogLineDto {
+        time: line.time.to_rfc3339(),
+        device_id: line.device.to_string(),
+        level: level(line.level),
+        source: line.source.id().to_owned(),
+        name: line.name,
+        path: line.path,
+        message: line.message,
+        extra: line.extra,
+    }
+}
+
+pub fn time(value: &str, field: &str) -> Result<DateTime<Utc>, DomainError> {
     DateTime::parse_from_rfc3339(value)
         .map(|time| time.with_timezone(&Utc))
         .map_err(|_| {
@@ -248,7 +255,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
     use axum::http::{Method, Request};
-    use headquarter_core::{Caller, Clock, DeviceRepository, Enroll, NewToken};
+    use headquarter_core::{AppTags, Caller, Clock, DeviceRepository, Enroll, NewToken};
     use headquarter_protocol::{DevicePolicy, FieldId, KeyHash, Line, Logs, Platform, Source};
     use rsauth::Role;
     use serde_json::{Value, json};
@@ -381,6 +388,7 @@ mod tests {
                         dropped: 0,
                         sent: now,
                     },
+                    &AppTags::default(),
                 )
                 .await
                 .expect("ingested");

@@ -16,7 +16,9 @@ use crate::domains::devices::{
     ActivityQuery, Announcement, Audit, Device, DeviceQuery, DeviceRepository, DeviceState,
     Enrollment, EnrollmentToken, Forget, LogSettings,
 };
-use crate::domains::logs::{Deletion, LogFilter, LogQuery, LogRepository, LogStore, StoredLine};
+use crate::domains::logs::{
+    APP_FIELD, Deletion, LogFilter, LogQuery, LogRepository, LogStore, StoredLine,
+};
 use crate::domains::releases::{Release, ReleaseRepository};
 use crate::domains::telemetry::{Bucket, Point, Reading, Series, Stored, TelemetryRepository};
 use crate::ports::clock::Clock;
@@ -304,6 +306,13 @@ impl LogStore for MemoryLogs {
                     && line.level >= query.minimum
                     && query.search.as_ref().is_none_or(|search| {
                         line.message.to_lowercase().contains(&search.to_lowercase())
+                    })
+                    && query.app.as_ref().is_none_or(|app| {
+                        line.extra.get(APP_FIELD) == Some(&app.key)
+                            || app
+                                .container
+                                .as_ref()
+                                .is_some_and(|container| container.matches(line))
                     })
             })
             .cloned()
@@ -798,6 +807,16 @@ impl TelemetryRepository for MemoryDevices {
 
     async fn readings(&self, device: Uuid) -> DomainResult<Vec<Reading>> {
         Ok(self.readings(device).into_values().collect())
+    }
+
+    async fn latest(&self, field: FieldId) -> DomainResult<Vec<(Uuid, Reading)>> {
+        Ok(self
+            .store()
+            .readings
+            .iter()
+            .filter(|((_, stored), _)| *stored == field)
+            .map(|((device, _), reading)| (*device, reading.clone()))
+            .collect())
     }
 
     async fn raw(

@@ -38,6 +38,8 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 dirs = "7.0.0"
 # gzip request bodies of the agent and the device listener tests (ADR-008).
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+# The live app log stream (#99): a stream of server-sent events; already in the tree through axum.
+futures-util = { version = "0.3.34", default-features = false }
 getrandom = "0.4.3"
 # Agent release signatures (ADR-012): the hub and the agent verify, tests sign.
 minisign = { version = "0.11.0", default-features = false }

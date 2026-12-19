@@ -20,8 +20,9 @@ pub mod telemetry;
 
 pub use crate::activity::ActivityDto;
 pub use crate::apps::{
-    AppAccess, AppConfigurationDto, AppCountsDto, AppDetailsDto, AppDto, AppFileErrorDto,
-    AppHealthDto, AppLogsDto, AppStatus,
+    AppAccess, AppConfigurationDto, AppContainerDto, AppContainerStatus, AppCountsDto,
+    AppDetailsDto, AppDto, AppFileErrorDto, AppHealthDto, AppLogsDto, AppStatus, ContainerDto,
+    DetectedContainerDto,
 };
 pub use crate::commands::{CommandDto, CommandState, CreateCommandRequest};
 pub use crate::devices::{
@@ -32,7 +33,9 @@ pub use crate::devices::{
 pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;
 pub use crate::health::{HealthResponse, ReadyResponse, RootResponse};
-pub use crate::logs::{AddLogPathRequest, DeviceLogsDto, LogLineDto, LogStorageDto, LogsStatus};
+pub use crate::logs::{
+    AddLogPathRequest, AppLogsResponseDto, DeviceLogsDto, LogLineDto, LogStorageDto, LogsStatus,
+};
 pub use crate::releases::{ReleaseArtifactDto, ReleaseDto, ReleasePackage};
 pub use crate::telemetry::{
     FieldCategory, FieldClass, FieldStatus, HistoryChoice, HistoryPointDto, HistoryRange,

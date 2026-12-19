@@ -19,8 +19,8 @@ use headquarter_api::helpers::limits::Network;
 use headquarter_api::{AppDependencies, create_app};
 use headquarter_core::testing::{FixedClock, MemoryApps, MemoryDevices, MemoryHubKeys};
 use headquarter_core::{
-    AppService, Caller, CommandService, DeviceService, Enroll, Environment, Level, LogConfig,
-    LogLevel, LogService, NewToken, ReleaseService, TelemetryService,
+    AppService, Caller, CommandService, ContainerService, DeviceService, Enroll, Environment,
+    Level, LogConfig, LogLevel, LogService, NewToken, ReleaseService, TelemetryService,
 };
 use headquarter_database::{DbConfig, DbSsl};
 use headquarter_mcp::client::Server;
@@ -201,6 +201,14 @@ async fn world() -> World {
         .await
         .expect("enrolled");
     devices.approve(&caller, device.id).await.expect("approved");
+    let logs = LogService::new(
+        repository.clone(),
+        repository.clone(),
+        None,
+        clock.clone(),
+        LogConfig::default(),
+    );
+    let apps = AppService::new(Arc::new(MemoryApps::default()), clock.clone(), None);
     let app = create_app(AppDependencies {
         config: config(),
         db: headquarter_database::create_pool(&config().db),
@@ -208,15 +216,15 @@ async fn world() -> World {
         devices,
         telemetry: TelemetryService::new(repository.clone(), repository.clone(), clock.clone(), 45),
         commands: CommandService::new(repository.clone(), clock.clone()),
-        logs: LogService::new(
+        containers: ContainerService::new(
+            apps.clone(),
             repository.clone(),
             repository.clone(),
-            None,
-            clock.clone(),
-            LogConfig::default(),
+            logs.clone(),
         ),
-        releases: ReleaseService::new(repository, clock.clone(), Keys::builtin()),
-        apps: AppService::new(Arc::new(MemoryApps::default()), clock, None),
+        logs,
+        releases: ReleaseService::new(repository, clock, Keys::builtin()),
+        apps,
         polls: Arc::default(),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

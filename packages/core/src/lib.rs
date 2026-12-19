@@ -13,8 +13,9 @@ pub mod testing;
 
 // Domains
 pub use crate::domains::apps::{
-    App, AppFile, AppLogs, AppRepository, AppService, AppView, Configuration, FileError, Health,
-    HealthStatus, Icon, MAX_APPS, Probe,
+    App, AppFile, AppLogs, AppRepository, AppService, AppView, Configuration, Container,
+    ContainerService, Detected, FileError, Health, HealthStatus, Icon, Link, LinkStatus, Links,
+    MAX_APPS, Probe, Report,
 };
 pub use crate::domains::commands::{
     Command, CommandRepository, CommandService, CommandState, DECLINED, PERMISSION_REMOVED,
@@ -26,8 +27,9 @@ pub use crate::domains::devices::{
     EnrollmentToken, Expiry, Forget, History, HubKey, LogKey, LogSettings, MAX_LOG_DAYS, NewToken,
 };
 pub use crate::domains::logs::{
-    AppRetention, Deletion, DeviceLogs, LogConfig, LogFilter, LogMatch, LogQuery, LogRepository,
-    LogRequest, LogSelector, LogService, LogStatus, LogStore, LogsIngested, StoredLine,
+    APP_FIELD, AppLines, AppRetention, AppTags, Deletion, DeviceLogs, LogConfig, LogFilter,
+    LogMatch, LogQuery, LogRepository, LogRequest, LogSelector, LogService, LogStatus, LogStore,
+    LogsIngested, StoredLine,
 };
 pub use crate::domains::releases::{KEEP, Release, ReleaseRepository, ReleaseService};
 pub use crate::domains::telemetry::{

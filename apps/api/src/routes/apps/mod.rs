@@ -8,10 +8,14 @@
 //! | `GET /api/v1/apps/{appKey}/icon` | Whoever sees the app |
 //! | `PUT /api/v1/apps/{appKey}/pin` | Signed-in people who see the app |
 //! | `DELETE /api/v1/apps/{appKey}/pin` | Signed-in people who see the app |
+//! | `GET /api/v1/apps/{appKey}/logs` | Administrators |
+//! | `GET /api/v1/apps/{appKey}/logs/stream` | Administrators |
 //! | `GET /api/v1/app-configuration` | Administrators |
+//! | `GET /api/v1/app-configuration/containers` | Administrators |
 //!
 //! An app the caller may not see answers `404`, as if it did not exist. Administrators also get
-//! each app's `details`: access level, health check and its last answer, and log source.
+//! each app's `details`: access level, health check and its last answer, log source, and the
+//! devices and containers it runs in (#99).
 
 use std::fs::File;
 use std::io::Read;
@@ -21,17 +25,25 @@ use axum::extract::{Path, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::response::IntoResponse;
 use headquarter_contracts::{
-    AppConfigurationDto, AppDto, DetailsResponse, ErrorResponse, ListResponse,
+    AppConfigurationDto, AppDto, AppLogsResponseDto, DetailsResponse, DetectedContainerDto,
+    ErrorResponse, ListResponse, LogLevel,
 };
-use headquarter_core::{DomainError, Level};
-use headquarter_middleware::{HttpError, Identity, RsAuth, guard};
+use headquarter_core::{Caller, DomainError, Level, Links, LogRequest};
+use headquarter_middleware::{HttpError, Identity, QueryParams, RsAuth, guard};
+use serde::Deserialize;
+use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
-use crate::routes::apps::serializer::{app, configuration};
+use crate::routes::apps::serializer::{app, configuration, detected};
+use crate::routes::logs::{line, status, time};
+use crate::routes::telemetry::serializer::to_level;
 
 pub mod serializer;
+pub mod stream;
+
+pub use crate::routes::apps::stream::STREAMS;
 
 /// Bytes an icon file may hold.
 const MAX_ICON: u64 = 512 * 1024;
@@ -42,11 +54,16 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .routes(routes!(get_app))
         .routes(routes!(get_icon))
         .layer(guard(auth, Level::Guest));
+    // App logs answer 404 for an app hidden from the caller before they answer 403, so they sit
+    // behind the User level and the service checks the rest.
     let signed_in = OpenApiRouter::new()
         .routes(routes!(pin_app, unpin_app))
+        .routes(routes!(get_app_logs))
+        .routes(routes!(stream::stream_app_logs))
         .layer(guard(auth, Level::User));
     let administrators = OpenApiRouter::new()
         .routes(routes!(get_configuration))
+        .routes(routes!(list_detected))
         .layer(guard(auth, Level::Administrator));
     open.merge(signed_in).merge(administrators)
 }
@@ -63,12 +80,13 @@ pub async fn list_apps(
     State(state): State<AppState>,
     Identity(caller): Identity,
 ) -> Result<Json<ListResponse<AppDto>>, HttpError> {
+    let links = links(&state, &caller).await?;
     let items: Vec<AppDto> = state
         .apps
         .list(&caller)
         .await?
         .into_iter()
-        .map(|view| app(view, &caller))
+        .map(|view| app(view, &caller, &links))
         .collect();
     Ok(Json(ListResponse {
         total: items.len() as u64,
@@ -82,7 +100,7 @@ pub async fn list_apps(
     tag = "apps",
     params(("appKey" = String, Path, description = "The app's key in the apps file")),
     responses(
-        (status = OK, description = "The app's details; `details` only for administrators", body = DetailsResponse<AppDto>),
+        (status = OK, description = "The app's details; `details`, with the devices and containers the app runs in, only for administrators", body = DetailsResponse<AppDto>),
         (status = NOT_FOUND, description = "No such app the caller may see", body = ErrorResponse)
     )
 )]
@@ -92,8 +110,9 @@ pub async fn get_app(
     Path(key): Path<String>,
 ) -> Result<Json<DetailsResponse<AppDto>>, HttpError> {
     let view = state.apps.get(&caller, &key).await?;
+    let links = links(&state, &caller).await?;
     Ok(Json(DetailsResponse {
-        data: app(view, &caller),
+        data: app(view, &caller, &links),
     }))
 }
 
@@ -153,8 +172,9 @@ pub async fn pin_app(
     Path(key): Path<String>,
 ) -> Result<Json<DetailsResponse<AppDto>>, HttpError> {
     let view = state.apps.pin(&caller, &key).await?;
+    let links = links(&state, &caller).await?;
     Ok(Json(DetailsResponse {
-        data: app(view, &caller),
+        data: app(view, &caller, &links),
     }))
 }
 
@@ -175,8 +195,9 @@ pub async fn unpin_app(
     Path(key): Path<String>,
 ) -> Result<Json<DetailsResponse<AppDto>>, HttpError> {
     let view = state.apps.unpin(&caller, &key).await?;
+    let links = links(&state, &caller).await?;
     Ok(Json(DetailsResponse {
-        data: app(view, &caller),
+        data: app(view, &caller, &links),
     }))
 }
 
@@ -195,9 +216,104 @@ pub async fn get_configuration(
     Identity(caller): Identity,
 ) -> Result<Json<DetailsResponse<AppConfigurationDto>>, HttpError> {
     let view = state.apps.configuration(&caller).await?;
+    let links = links(&state, &caller).await?;
     Ok(Json(DetailsResponse {
-        data: configuration(view, &caller, state.logs.enabled()),
+        data: configuration(view, &caller, &links, state.logs.enabled()),
     }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/app-configuration/containers",
+    tag = "apps",
+    responses(
+        (status = OK, description = "Containers the devices report that no app links to, sorted by device and name, so the administrator can add them to the apps file; they never show as apps by themselves. Only devices whose owner shares `containers.list`", body = ListResponse<DetectedContainerDto>),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "Not an administrator", body = ErrorResponse)
+    )
+)]
+pub async fn list_detected(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+) -> Result<Json<ListResponse<DetectedContainerDto>>, HttpError> {
+    let items: Vec<DetectedContainerDto> = state
+        .containers
+        .detected(&caller)
+        .await?
+        .into_iter()
+        .map(detected)
+        .collect();
+    Ok(Json(ListResponse {
+        total: items.len() as u64,
+        items,
+    }))
+}
+
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[serde(default, rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct AppLogsQuery {
+    /// RFC 3339; default 24 hours before `to`.
+    from: Option<String>,
+    /// RFC 3339, exclusive; default now.
+    to: Option<String>,
+    /// The lowest level shown; default every level.
+    #[param(value_type = Option<LogLevel>)]
+    minimum: Option<LogLevel>,
+    /// Words or a phrase in the message, case ignored.
+    search: Option<String>,
+    /// 1 to 1000; default 200.
+    limit: Option<u32>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/apps/{appKey}/logs",
+    tag = "apps",
+    params(("appKey" = String, Path, description = "The app's key in the apps file"), AppLogsQuery),
+    responses(
+        (status = OK, description = "The newest lines first of the containers the app runs in, from devices whose owner shares Docker or Podman logs; `status` explains an empty list: `off` (no log storage), `notLinked`, `sourceOff`, `notShared`", body = DetailsResponse<AppLogsResponseDto>),
+        (status = BAD_REQUEST, description = "A bad time, range or limit", body = ErrorResponse),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "Not an administrator", body = ErrorResponse),
+        (status = NOT_FOUND, description = "No such app the caller may see", body = ErrorResponse)
+    )
+)]
+pub async fn get_app_logs(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    Path(key): Path<String>,
+    QueryParams(query): QueryParams<AppLogsQuery>,
+) -> Result<Json<DetailsResponse<AppLogsResponseDto>>, HttpError> {
+    let request = LogRequest {
+        from: query
+            .from
+            .as_deref()
+            .map(|from| time(from, "from"))
+            .transpose()?,
+        to: query.to.as_deref().map(|to| time(to, "to")).transpose()?,
+        minimum: query.minimum.map(to_level),
+        source: None,
+        search: query.search,
+        limit: query.limit,
+    };
+    let logs = state.containers.logs(&caller, &key, request).await?;
+    Ok(Json(DetailsResponse {
+        data: AppLogsResponseDto {
+            app_key: key,
+            status: status(logs.status),
+            lines: logs.lines.into_iter().map(line).collect(),
+        },
+    }))
+}
+
+/// Every app's links for an administrator; nothing for anyone else, who sees no details.
+async fn links(state: &AppState, caller: &Caller) -> Result<Links, HttpError> {
+    if caller.reaches(Level::Administrator) {
+        Ok(state.containers.links(caller).await?)
+    } else {
+        Ok(Links::default())
+    }
 }
 
 /// Reads an icon file up to [`MAX_ICON`] bytes.
@@ -213,12 +329,21 @@ fn icon(path: &str) -> std::io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
     use axum::Router;
     use axum::body::Body;
     use axum::http::header::AUTHORIZATION;
     use axum::http::{Method, Request, StatusCode};
+    use headquarter_core::{Clock, DeviceRepository, Enroll, FieldChange, NewToken, SharingUpdate};
+    use headquarter_protocol::{
+        DevicePolicy, FieldId, KeyHash, Level as LogLevel, Line, Logs, Platform, Sample, Source,
+        Value,
+    };
+    use http_body_util::BodyExt;
     use rsauth::Role;
     use serde_json::json;
+    use tower::ServiceExt;
     use uuid::Uuid;
 
     use super::*;
@@ -383,7 +508,323 @@ mod tests {
                     "name": "vaultwarden",
                     "keepDays": 7,
                 },
+                "containers": [{
+                    "deviceId": "01937c1e-0000-7000-8000-000000000001",
+                    "deviceName": null,
+                    "status": "unknown",
+                    "container": null,
+                }],
             })
+        );
+    }
+
+    /// An active Linux server the administrator owns, sharing its containers and Docker logs,
+    /// that reports `jellyfin` (the media app's configured container), `wiki-1` (labelled wiki)
+    /// and `grafana` (no app), with one line from each.
+    async fn running(world: &World) -> Uuid {
+        let services = &world.services;
+        let admin = Caller::Account {
+            id: world.admin.id,
+            level: Level::Administrator,
+        };
+        let (token, _) = services
+            .devices
+            .create_token(
+                &admin,
+                NewToken {
+                    name: Some("NAS".to_owned()),
+                    platform: Some(Platform::Linux),
+                    owner: Some(world.admin.id),
+                    require_approval: Some(false),
+                    ..NewToken::default()
+                },
+            )
+            .await
+            .expect("token");
+        let device = services
+            .devices
+            .enroll(Enroll {
+                message: headquarter_protocol::Enroll {
+                    token: token.id,
+                    secret: token.secret,
+                    platform: Platform::Linux,
+                    hostname: "nas".to_owned(),
+                    agent: "0.1.0".to_owned(),
+                    supported: BTreeSet::new(),
+                    policy: DevicePolicy {
+                        fields: [FieldId::Containers, FieldId::DockerLogs].into(),
+                        ..Default::default()
+                    },
+                    sent: 0,
+                },
+                key: KeyHash([1; 32]),
+                address: None,
+            })
+            .await
+            .expect("enrolled");
+        let on = FieldChange {
+            shared: Some(true),
+            ..FieldChange::default()
+        };
+        services
+            .telemetry
+            .share(
+                &admin,
+                device.id,
+                SharingUpdate {
+                    fields: [
+                        (FieldId::Containers.id().to_owned(), on),
+                        (FieldId::DockerLogs.id().to_owned(), on),
+                    ]
+                    .into(),
+                    ..SharingUpdate::default()
+                },
+            )
+            .await
+            .expect("shared");
+        let device = services
+            .repository
+            .get(device.id)
+            .await
+            .expect("get")
+            .expect("device");
+        let file = format!(
+            "apps:
+  media:
+    name: Media
+    address: https://media.home.example
+    access: managers
+    logs:
+      device: {}
+      source: docker
+      container: jellyfin
+  wiki:
+    name: Wiki
+    address: https://wiki.home.example
+    access: public
+  vault:
+    name: Vaultwarden
+    address: https://vault.home.example
+    access: administrators
+",
+            device.id
+        );
+        assert_eq!(services.apps.load(&file).await.expect("load"), None);
+        let now = u64::try_from(services.clock.now().timestamp_millis()).expect("time");
+        let containers = [
+            ("jellyfin", None),
+            ("wiki-1", Some("wiki")),
+            ("grafana", None),
+        ];
+        let rows = containers
+            .iter()
+            .map(|(name, label)| {
+                let mut row = BTreeMap::from([
+                    ("engine".to_owned(), "docker".to_owned()),
+                    ("name".to_owned(), (*name).to_owned()),
+                    ("image".to_owned(), format!("example/{name}:1")),
+                    ("state".to_owned(), "running".to_owned()),
+                    ("restarts".to_owned(), "1".to_owned()),
+                ]);
+                if let Some(label) = label {
+                    row.insert("app".to_owned(), (*label).to_owned());
+                }
+                row
+            })
+            .collect();
+        services
+            .telemetry
+            .ingest(
+                device.clone(),
+                vec![Sample {
+                    time: now,
+                    values: [(FieldId::Containers, Value::Records(rows))].into(),
+                }],
+                now,
+            )
+            .await
+            .expect("report");
+        let lines = containers
+            .iter()
+            .map(|(name, label)| Line {
+                time: now - 1_000,
+                level: LogLevel::Info,
+                source: Source::Docker,
+                name: (*name).to_owned(),
+                path: None,
+                message: format!("{name} started"),
+                extra: label
+                    .map(|label| BTreeMap::from([("app".to_owned(), label.to_owned())]))
+                    .unwrap_or_default(),
+            })
+            .collect();
+        services
+            .logs
+            .ingest(
+                &device,
+                Logs {
+                    lines,
+                    dropped: 0,
+                    sent: now,
+                },
+                &services.apps.tags(),
+            )
+            .await
+            .expect("logs");
+        device.id
+    }
+
+    #[tokio::test]
+    async fn administrators_see_where_apps_run() {
+        let world = world().await;
+        let device = running(&world).await;
+        let media = world
+            .call(Method::GET, "/api/v1/apps/media", Some(&world.admin))
+            .await;
+        assert_eq!(
+            media.body["data"]["details"]["containers"],
+            json!([{
+                "deviceId": device.to_string(),
+                "deviceName": "NAS",
+                "status": "found",
+                "container": {
+                    "engine": "docker",
+                    "name": "jellyfin",
+                    "image": "example/jellyfin:1",
+                    "state": "running",
+                    "restarts": 1,
+                },
+            }])
+        );
+        let list = world
+            .call(Method::GET, "/api/v1/apps", Some(&world.admin))
+            .await;
+        let wiki = list.body["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|item| item["key"] == "wiki")
+            .expect("wiki");
+        assert_eq!(
+            wiki["details"]["containers"][0]["container"]["name"],
+            "wiki-1"
+        );
+        let manager = world
+            .call(Method::GET, "/api/v1/apps/media", Some(&world.manager))
+            .await;
+        assert_eq!(manager.body["data"]["details"], json!(null));
+
+        let detected = world
+            .call(
+                Method::GET,
+                "/api/v1/app-configuration/containers",
+                Some(&world.admin),
+            )
+            .await;
+        assert_eq!(detected.status, StatusCode::OK);
+        assert_eq!(detected.body["total"], 1);
+        assert_eq!(detected.body["items"][0]["container"]["name"], "grafana");
+        assert_eq!(detected.body["items"][0]["deviceName"], "NAS");
+        let refused = world
+            .call(
+                Method::GET,
+                "/api/v1/app-configuration/containers",
+                Some(&world.manager),
+            )
+            .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn app_logs_are_for_administrators() {
+        let world = world().await;
+        running(&world).await;
+        let logs = world
+            .call(Method::GET, "/api/v1/apps/media/logs", Some(&world.admin))
+            .await;
+        assert_eq!(logs.status, StatusCode::OK);
+        assert_eq!(logs.body["data"]["appKey"], "media");
+        assert_eq!(logs.body["data"]["status"], "collecting");
+        let lines = logs.body["data"]["lines"].as_array().expect("lines");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["message"], "jellyfin started");
+        assert_eq!(lines[0]["extra"]["app"], "media");
+        let unlinked = world
+            .call(Method::GET, "/api/v1/apps/vault/logs", Some(&world.admin))
+            .await;
+        assert_eq!(unlinked.body["data"]["status"], "notLinked");
+        let filtered = world
+            .call(
+                Method::GET,
+                "/api/v1/apps/wiki/logs?minimum=error",
+                Some(&world.admin),
+            )
+            .await;
+        assert_eq!(filtered.body["data"]["lines"], json!([]));
+        let bad = world
+            .call(
+                Method::GET,
+                "/api/v1/apps/wiki/logs?limit=0",
+                Some(&world.admin),
+            )
+            .await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+
+        for (path, account, status) in [
+            (
+                "/api/v1/apps/media/logs",
+                Some(&world.manager),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "/api/v1/apps/media/logs",
+                Some(&world.user),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "/api/v1/apps/vault/logs",
+                Some(&world.manager),
+                StatusCode::NOT_FOUND,
+            ),
+            ("/api/v1/apps/wiki/logs", None, StatusCode::UNAUTHORIZED),
+            (
+                "/api/v1/apps/media/logs/stream",
+                Some(&world.manager),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "/api/v1/apps/wiki/logs/stream",
+                None,
+                StatusCode::UNAUTHORIZED,
+            ),
+        ] {
+            let response = world.call(Method::GET, path, account).await;
+            assert_eq!(response.status, status, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn streams_app_logs_as_events() {
+        let world = world().await;
+        running(&world).await;
+        let request = Request::builder()
+            .uri("/api/v1/apps/media/logs/stream")
+            .header(AUTHORIZATION, format!("Bearer {}", world.admin.token))
+            .body(Body::empty())
+            .expect("request");
+        let response = world.app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[CONTENT_TYPE], "text/event-stream");
+        let mut body = response.into_body();
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame())
+            .await
+            .expect("first event in time")
+            .expect("frame")
+            .expect("data");
+        let text = String::from_utf8(frame.into_data().expect("data").to_vec()).expect("utf-8");
+        assert!(
+            text.starts_with("event: status\ndata: {\"status\":\"collecting\"}"),
+            "{text}"
         );
     }
 

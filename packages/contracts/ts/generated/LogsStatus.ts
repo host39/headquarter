@@ -3,4 +3,4 @@
 /**
  * Why the list holds what it holds.
  */
-export type LogsStatus = "off" | "notShared" | "collecting";
+export type LogsStatus = "off" | "notShared" | "sourceOff" | "notLinked" | "collecting";

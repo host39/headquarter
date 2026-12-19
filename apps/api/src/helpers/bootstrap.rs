@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use axum::Router;
 use headquarter_core::{
-    AgentService, AppService, BoxError, CommandService, DeviceService, LogConfig, LogService,
-    LogStore, ReleaseService, SystemClock, TelemetryService,
+    AgentService, AppService, BoxError, CommandService, ContainerService, DeviceService, LogConfig,
+    LogService, LogStore, ReleaseService, SystemClock, TelemetryService,
 };
 use headquarter_database::operations::migrate;
 use headquarter_database::repositories::{SqlxDeviceRepository, SqlxTelemetryRepository};
@@ -125,9 +125,10 @@ impl ApiContext {
         let commands = CommandService::new(repository.clone(), Arc::new(SystemClock));
         let releases =
             ReleaseService::new(repository.clone(), Arc::new(SystemClock), Keys::builtin());
+        let readings = Arc::new(SqlxTelemetryRepository::new(db.clone()));
         let telemetry = TelemetryService::new(
             repository.clone(),
-            Arc::new(SqlxTelemetryRepository::new(db.clone())),
+            readings.clone(),
             Arc::new(SystemClock),
             DEFAULT_WAIT,
         );
@@ -137,7 +138,8 @@ impl ApiContext {
             .await
             .map_err(|error| format!("api.telemetry.prepare.failed {error}"))?;
         // Apps come from the apps file (#39), loaded once before the server answers.
-        let (apps, apps_file) = apps::open(repository, config.apps_file.as_deref()).await;
+        let (apps, apps_file) = apps::open(repository.clone(), config.apps_file.as_deref()).await;
+        let containers = ContainerService::new(apps.clone(), repository, readings, logs.clone());
         let polls = Arc::new(Polls::default());
         let app = create_app(AppDependencies {
             config: config.clone(),
@@ -149,6 +151,7 @@ impl ApiContext {
             commands: commands.clone(),
             releases: releases.clone(),
             apps: apps.clone(),
+            containers,
             polls: polls.clone(),
         });
         let device_app = create_device_app(
@@ -157,6 +160,7 @@ impl ApiContext {
             telemetry.clone(),
             releases,
             logs.clone(),
+            apps.clone(),
             polls,
         );
 

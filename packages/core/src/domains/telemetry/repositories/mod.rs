@@ -36,6 +36,8 @@ pub trait TelemetryRepository: Send + Sync {
     ) -> DomainResult<Stored>;
     /// The device's latest readings.
     async fn readings(&self, device: Uuid) -> DomainResult<Vec<Reading>>;
+    /// The latest reading of `field` on every device that has one.
+    async fn latest(&self, field: FieldId) -> DomainResult<Vec<(Uuid, Reading)>>;
     /// Raw samples of `field` from `from` on, one series per instance.
     async fn raw(
         &self,

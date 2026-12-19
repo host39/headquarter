@@ -14,8 +14,13 @@ use crate::telemetry::LogLevel;
 pub enum LogsStatus {
     /// The hub has no log store configured: Logs Storage Off.
     Off,
-    /// The owner shares no log source of this device.
+    /// Not Shared By Owner: the owner shares no log source of this device, or for an app, no
+    /// container log source of the devices it runs on.
     NotShared,
+    /// Source Off: an app's devices do not allow container logs in their agent's policy.
+    SourceOff,
+    /// Not Linked: the hub links the app to no container.
+    NotLinked,
     Collecting,
 }
 
@@ -24,6 +29,7 @@ pub enum LogsStatus {
 #[serde(rename_all = "camelCase")]
 pub struct LogLineDto {
     pub time: String,
+    pub device_id: String,
     pub level: LogLevel,
     /// `journal`, `docker`, `podman`, `logread` or `file`.
     pub source: String,
@@ -42,6 +48,17 @@ pub struct LogLineDto {
 #[serde(rename_all = "camelCase")]
 pub struct DeviceLogsDto {
     pub device_id: String,
+    pub status: LogsStatus,
+    pub lines: Vec<LogLineDto>,
+}
+
+/// `GET /api/v1/apps/{appKey}/logs`: the lines of the containers an app runs in, newest first
+/// (#99); administrators only. The live stream sends the same lines one by one.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct AppLogsResponseDto {
+    pub app_key: String,
     pub status: LogsStatus,
     pub lines: Vec<LogLineDto>,
 }
