@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
+use headquarter_protocol::limits::MAX_RESULTS;
 use headquarter_protocol::{
     Action, Capabilities, CapabilityId, Command, CommandResult, DevicePolicy, DnsServers, Enroll,
-    Enrolled, FieldId, HostChange, KeyHash, Outcome, Policy, Poll, PollAnswer, Refusal, Report,
+    Enrolled, FieldId, HostChange, Invalid, KeyHash, Outcome, Policy, Poll, PollAnswer, Refusal, Report,
     Results, Rotate, RouteChange, Sample, Secret, Settings, State, TokenId, Update, Value,
     VersionMismatch,
 };
@@ -266,6 +267,20 @@ fn results() {
         json!({ "id": Uuid::from_u128(4), "outcome": "applied" })
     );
     assert_eq!(results.validate(), Ok(()));
+    let applied = CommandResult {
+        id: Uuid::from_u128(7),
+        outcome: Outcome::Applied,
+    };
+    let full = Results {
+        results: vec![applied.clone(); MAX_RESULTS],
+        sent: 3,
+    };
+    assert_eq!(full.validate(), Ok(()));
+    let over = Results {
+        results: vec![applied; MAX_RESULTS + 1],
+        sent: 3,
+    };
+    assert_eq!(over.validate(), Err(Invalid::TooMany("results")));
 }
 
 #[test]

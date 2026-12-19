@@ -14,6 +14,9 @@ pub const GZIP_ABOVE: usize = 1024;
 /// Most commands in one poll answer.
 pub const POLL_COMMANDS: usize = 16;
 
+/// Most results in one results message; the agent keeps at most this many waiting.
+pub const MAX_RESULTS: usize = 256;
+
 /// Largest poll answer body.
 pub const POLL_BYTES: usize = 64 * 1024;
 
