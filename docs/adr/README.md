@@ -22,3 +22,4 @@ To add a new ADR:
 - [010 - Consent and Permission Model](./010-consent-and-permission-model.md)
 - [011 - Metric and Log Storage and Retention](./011-metric-and-log-storage.md)
 - [012 - Agent Packaging, Signing, and Updates](./012-agent-packaging-signing-and-updates.md)
+- [013 - The Android Agent Without a UI](./013-android-agent-without-ui.md)
