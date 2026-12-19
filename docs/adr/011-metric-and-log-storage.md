@@ -4,7 +4,7 @@
 
 Accepted (recommended default from the #22 research; the owner may still change it). Two points are marked **Awaiting the owner** below.
 
-Revisited on 2026-12-19 after the owner said a separate time-series database is allowed when it performs better (see [Time-Series Engines Revisited](#time-series-engines-revisited)). Metrics stay on PostgreSQL. For logs, the revisit recommends VictoriaLogs instead of PostgreSQL tables; this is **Awaiting the owner**, and the Logs section below describes the PostgreSQL design until the owner decides.
+Revisited on 2026-12-19 after the owner said a separate time-series database is allowed when it performs better (see [Time-Series Engines Revisited](#time-series-engines-revisited)). Metrics stay on PostgreSQL. **Logs move to VictoriaLogs**, decided by the owner on 2026-12-19; the Logs section below describes that design.
 
 ## Context
 
@@ -23,11 +23,12 @@ Constraints from earlier decisions and from the owner:
 
 ### Summary
 
-- **Plain PostgreSQL, no extension.** Native range partitioning by day for raw samples and logs, B-tree indexes, and a hub job that creates and drops partitions. No TimescaleDB, no pg_partman, no second database engine.
-- **Three kinds of data, three tables:** latest state per device and field, numeric history (raw samples plus hourly rollups), and log lines. The audit log from ADR-010 is a fourth, append-only table outside the size cap.
+- **Metrics in plain PostgreSQL, no extension.** Native range partitioning by day for raw samples, B-tree indexes, and a hub job that creates and drops partitions. No TimescaleDB, no pg_partman.
+- **Logs in VictoriaLogs,** a second service beside PostgreSQL that the hub writes to and reads from over HTTP (decided 2026-12-19, see Time-Series Engines Revisited).
+- **Two kinds of metric data in PostgreSQL:** latest state per device and field, and numeric history (raw samples plus hourly rollups). The audit log from ADR-010 stays in PostgreSQL, append-only and outside the log cap.
 - **History only for numeric gauges.** Text and list fields (addresses, DNS servers, versions) keep their latest value only; when they change, the change is visible through last seen and the Activity log, not a chart.
 - **Raw samples for 48 hours, hourly rollups for the field's retention.** Charts of 24 hours read raw samples; 7, 30 and 90 day charts read hourly rollups.
-- **Logs: day partitions, per-source retention, and a total size cap** that removes the oldest whole days first, then the oldest lines of the oldest remaining day.
+- **Logs: per-source retention and a total size cap** that removes the oldest days first, on VictoriaLogs' day partitions.
 - **Narrow rows keyed by device and field,** so consent deletion is one `DELETE` per table and leaves nothing behind in rollups.
 
 ### Latest State
@@ -50,17 +51,21 @@ A field set to Latest Only writes here and nowhere else.
 
 ### Logs
 
-**Lines** are one row each: device, source (journal unit, container, file or app), time, level, message, and optional extra fields as JSON. They are partitioned by day and indexed on (device, source, time); the Logs screen's volume chart groups by hour within the selected range (#44).
+Logs live in VictoriaLogs, not in PostgreSQL. The hub is the only client: agents keep sending lines to the hub (ADR-008), and the hub checks sharing (ADR-010) before it forwards them. VictoriaLogs listens only on the compose network and is never exposed.
 
-**Retention** is in days per source, per app (#46) or the hub default (**default 14 days**). Partitions older than the longest retention in use are dropped; a daily job deletes lines of sources with a shorter retention from the partitions that remain. Lowering a level or retention applies to new lines, and the next daily run removes stored lines past the new retention (ADR-010).
+**Lines** are one entry each: the message, time and level, with `device` and `source` (journal unit, container, file or app) as stream fields, so every device and source is its own stream, and optional extra fields (such as the PID) as plain fields. The hub writes them with the JSON lines insert endpoint and reads them with LogsQL; the Logs screen's volume chart groups by hour within the selected range (#44).
 
-**Total size cap** (a hub setting in Settings, **default 1 GiB**), checked every 10 minutes and after the daily retention run:
+**Retention** is in days per source, per app (#46) or the hub default (**default 14 days**). VictoriaLogs has one global retention, so it is set to the longest retention the hub offers (90 days) and the hub enforces shorter ones: a daily job runs one delete task per distinct retention in use, filtered to the sources and apps that have it and to lines older than it. Lowering a level or retention applies to new lines, and the next daily run removes stored lines past the new retention (ADR-010).
 
-1. The hub sums the on-disk size of every log partition, the same number Settings shows as storage used.
-2. While the sum is over the cap and more than one day partition exists, it drops the oldest day.
-3. If only the current day remains and it is still over the cap, it deletes the oldest lines of that day in batches until a running count of deleted bytes brings the day under the cap. PostgreSQL reuses that space for new lines but does not return it to the disk, so the reported size stays near the cap until the day is dropped.
+**Total size cap** (a hub setting in Settings, **default 1 GiB**, minimum 100 MiB), checked every 10 minutes and after the daily retention run:
 
-Dropping whole days removes the oldest lines first, as decided, and frees disk at once; the cost is that the cap is met to within one day of logs. The minimum allowed cap is 100 MiB. Settings shows the cap next to logs and history used separately.
+1. The hub reads the storage size VictoriaLogs reports on its metrics endpoint, the same number Settings shows as log storage used.
+2. While it is over the cap and more than the current day is stored, the hub deletes the oldest stored day with a delete task.
+3. As a backstop, the operator sets `-retention.maxDiskSpaceUsageBytes` on the VictoriaLogs service (the deployment guide, #32, gives a value above the largest cap they intend to use), so the disk never fills even if the hub is down.
+
+Deleting whole days removes the oldest lines first, as decided; the cost is that the cap is met to within one day of logs. Settings shows the cap next to logs and history used separately.
+
+**Memory** is capped with `-memory.allowedBytes` (the deployment guide gives a value for 1 GB boards), since VictoriaLogs otherwise sizes its caches from the machine's total memory.
 
 ### Audit Log
 
@@ -71,14 +76,14 @@ The Activity log from ADR-010 keeps **1 year by default**, with Forever as the o
 Rollups and latest state are keyed by device and field, and there are no cross-device aggregates in storage, so deleting a field's history is complete:
 
 - **Turning a field off** deletes, in one transaction, its latest state row, raw samples and rollups for that device. Partitions are not dropped; the rows go through `DELETE` and vacuum reclaims the space.
-- **Turning a log source off** deletes that device's lines for that source the same way.
-- **Revoking a device** keeps its latest state and audit entries under Archived; its history and logs keep expiring under their retention. An administrator can delete the device, which removes everything but the audit entries. (**Awaiting the owner**: ADR-009 says history is kept under Archived. The alternative is to stop retention for archived devices until an administrator deletes them.)
+- **Turning a log source off** starts a VictoriaLogs delete task for that device and source. It cannot share the PostgreSQL transaction, so the hub records the pending deletion in PostgreSQL in the same transaction as the sharing change and retries the task until VictoriaLogs reports it finished; the lines stop showing at once because the hub filters reads by the current sharing.
+- **Revoking a device** keeps its latest state and audit entries under Archived; its history and logs keep expiring under their retention. An administrator can delete the device, which removes everything but the audit entries; its logs go through a pending delete task the same way. (**Awaiting the owner**: ADR-009 says history is kept under Archived. The alternative is to stop retention for archived devices until an administrator deletes them.)
 
-Deleted rows stay in backups until those backups age out, and in PostgreSQL's data files until vacuum reuses the pages. This ADR does not promise secure erasure; the deployment guide should say so and recommend backup retention of 30 days or less.
+Deleted rows stay in backups until those backups age out, in PostgreSQL's data files until vacuum reuses the pages, and in VictoriaLogs parts until its delete task rewrites them. This ADR does not promise secure erasure; the deployment guide should say so and recommend backup retention of 30 days or less.
 
 ### Backups
 
-One `pg_dump` (or a volume snapshot) covers state, history, logs and audit, so a restore is consistent. Operators who want small backups can exclude the log and raw sample tables with `pg_dump --exclude-table-data`; latest state, rollups and audit are what is worth keeping. The deployment guide (#32) carries the commands.
+One `pg_dump` (or a volume snapshot) covers state, history and audit, so their restore is consistent. Operators who want small backups can exclude the raw sample tables with `pg_dump --exclude-table-data`. Logs are a second backup of the VictoriaLogs volume (its snapshot endpoint), and many operators will skip it: a restore without logs loses only logs, and a log restore older than the database can hold lines whose deletion the hub has since recorded, so the hub reruns pending and recorded log deletions after a restore. The deployment guide (#32) carries the commands.
 
 ### SQLite
 
@@ -191,26 +196,22 @@ PostgreSQL is required in every option, because accounts (RSAuth), devices, shar
 
 If raw history ever must be kept for the full retention, or storage on small hubs becomes the complaint, **TimescaleDB is the upgrade path**: the same SQL and repository, a measured 20 times smaller storage, and deletes on compressed data in milliseconds. The cost is a non-stock image and the Timescale License review. A cheaper first step is to key raw samples by small integers (a per-hub series id) instead of `uuid` and `text`, which this ADR measured at 94 bytes and would halve the shipped storage. Neither change is proposed now.
 
-**Logs: VictoriaLogs instead of PostgreSQL tables (Awaiting the owner).** Logs are where storage is the real limit on a small hub, and VictoriaLogs stores about ten times more lines in the same cap (29 against 300 bytes per line), searches about four times faster without an extra index, and implements the owner's rule of a total size cap that drops the oldest days first as one flag. It is a 46 MB Apache 2.0 binary with arm64 and armv7 images and a few MiB of idle memory. Logs are not built yet (#36, #44, #45, #46), so the switch costs no rework. What the hub would still own:
-
-- A daily delete task per source or app whose retention is shorter than the longest one in use, and the size cap set from the Settings value (the flag needs a restart, so the hub would instead run its own check against the disk usage that VictoriaLogs reports, or the cap becomes an operator setting).
-- Consent deletion and device deletion as delete tasks, retried until they finish, since they cannot share a transaction with PostgreSQL.
-- A second service in the compose file, its volume, a memory cap (`-memory.allowedBytes`) for Raspberry Pi hubs, and a second backup step.
-
-If the owner prefers one database, the logs design above stays as written; TimescaleDB with a columnstore would then be the way to get most of the density (40 bytes per line) without a second service.
+**Logs: VictoriaLogs instead of PostgreSQL tables (decided by the owner on 2026-12-19).** Logs are where storage is the real limit on a small hub, and VictoriaLogs stores about ten times more lines in the same cap (29 against 300 bytes per line), searches about four times faster without an extra index, and implements the owner's rule of a total size cap that drops the oldest days first as one flag. It is a 46 MB Apache 2.0 binary with arm64 and armv7 images and a few MiB of idle memory. Logs are not built yet (#36, #44, #45, #46), so the switch costs no rework. What the hub still owns is in the Logs section above: shorter retentions as delete tasks, the Settings cap, consent and device deletion as retried delete tasks, and a second service with its volume, memory cap and backup.
 
 ### Not Measured
 
 - Raspberry Pi hardware and SD cards for any engine.
 - VictoriaLogs and VictoriaMetrics memory under `-memory.allowedBytes` on a 1 GB board.
+- How quickly a VictoriaLogs delete task returns disk space, which the Settings cap relies on; #36 must measure it.
 - Real journals instead of synthetic lines.
 
 ## Consequences
 
 ### Positive
 
-- Nothing to install beyond the stock PostgreSQL image, no extension license, and one migration path.
-- Partition drops make retention and the log cap cheap and free disk at once.
+- No PostgreSQL extension and no extension license; metrics have one migration path.
+- Partition drops make metric retention cheap and free disk at once.
+- Logs take about a tenth of the disk they would in PostgreSQL (29 against 300 bytes per line measured), so the default cap holds about 37 million lines, and log search needs no extra index.
 - Consent deletion is a few keyed deletes with nothing left in rollups.
 - Charts read at most a few hundred points from an index, whatever the range.
 
@@ -218,19 +219,20 @@ If the owner prefers one database, the logs design above stays as written; Times
 
 - The hub owns partition creation, rollups and cleanup jobs that TimescaleDB would provide; about four small scheduled jobs.
 - Narrow rows cost about 94 bytes per sample, an estimated ten times a wide row per report (not measured). Accepted for per-field deletion and the per-mount and per-interface fields whose count varies by device.
-- The log cap is met to within one day of logs, and within the current day the reported size does not fall until the day is dropped.
+- The log cap is met to within one day of logs.
+- A second service to run, upgrade, cap in memory and back up, and log deletions that are retried tasks instead of a transaction.
 - Late samples older than 48 hours are dropped.
 
 ### Neutral
 
 - Raw window, rollup interval, log default retention and cap are hub settings that can change without a schema change.
-- The same partition and cap mechanism can cover raw samples later if a size cap for history is wanted.
 
 ## Risks
 
 - **Raspberry Pi and SD card behaviour was not measured.** Write amplification and fsync latency on SD cards vary widely; #32 should measure on real hardware and recommend an SSD for busy labs.
 - **Log volume is the unknown.** A chatty journal or container can fill the 1 GiB cap in hours, so retention in days becomes meaningless for that hub. The Logs screen should say when the cap, not retention, removed lines.
-- **Deleted is not erased.** Backups, WAL archives and unvacuumed pages keep deleted rows for a while (see Consent Deletion).
+- **Deleted is not erased.** Backups, WAL archives, unvacuumed pages and unrewritten VictoriaLogs parts keep deleted rows for a while (see Consent Deletion).
+- **Two stores can disagree.** A log deletion that VictoriaLogs never finishes would leave lines the owner turned off; the hub filters reads by sharing, keeps the deletion pending and reports it on `/health/ready` until it finishes.
 - **Partition creation must not fall behind.** If the job stops, inserts for a day without a partition fail. Creating two days ahead and reporting job failures on `/health/ready` covers this; #7 should test it.
 - **Clock skew.** Sample times far in the future would need partitions that do not exist; the hub rejects samples more than 5 minutes ahead after the ADR-008 offset correction.
 
@@ -248,8 +250,8 @@ If the owner prefers one database, the logs design above stays as written; Times
 | JSON document per report | Same deletion problem as wide rows, and charts must parse JSON per point |
 | Keep raw samples for the full retention | 90 days of raw samples at a 1 minute interval is 30 GB in the stress case |
 | History for text fields (addresses, DNS) | The requirements ask for history only where useful; changes show through the Activity log |
-| Log cap by deleting oldest lines only, no partitions | Deleted space is not returned to the disk, so the measured size never falls below the cap and the cap cannot be checked against disk use |
-| Hourly log partitions | Finer cap control, but up to 2,160 partitions at 90 days adds planning cost to every query |
+| Logs in PostgreSQL day partitions (the first pass of this ADR) | About ten times the disk per line (300 against 29 bytes measured), slower search without a trigram index, and a hand-built cap; kept only one database, which the owner chose to give up for logs on 2026-12-19 |
+| Logs in TimescaleDB with a columnstore | 40 bytes per line in one database, but needs the Timescale image and license for logs alone |
 
 ## References
 
