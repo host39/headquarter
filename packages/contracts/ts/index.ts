@@ -6,19 +6,24 @@ import type { ActivityDto } from "@contracts/generated/ActivityDto";
 import type { AddLogPathRequest } from "@contracts/generated/AddLogPathRequest";
 import type { AppAccess } from "@contracts/generated/AppAccess";
 import type { AppConfigurationDto } from "@contracts/generated/AppConfigurationDto";
+import type { AppContainerDto } from "@contracts/generated/AppContainerDto";
+import type { AppContainerStatus } from "@contracts/generated/AppContainerStatus";
 import type { AppCountsDto } from "@contracts/generated/AppCountsDto";
 import type { AppDetailsDto } from "@contracts/generated/AppDetailsDto";
 import type { AppDto } from "@contracts/generated/AppDto";
 import type { AppFileErrorDto } from "@contracts/generated/AppFileErrorDto";
 import type { AppHealthDto } from "@contracts/generated/AppHealthDto";
 import type { AppLogsDto } from "@contracts/generated/AppLogsDto";
+import type { AppLogsResponseDto } from "@contracts/generated/AppLogsResponseDto";
 import type { AppStatus } from "@contracts/generated/AppStatus";
 import type { BackgroundDto } from "@contracts/generated/BackgroundDto";
 import type { CommandDto } from "@contracts/generated/CommandDto";
 import type { CommandState } from "@contracts/generated/CommandState";
+import type { ContainerDto } from "@contracts/generated/ContainerDto";
 import type { CreateCommandRequest } from "@contracts/generated/CreateCommandRequest";
 import type { CreatedEnrollmentTokenDto } from "@contracts/generated/CreatedEnrollmentTokenDto";
 import type { CreateEnrollmentTokenRequest } from "@contracts/generated/CreateEnrollmentTokenRequest";
+import type { DetectedContainerDto } from "@contracts/generated/DetectedContainerDto";
 import type { DeviceDetailsDto } from "@contracts/generated/DeviceDetailsDto";
 import type { DeviceDto } from "@contracts/generated/DeviceDto";
 import type { DeviceLogsDto } from "@contracts/generated/DeviceLogsDto";
@@ -65,20 +70,25 @@ export type { ActivityDto } from "@contracts/generated/ActivityDto";
 export type { AddLogPathRequest } from "@contracts/generated/AddLogPathRequest";
 export type { AppAccess } from "@contracts/generated/AppAccess";
 export type { AppConfigurationDto } from "@contracts/generated/AppConfigurationDto";
+export type { AppContainerDto } from "@contracts/generated/AppContainerDto";
+export type { AppContainerStatus } from "@contracts/generated/AppContainerStatus";
 export type { AppCountsDto } from "@contracts/generated/AppCountsDto";
 export type { AppDetailsDto } from "@contracts/generated/AppDetailsDto";
 export type { AppDto } from "@contracts/generated/AppDto";
 export type { AppFileErrorDto } from "@contracts/generated/AppFileErrorDto";
 export type { AppHealthDto } from "@contracts/generated/AppHealthDto";
 export type { AppLogsDto } from "@contracts/generated/AppLogsDto";
+export type { AppLogsResponseDto } from "@contracts/generated/AppLogsResponseDto";
 export type { AppStatus } from "@contracts/generated/AppStatus";
 export type { BackgroundDto } from "@contracts/generated/BackgroundDto";
 export type { CommandDto } from "@contracts/generated/CommandDto";
 export type { CommandState } from "@contracts/generated/CommandState";
+export type { ContainerDto } from "@contracts/generated/ContainerDto";
 export type { CreateCommandRequest } from "@contracts/generated/CreateCommandRequest";
 export type { CreatedEnrollmentTokenDto } from "@contracts/generated/CreatedEnrollmentTokenDto";
 export type { CreateEnrollmentTokenRequest } from "@contracts/generated/CreateEnrollmentTokenRequest";
 export type { DetailsResponse } from "@contracts/generated/DetailsResponse";
+export type { DetectedContainerDto } from "@contracts/generated/DetectedContainerDto";
 export type { DeviceDetailsDto } from "@contracts/generated/DeviceDetailsDto";
 export type { DeviceDto } from "@contracts/generated/DeviceDto";
 export type { DeviceLogsDto } from "@contracts/generated/DeviceLogsDto";
@@ -433,11 +443,14 @@ export const updateSharingRequestSchema = z.strictObject({
 export const logsStatusSchema = z.enum([
   "off",
   "notShared",
+  "sourceOff",
+  "notLinked",
   "collecting",
 ]) satisfies z.ZodType<LogsStatus>;
 
 export const logLineSchema = z.object({
   time: z.iso.datetime({ offset: true }),
+  deviceId: z.uuid(),
   level: logLevelSchema,
   source: z.string(),
   name: z.string(),
@@ -451,6 +464,12 @@ export const deviceLogsSchema = z.object({
   status: logsStatusSchema,
   lines: z.array(logLineSchema),
 }) satisfies z.ZodType<DeviceLogsDto>;
+
+export const appLogsResponseSchema = z.object({
+  appKey: z.string(),
+  status: logsStatusSchema,
+  lines: z.array(logLineSchema),
+}) satisfies z.ZodType<AppLogsResponseDto>;
 
 export const logStorageSchema = z.object({
   enabled: z.boolean(),
@@ -483,11 +502,39 @@ export const appLogsSchema = z.object({
   keepDays: z.number().int().min(1).max(90).nullable(),
 }) satisfies z.ZodType<AppLogsDto>;
 
+export const containerSchema = z.object({
+  engine: z.enum(["docker", "podman"]),
+  name: z.string(),
+  image: z.string(),
+  state: z.string(),
+  restarts: z.number().int().nonnegative().nullable(),
+}) satisfies z.ZodType<ContainerDto>;
+
+export const appContainerStatusSchema = z.enum([
+  "found",
+  "notFound",
+  "unknown",
+]) satisfies z.ZodType<AppContainerStatus>;
+
+export const appContainerSchema = z.object({
+  deviceId: z.uuid(),
+  deviceName: z.string().nullable(),
+  status: appContainerStatusSchema,
+  container: containerSchema.nullable(),
+}) satisfies z.ZodType<AppContainerDto>;
+
+export const detectedContainerSchema = z.object({
+  deviceId: z.uuid(),
+  deviceName: z.string(),
+  container: containerSchema,
+}) satisfies z.ZodType<DetectedContainerDto>;
+
 export const appDetailsSchema = z.object({
   access: appAccessSchema,
   healthCheck: z.string().nullable(),
   health: appHealthSchema.nullable(),
   logs: appLogsSchema.nullable(),
+  containers: z.array(appContainerSchema),
 }) satisfies z.ZodType<AppDetailsDto>;
 
 export const appSchema = z.object({

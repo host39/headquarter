@@ -14,7 +14,7 @@ use crate::client::Server;
 use crate::error::{McpError, McpResult};
 use crate::profile::{Profile, Store};
 use crate::rpc::{self, Outcome, Step};
-use crate::tools::{self, Access, Need};
+use crate::tools::{self, Access};
 
 pub struct Bridge {
     store: Store,
@@ -121,7 +121,7 @@ pub async fn respond(
             let name = message["params"]["name"].as_str().unwrap_or_default();
             let administrator = tools::tools()
                 .iter()
-                .any(|tool| tool.name == name && tool.need == Need::Administrator);
+                .any(|tool| tool.name == name && tool.need.administrator());
             match access(server, token, read_only, administrator).await {
                 Ok(access) => access,
                 Err(McpError::Expired) => return Err(McpError::Expired),
@@ -164,14 +164,14 @@ fn stranded(message: Value, error: McpError) -> Option<Value> {
     }
 }
 
-/// What a connection may do: `read_only` as given, and, when `role` is set and changes are
-/// allowed, whether the account is an administrator (`GET /api/auth/me`).
+/// What a connection may do: `read_only` as given, and, when `role` is set, whether the account
+/// is an administrator (`GET /api/auth/me`): read-only connections still list `app_logs` for one.
 async fn access(server: &Server, token: &str, read_only: bool, role: bool) -> McpResult<Access> {
     let mut access = Access {
         read_only,
         administrator: false,
     };
-    if role && !read_only {
+    if role {
         let me = server
             .send(Method::GET, "api/auth/me", &[], Some(token), None)
             .await?;

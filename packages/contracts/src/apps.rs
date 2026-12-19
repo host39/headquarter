@@ -57,6 +57,59 @@ pub struct AppLogsDto {
     pub keep_days: Option<u16>,
 }
 
+/// Whether the hub found a container an app runs in (#99).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub enum AppContainerStatus {
+    Found,
+    /// Not Found On Device: the device's latest report has no container of the configured engine
+    /// and name.
+    NotFound,
+    /// The device reports no containers the hub may show: the owner does not share
+    /// `containers.list`, the agent cannot read it, no report came yet, or the device is unknown.
+    Unknown,
+}
+
+/// A Docker or Podman container as its device reports it (#37).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerDto {
+    /// `docker` or `podman`.
+    pub engine: String,
+    pub name: String,
+    pub image: String,
+    /// The engine's state, such as `running` or `exited`.
+    pub state: String,
+    /// `null` when the agent could not read the count.
+    pub restarts: Option<u32>,
+}
+
+/// One device and container an app runs in (#99).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct AppContainerDto {
+    pub device_id: String,
+    /// `null` for a configured device the hub does not know.
+    pub device_name: Option<String>,
+    pub status: AppContainerStatus,
+    /// The container as reported; `null` unless found.
+    pub container: Option<ContainerDto>,
+}
+
+/// `GET /api/v1/app-configuration/containers`: a reported container that no app links to, for
+/// the administrator to add to the apps file. It never shows as an app by itself.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedContainerDto {
+    pub device_id: String,
+    pub device_name: String,
+    pub container: ContainerDto,
+}
+
 /// What administrators see beyond the tile.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -68,6 +121,9 @@ pub struct AppDetailsDto {
     /// `null` while the check is off or has not run yet.
     pub health: Option<AppHealthDto>,
     pub logs: Option<AppLogsDto>,
+    /// Where the app runs (#99): its configured container, or every container whose
+    /// `headquarter.app` label names it; empty without a link.
+    pub containers: Vec<AppContainerDto>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]

@@ -2,7 +2,7 @@
 //!
 //! Every tool is one API call with the person's own session, so the API decides what the caller
 //! sees (scoped reads) and refuses what the caller may not do. The tools only cover what an AI
-//! client should reach: device state, telemetry, commands and the Activity log. Enrollment,
+//! client should reach: device state, telemetry, commands, the Activity log and app logs. Enrollment,
 //! approval, revocation, key rotation, deletion and the owner's sharing switches stay with people
 //! in the API's own clients (ADR-010: only the owner edits sharing).
 
@@ -22,6 +22,20 @@ pub enum Need {
     Owner,
     /// Administrators that are not read-only.
     Administrator,
+    /// Administrators, also on a read-only connection: reads only they may make.
+    ReadAdministrator,
+}
+
+impl Need {
+    /// Whether the tool never changes anything.
+    pub fn reads(self) -> bool {
+        matches!(self, Self::Read | Self::ReadAdministrator)
+    }
+
+    /// Whether only administrators may run the tool.
+    pub fn administrator(self) -> bool {
+        matches!(self, Self::Administrator | Self::ReadAdministrator)
+    }
 }
 
 /// What this connection may do.
@@ -40,12 +54,15 @@ impl Access {
             Need::Read => true,
             Need::Owner => !self.read_only,
             Need::Administrator => !self.read_only && self.administrator,
+            Need::ReadAdministrator => self.administrator,
         }
     }
 
     /// Why a tool that needs `need` is not available, in words the model can pass on.
     pub fn refusal(self, need: Need) -> &'static str {
-        if self.read_only {
+        if need == Need::ReadAdministrator {
+            "Only administrators can read app logs."
+        } else if self.read_only {
             "This connection is read-only, so it cannot change anything. Connect again without read only to allow changes."
         } else if need == Need::Administrator {
             "Only administrators can send changes to devices."
@@ -80,6 +97,8 @@ const CAPABILITIES: [&str; 4] = [
     "hosts.entries",
     "routes.static",
 ];
+/// Levels of `app_logs`.
+const LEVELS: [&str; 4] = ["debug", "info", "warning", "error"];
 /// History ranges of `get_history`.
 const RANGES: [&str; 4] = ["24h", "7d", "30d", "90d"];
 /// Most devices in one `send_command`, as the API allows.
@@ -247,6 +266,41 @@ pub fn tools() -> Vec<Tool> {
             destructive: false,
         },
         Tool {
+            name: "app_logs",
+            description: "Administrators: the newest log lines of the Docker or Podman containers an app runs in, to help debug it. The app comes from the apps file; its key is in the hub's app list. `status` explains an empty list: off (the hub stores no logs), notLinked (no container is linked to the app), sourceOff (the device's agent does not allow container logs), notShared (the device's owner does not share them).",
+            schema: object(
+                vec![
+                    (
+                        "appKey",
+                        json!({ "type": "string", "description": "The app's key, such as jellyfin." }),
+                    ),
+                    (
+                        "from",
+                        json!({ "type": "string", "format": "date-time", "description": "RFC 3339; default 24 hours before `to`." }),
+                    ),
+                    (
+                        "to",
+                        json!({ "type": "string", "format": "date-time", "description": "RFC 3339, exclusive; default now." }),
+                    ),
+                    (
+                        "minimum",
+                        json!({ "type": "string", "enum": LEVELS, "description": "The lowest level returned; default every level." }),
+                    ),
+                    (
+                        "search",
+                        json!({ "type": "string", "description": "Words or a phrase in the message, case ignored." }),
+                    ),
+                    (
+                        "limit",
+                        json!({ "type": "integer", "minimum": 1, "maximum": 1000, "description": "Lines, newest first (default 200)." }),
+                    ),
+                ],
+                &["appKey"],
+            ),
+            need: Need::ReadAdministrator,
+            destructive: false,
+        },
+        Tool {
             name: "send_command",
             description: "Administrators: sends one change to 1 to 50 active devices. Ask the person to confirm first. Each device answers on its own: queued, awaitingOwner when its owner approves each change, or refused with the reason when the device does not allow it. Arguments per capability: agent.update { version }; dns.servers { servers: [addresses] } (empty goes back to the uplink's servers); hosts.entries { op: put, name, address } or { op: remove, name }; routes.static { op: put, target: CIDR, gateway, interface? } or { op: remove, target }.",
             schema: object(
@@ -362,6 +416,29 @@ pub fn request(name: &str, arguments: &Value) -> McpResult<Option<Call>> {
             }
             get("api/v1/activity".into(), query)
         }
+        "app_logs" => {
+            let key = app(arguments)?;
+            let mut query = Vec::new();
+            for name in ["from", "to", "search"] {
+                if let Some(value) = text(arguments, name)? {
+                    query.push((name, value));
+                }
+            }
+            if let Some(minimum) = text(arguments, "minimum")? {
+                if !LEVELS.contains(&minimum.as_str()) {
+                    return Err(invalid("minimum", "one of debug, info, warning or error"));
+                }
+                query.push(("minimum", minimum));
+            }
+            match arguments.get("limit") {
+                None | Some(Value::Null) => {}
+                Some(value) => match value.as_u64().filter(|limit| (1..=1_000).contains(limit)) {
+                    Some(limit) => query.push(("limit", limit.to_string())),
+                    None => return Err(invalid("limit", "a whole number from 1 to 1000")),
+                },
+            }
+            get(format!("api/v1/apps/{key}/logs"), query)
+        }
         "send_command" => post("api/v1/commands".into(), Some(command(arguments)?)),
         "approve_command" => post(
             format!("api/v1/commands/{}/approve", id(arguments, "commandId")?),
@@ -408,6 +485,20 @@ fn optional_id(arguments: &Value, name: &str) -> McpResult<Option<String>> {
 
 fn id(arguments: &Value, name: &str) -> McpResult<String> {
     optional_id(arguments, name)?.ok_or_else(|| invalid(name, "an id (a UUID)"))
+}
+
+/// An app's key in the apps file: 1 to 64 lowercase letters, digits and dashes.
+fn app(arguments: &Value) -> McpResult<String> {
+    let key = text(arguments, "appKey")?.unwrap_or_default();
+    let valid = (1..=64).contains(&key.len())
+        && key
+            .chars()
+            .all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '-');
+    if valid {
+        Ok(key)
+    } else {
+        Err(invalid("appKey", "an app key such as jellyfin"))
+    }
 }
 
 /// A catalog field id: lowercase words joined by dots, as `health.cpu`.
@@ -515,6 +606,8 @@ mod tests {
         assert!(!user.allows(Need::Administrator));
         assert!(admin.allows(Need::Administrator));
         assert!(read_only.allows(Need::Read));
+        assert!(read_only.allows(Need::ReadAdministrator) && admin.allows(Need::ReadAdministrator));
+        assert!(!user.allows(Need::ReadAdministrator));
         assert!(!read_only.allows(Need::Owner) && !read_only.allows(Need::Administrator));
     }
 
@@ -566,6 +659,28 @@ mod tests {
         assert!(request("list_devices", &json!({ "limit": 0 })).is_err());
         assert!(request("list_devices", &json!({ "limit": 101 })).is_err());
         assert!(request("nothing", &json!({})).expect("valid").is_none());
+        let call = request(
+            "app_logs",
+            &json!({ "appKey": "jellyfin", "minimum": "warning", "limit": 50 }),
+        )
+        .expect("valid")
+        .expect("known");
+        assert_eq!(call.path, "api/v1/apps/jellyfin/logs");
+        assert_eq!(
+            call.query,
+            vec![
+                ("minimum", "warning".to_owned()),
+                ("limit", "50".to_owned())
+            ]
+        );
+        for bad in [
+            json!({ "appKey": "../hub-key" }),
+            json!({ "appKey": "Jellyfin" }),
+            json!({ "appKey": "jellyfin", "minimum": "fatal" }),
+            json!({ "appKey": "jellyfin", "limit": 1001 }),
+        ] {
+            assert!(request("app_logs", &bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

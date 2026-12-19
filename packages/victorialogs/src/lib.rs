@@ -18,7 +18,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
 use headquarter_core::{
-    DomainError, DomainResult, LogFilter, LogKey, LogQuery, LogSelector, LogStore, StoredLine,
+    APP_FIELD, DomainError, DomainResult, LogFilter, LogKey, LogQuery, LogSelector, LogStore,
+    StoredLine,
 };
 use headquarter_protocol::{Level, Source};
 use http_body_util::{BodyExt, Full, Limited};
@@ -324,6 +325,17 @@ fn search(query: &LogQuery) -> String {
     if let Some(search) = &query.search {
         parts.push(format!("i({})", quote(search)));
     }
+    if let Some(app) = &query.app {
+        let mut either = vec![format!("{APP_FIELD}:={}", quote(&app.key))];
+        if let Some(container) = &app.container {
+            let mut lines = key(&container.key);
+            if let Some(name) = &container.name {
+                lines = format!("({lines} name:={})", quote(name));
+            }
+            either.push(lines);
+        }
+        parts.push(format!("({})", either.join(" OR ")));
+    }
     parts.join(" ")
 }
 
@@ -407,7 +419,7 @@ fn data_size(metrics: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;
-    use headquarter_core::LogMatch;
+    use headquarter_core::{AppLines, LogMatch};
 
     use super::*;
 
@@ -498,10 +510,28 @@ mod tests {
             minimum: Level::Warning,
             search: Some("failed password".to_owned()),
             limit: 10,
+            app: None,
         };
         assert_eq!(
             search(&query),
             r#"{device="01900000-0000-7000-8000-000000000001"} _time:[2026-12-18T00:00:00Z, 2026-12-19T00:00:00Z) (source:="journal" OR path:="/var/log/nginx/*.log") level:in("warning", "error") i("failed password")"#
+        );
+        let app = LogQuery {
+            keys: vec![LogKey::Source(Source::Docker)],
+            minimum: Level::Debug,
+            search: None,
+            app: Some(AppLines {
+                key: "jellyfin".to_owned(),
+                container: Some(LogMatch {
+                    key: LogKey::Source(Source::Docker),
+                    name: Some("media".to_owned()),
+                }),
+            }),
+            ..query
+        };
+        assert_eq!(
+            search(&app),
+            r#"{device="01900000-0000-7000-8000-000000000001"} _time:[2026-12-18T00:00:00Z, 2026-12-19T00:00:00Z) (source:="docker") (app:="jellyfin" OR (source:="docker" name:="media"))"#
         );
     }
 

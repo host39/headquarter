@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use chrono::{TimeDelta, Utc};
-use headquarter_core::{LogFilter, LogKey, LogQuery, LogSelector, LogStore, StoredLine};
+use headquarter_core::{
+    AppLines, LogFilter, LogKey, LogMatch, LogQuery, LogSelector, LogStore, StoredLine,
+};
 use headquarter_protocol::{Level, Source};
 use headquarter_victorialogs::VictoriaLogs;
 use uuid::Uuid;
@@ -40,6 +42,7 @@ fn query(device: Uuid, keys: Vec<LogKey>) -> LogQuery {
         minimum: Level::Debug,
         search: None,
         limit: 100,
+        app: None,
     }
 }
 
@@ -106,6 +109,34 @@ async fn stores_queries_and_deletes() {
         .await
         .expect("query");
     assert_eq!(quoted.len(), 1, "case-insensitive phrase with quotes");
+    let tagged = StoredLine {
+        name: "media".to_owned(),
+        extra: BTreeMap::from([("app".to_owned(), "jellyfin".to_owned())]),
+        ..line(device, 8, Level::Info, Source::Docker, "tagged")
+    };
+    let configured = StoredLine {
+        name: "media-old".to_owned(),
+        ..line(device, 7, Level::Info, Source::Docker, "configured")
+    };
+    store.insert(&[tagged, configured]).await.expect("insert");
+    let app = LogQuery {
+        app: Some(AppLines {
+            key: "jellyfin".to_owned(),
+            container: Some(LogMatch {
+                key: docker.clone(),
+                name: Some("media-old".to_owned()),
+            }),
+        }),
+        ..query(device, vec![docker.clone()])
+    };
+    let app = settle(&store, &app, 2).await;
+    assert_eq!(
+        app.iter()
+            .map(|line| line.message.as_str())
+            .collect::<Vec<_>>(),
+        ["configured", "tagged"],
+        "the app's tagged and configured lines, not the other container's"
+    );
     let other = store
         .query(&query(Uuid::now_v7(), vec![journal.clone()]))
         .await
@@ -131,8 +162,8 @@ async fn stores_queries_and_deletes() {
         .query(&query(device, vec![journal, docker]))
         .await
         .expect("query");
-    assert_eq!(left.len(), 1, "{left:?}");
-    assert_eq!(left[0].source, Source::Docker);
+    assert_eq!(left.len(), 3, "{left:?}");
+    assert!(left.iter().all(|line| line.source == Source::Docker));
 
     let task = store
         .delete(&LogFilter {

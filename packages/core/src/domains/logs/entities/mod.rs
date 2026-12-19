@@ -1,6 +1,6 @@
 //! Log lines as the hub keeps them, and how the log store is asked for and told to delete them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use headquarter_protocol::{Level, Source};
@@ -82,6 +82,50 @@ pub struct LogFilter {
     pub selectors: Option<Vec<LogSelector>>,
 }
 
+/// The extra field that names the app a container's line belongs to (#99).
+pub const APP_FIELD: &str = "app";
+
+/// Which app each container's lines belong to (#99), from the apps file: an app's configured
+/// container first, else a `headquarter.app` label that names an app without one.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AppTags {
+    /// Configured containers by device, engine and name, to the app's key.
+    pub containers: BTreeMap<(Uuid, Source, String), String>,
+    /// The keys a label may name: apps without a configured container.
+    pub labels: BTreeSet<String>,
+}
+
+impl AppTags {
+    /// Sets the app key of a Docker or Podman line, or removes the agent's `app` value when it
+    /// names no app, so a query by app finds exactly its lines.
+    pub fn tag(&self, line: &mut StoredLine) {
+        if !matches!(line.source, Source::Docker | Source::Podman) {
+            return;
+        }
+        let key = self
+            .containers
+            .get(&(line.device, line.source, line.name.clone()))
+            .or_else(|| {
+                line.extra
+                    .get(APP_FIELD)
+                    .filter(|label| self.labels.contains(*label))
+            })
+            .cloned();
+        match key {
+            Some(key) => line.extra.insert(APP_FIELD.to_owned(), key),
+            None => line.extra.remove(APP_FIELD),
+        };
+    }
+}
+
+/// An app's lines on one device (#99): those tagged with its key, and those of its configured
+/// container, also from before the link.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AppLines {
+    pub key: String,
+    pub container: Option<LogMatch>,
+}
+
 /// A search of one device's lines.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LogQuery {
@@ -97,6 +141,8 @@ pub struct LogQuery {
     pub search: Option<String>,
     /// The newest lines up to this many.
     pub limit: u32,
+    /// Only one app's lines.
+    pub app: Option<AppLines>,
 }
 
 /// A deletion the hub recorded with a sharing change; it runs until the log store finishes it
@@ -118,12 +164,17 @@ pub struct Deletion {
 pub enum LogStatus {
     /// The hub has no log store: logs are off.
     Off,
-    /// The owner shares no log source of this device.
+    /// The owner shares no log source of this device, or for an app, no container log source
+    /// of the devices it runs on.
     NotShared,
+    /// An app's devices do not allow container logs in their agent's policy.
+    SourceOff,
+    /// The hub links the app to no container.
+    NotLinked,
     Collecting,
 }
 
-/// A device's lines, newest first.
+/// A device's or an app's lines, newest first.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeviceLogs {
     pub status: LogStatus,

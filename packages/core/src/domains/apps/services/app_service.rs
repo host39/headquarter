@@ -7,10 +7,10 @@ use std::sync::{Arc, RwLock};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::domains::apps::entities::{App, AppFile, FileError, Health, Icon, Probe, parse};
+use crate::domains::apps::entities::{App, AppFile, FileError, Health, Icon, Probe, parse, tags};
 use crate::domains::apps::repositories::AppRepository;
 use crate::domains::devices::{Audit, AuditAction};
-use crate::domains::logs::AppRetention;
+use crate::domains::logs::{AppRetention, AppTags};
 use crate::ports::clock::Clock;
 use crate::shared::errors::{DomainError, DomainResult};
 use crate::shared::types::{Caller, Level};
@@ -141,6 +141,25 @@ impl AppService {
         let state = self.read()?;
         let app = visible(&state, caller, key)?;
         Ok(view(&state, app, &pins))
+    }
+
+    /// One app the caller may see, as the file defines it.
+    pub fn find(&self, caller: &Caller, key: &str) -> DomainResult<App> {
+        visible(&*self.read()?, caller, key).cloned()
+    }
+
+    /// Every app of the last good load, sorted by name.
+    pub fn all(&self) -> Vec<App> {
+        self.read()
+            .map(|state| state.apps.clone())
+            .unwrap_or_default()
+    }
+
+    /// Which app each container's log lines belong to (#99).
+    pub fn tags(&self) -> AppTags {
+        self.read()
+            .map(|state| tags(&state.apps))
+            .unwrap_or_default()
     }
 
     /// The path of the app's icon file, for an app the caller may see.

@@ -10,7 +10,8 @@ pub mod repositories;
 pub mod services;
 
 pub use crate::domains::apps::entities::{
-    App, AppFile, AppLogs, FileError, Health, HealthStatus, Icon, MAX_APPS, Probe, parse,
+    App, AppFile, AppLogs, Configured, Container, Detected, FileError, Health, HealthStatus, Icon,
+    Link, LinkStatus, Links, MAX_APPS, Probe, Report, parse, tags,
 };
 pub use crate::domains::apps::repositories::AppRepository;
-pub use crate::domains::apps::services::{AppService, AppView, Configuration};
+pub use crate::domains::apps::services::{AppService, AppView, Configuration, ContainerService};

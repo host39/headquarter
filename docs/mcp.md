@@ -23,13 +23,14 @@ Results carry the API's data as `structuredContent` and the same JSON as text. A
 | `get_sharing` | Everyone | What the device shares and accepts, Ask Me, history days and the report interval |
 | `list_commands`, `get_command` | Everyone | Changes sent to a device and where they are |
 | `list_activity` | Everyone | The Activity log, filtered by device, account, action, and time |
+| `app_logs` | Administrators | Recent lines of the containers an app runs in, by app key, with time range, minimum level, search and limit; also on a read-only connection |
 | `send_command` | Administrators | One change (`agent.update`, `dns.servers`, `hosts.entries`, `routes.static`) to 1 to 50 devices |
 | `approve_command` | The device's owner | Approves a change that waits for them (Ask Me) |
 | `decline_command` | The device's owner | Declines it |
 
 "Everyone" means every signed-in account, with the API's own scoping: administrators see every device, managers see other people's devices without their values, and users see their own. The owner and administrator checks are the API's; the MCP server adds its own on top.
 
-- **Unauthorized actions stay unavailable.** `tools/list` lists `send_command` only for administrators (read from `GET /api/auth/me`), and a call to it from anyone else is answered without reaching the API. A read-only profile lists and runs no tool that changes anything.
+- **Unauthorized actions stay unavailable.** `tools/list` lists `send_command` and `app_logs` only for administrators (read from `GET /api/auth/me`), and a call to them from anyone else is answered without reaching the API. A read-only profile lists and runs no tool that changes anything; `app_logs` only reads, so it stays.
 - **Confirmations.** `send_command` and `approve_command` carry `destructiveHint`, so clients ask the person before running them, and their descriptions tell the model to confirm first. Read tools carry `readOnlyHint`.
 - **Not exposed.** Enrollment tokens, approving, rejecting, revoking or deleting devices, key rotation, renames, Read Only and the owner's sharing switches stay with people in Headquarter's own clients. Only the owner changes what a device shares (ADR-010), and an AI client should not.
 - **Arguments.** Ids must be UUIDs and field ids lowercase words joined by dots before anything goes into a request path; the API checks command arguments against the capability.

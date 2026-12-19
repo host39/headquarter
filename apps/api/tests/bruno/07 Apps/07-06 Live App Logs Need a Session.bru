@@ -1,0 +1,27 @@
+meta {
+  name: 07-06 Live App Logs Need a Session
+  type: http
+  seq: 6
+}
+
+get {
+  url: {{baseUrl}}/api/v1/apps/no-such-app/logs/stream
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-app-logs-stream
+}
+
+assert {
+  res.status: eq 401
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-app-logs-stream
+}
+
+docs {
+  **Endpoint:** `GET /api/v1/apps/{appKey}/logs/stream`
+
+  **This test verifies:** the live stream of an app's container lines needs a session like the logs route (#99).
+}

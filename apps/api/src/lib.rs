@@ -13,13 +13,14 @@ use std::sync::Arc;
 use axum::Router;
 use axum::middleware::from_fn;
 use headquarter_core::{
-    AgentService, AppService, CommandService, DeviceService, LogService, ReleaseService,
-    TelemetryService,
+    AgentService, AppService, CommandService, ContainerService, DeviceService, LogService,
+    ReleaseService, TelemetryService,
 };
 use headquarter_database::DbPool;
 use headquarter_middleware::{
     CorsOptions, RsAuth, cors, not_found, request_id, request_logger, security_headers,
 };
+use tokio::sync::Semaphore;
 
 pub use crate::config::{AppConfig, AppState};
 use crate::helpers::polls::Polls;
@@ -35,6 +36,7 @@ pub struct AppDependencies {
     pub commands: CommandService,
     pub releases: ReleaseService,
     pub apps: AppService,
+    pub containers: ContainerService,
     pub polls: Arc<Polls>,
 }
 
@@ -49,6 +51,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         commands,
         releases,
         apps,
+        containers,
         polls,
     } = dependencies;
 
@@ -65,6 +68,8 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         commands,
         releases,
         apps,
+        containers,
+        streams: Arc::new(Semaphore::new(routes::apps::STREAMS)),
         polls,
     };
 
@@ -89,9 +94,10 @@ pub fn create_device_app(
     telemetry: TelemetryService,
     releases: ReleaseService,
     logs: LogService,
+    apps: AppService,
     polls: Arc<Polls>,
 ) -> Router {
     routes::agent::router(AgentState::new(
-        agent, devices, telemetry, releases, logs, polls,
+        agent, devices, telemetry, releases, logs, apps, polls,
     ))
 }

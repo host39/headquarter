@@ -175,7 +175,7 @@ fn list(access: Access) -> Value {
                 "description": tool.description,
                 "inputSchema": tool.schema,
                 "annotations": {
-                    "readOnlyHint": tool.need == crate::tools::Need::Read,
+                    "readOnlyHint": tool.need.reads(),
                     "destructiveHint": tool.destructive,
                     "openWorldHint": false,
                 },

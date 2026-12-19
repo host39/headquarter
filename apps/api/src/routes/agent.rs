@@ -26,8 +26,8 @@ use axum::routing::post;
 use axum::{Extension, Json, Router};
 use headquarter_contracts::ErrorResponse;
 use headquarter_core::{
-    AgentService, Device, DeviceService, DomainError, Enroll, LogService, ReleaseService,
-    TelemetryService,
+    AgentService, AppService, Device, DeviceService, DomainError, Enroll, LogService,
+    ReleaseService, TelemetryService,
 };
 use headquarter_middleware::{HttpError, JsonBody, not_found, request_id, request_logger};
 use headquarter_protocol::limits::{BODY_BYTES, INFLATED_BYTES};
@@ -62,6 +62,8 @@ pub struct AgentState {
     telemetry: TelemetryService,
     releases: ReleaseService,
     logs: LogService,
+    /// Which app each container's log lines belong to (#99).
+    apps: AppService,
     polls: Arc<Polls>,
     requests: Arc<Buckets<KeyHash>>,
     enrollments: Arc<Buckets<IpAddr>>,
@@ -76,6 +78,7 @@ impl AgentState {
         telemetry: TelemetryService,
         releases: ReleaseService,
         logs: LogService,
+        apps: AppService,
         polls: Arc<Polls>,
     ) -> Self {
         // Online means a request within twice the wait plus 15 seconds (ADR-008).
@@ -87,6 +90,7 @@ impl AgentState {
             telemetry,
             releases,
             logs,
+            apps,
             polls,
             requests: Arc::new(Buckets::new(REQUESTS, REQUEST_EVERY)),
             enrollments: Arc::new(Buckets::new(ENROLLS, ENROLL_EVERY)),
@@ -290,7 +294,10 @@ async fn logs(
 ) -> Answer<StatusCode> {
     let device = authenticate(&state, peer, None).await?;
     let dropped = message.dropped;
-    let counts = state.logs.ingest(&device, message).await?;
+    let counts = state
+        .logs
+        .ingest(&device, message, &state.apps.tags())
+        .await?;
     tracing::debug!(
         device = %device.id,
         stored = counts.stored,
@@ -413,10 +420,10 @@ mod tests {
     use axum::http::{HeaderMap, Request, StatusCode};
     use flate2::Compression;
     use flate2::write::GzEncoder;
-    use headquarter_core::testing::{FixedClock, MemoryDevices, MemoryLogs};
+    use headquarter_core::testing::{FixedClock, MemoryApps, MemoryDevices, MemoryLogs};
     use headquarter_core::{
-        AgentService, Caller, DeviceService, HubKeys, Level, LogConfig, LogService, NewToken,
-        TelemetryService,
+        AgentService, AppService, Caller, DeviceService, HubKeys, Level, LogConfig, LogService,
+        NewToken, TelemetryService,
     };
     use headquarter_protocol::{FieldId, KeyHash, Keys, Platform, Token, paths};
     use http_body_util::{BodyExt, Full};
@@ -491,6 +498,11 @@ mod tests {
             telemetry,
             releases,
             logs,
+            AppService::new(
+                Arc::new(MemoryApps::default()),
+                Arc::new(FixedClock::new()),
+                None,
+            ),
             polls.clone(),
         );
         let tls = Arc::new(listener::tls(provider(), keys.clone()).expect("tls"));

@@ -1,12 +1,17 @@
 //! Maps app views to the wire contracts.
 
 use headquarter_contracts::{
-    AppAccess, AppConfigurationDto, AppCountsDto, AppDetailsDto, AppDto, AppFileErrorDto,
-    AppHealthDto, AppLogsDto, AppStatus,
+    AppAccess, AppConfigurationDto, AppContainerDto, AppContainerStatus, AppCountsDto,
+    AppDetailsDto, AppDto, AppFileErrorDto, AppHealthDto, AppLogsDto, AppStatus, ContainerDto,
+    DetectedContainerDto,
 };
-use headquarter_core::{App, AppView, Caller, Configuration, HealthStatus, Icon, Level};
+use headquarter_core::{
+    App, AppView, Caller, Configuration, Container, Detected, HealthStatus, Icon, Level, Link,
+    LinkStatus, Links,
+};
 
-pub fn app(view: AppView, caller: &Caller) -> AppDto {
+/// `links` is every app's links for an administrator, and empty for everyone else.
+pub fn app(view: AppView, caller: &Caller, links: &Links) -> AppDto {
     let details = App::details_visible_to(caller).then(|| AppDetailsDto {
         access: access(view.app.access),
         health_check: view.app.health.clone(),
@@ -23,6 +28,7 @@ pub fn app(view: AppView, caller: &Caller) -> AppDto {
             name: logs.name.clone(),
             keep_days: logs.keep_days,
         }),
+        containers: links.of(&view.app.key).iter().map(link).collect(),
     });
     let (icon, icon_url) = match &view.app.icon {
         Some(Icon::Builtin(name)) => (Some(name.clone()), None),
@@ -46,6 +52,7 @@ pub fn app(view: AppView, caller: &Caller) -> AppDto {
 pub fn configuration(
     configuration: Configuration,
     caller: &Caller,
+    links: &Links,
     logs_enabled: bool,
 ) -> AppConfigurationDto {
     let mut counts = AppCountsDto::default();
@@ -73,8 +80,39 @@ pub fn configuration(
         apps: configuration
             .apps
             .into_iter()
-            .map(|view| app(view, caller))
+            .map(|view| app(view, caller, links))
             .collect(),
+    }
+}
+
+pub fn detected(detected: Detected) -> DetectedContainerDto {
+    DetectedContainerDto {
+        device_id: detected.device.to_string(),
+        device_name: detected.device_name,
+        container: container(detected.container),
+    }
+}
+
+fn link(link: &Link) -> AppContainerDto {
+    AppContainerDto {
+        device_id: link.device.to_string(),
+        device_name: link.device_name.clone(),
+        status: match link.status {
+            LinkStatus::Found => AppContainerStatus::Found,
+            LinkStatus::NotFound => AppContainerStatus::NotFound,
+            LinkStatus::Unknown => AppContainerStatus::Unknown,
+        },
+        container: link.container.clone().map(container),
+    }
+}
+
+fn container(container: Container) -> ContainerDto {
+    ContainerDto {
+        engine: container.engine.id().to_owned(),
+        name: container.name,
+        image: container.image,
+        state: container.state,
+        restarts: container.restarts,
     }
 }
 

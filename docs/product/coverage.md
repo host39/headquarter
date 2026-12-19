@@ -109,6 +109,7 @@ These requirements come from the design review and the design signed off on Dece
 | R62 | Logs carry a consent field per source | #21 ([ADR-010](../adr/010-consent-and-permission-model.md)), #51 | Decision |
 | R63 | Device log buffers have a size cap for small routers | #52 (filed as a gap, see below) | Planned |
 | R64 | UI rules: title case, capitalised app names, dense desktop, pop-up create flows, no hint text | #10 (UI guide) | Later |
+| R65 | Administrators see where an app runs and its container's logs, recent and live; unmatched containers listed | #99; backend built ([apps.md](../apps.md)), screens in #40, #44 | Later |
 
 ## Gaps Filed
 

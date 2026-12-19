@@ -9,8 +9,8 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use headquarter_core::testing::{FixedClock, MemoryApps, MemoryDevices, MemoryHubKeys, MemoryLogs};
 use headquarter_core::{
-    AppService, CommandService, DeviceService, Environment, LogConfig, LogLevel, LogService,
-    ReleaseService, TelemetryService,
+    AppService, CommandService, ContainerService, DeviceService, Environment, LogConfig, LogLevel,
+    LogService, ReleaseService, TelemetryService,
 };
 use headquarter_database::{DbConfig, DbSsl};
 use headquarter_middleware::{AuthConfig, RsAuth};
@@ -127,6 +127,12 @@ pub fn build(config: AppConfig, auth: RsAuth) -> Router {
 
 pub fn with_services(config: AppConfig, auth: RsAuth, services: Services) -> Router {
     let db = headquarter_database::create_pool(&config.db);
+    let containers = ContainerService::new(
+        services.apps.clone(),
+        services.repository.clone(),
+        services.repository.clone(),
+        services.logs.clone(),
+    );
     create_app(AppDependencies {
         config,
         db,
@@ -137,6 +143,7 @@ pub fn with_services(config: AppConfig, auth: RsAuth, services: Services) -> Rou
         releases: services.releases,
         logs: services.logs,
         apps: services.apps,
+        containers,
         polls: Arc::default(),
     })
 }

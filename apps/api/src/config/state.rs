@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
 use headquarter_core::{
-    AppService, CommandService, DeviceService, LogService, ReleaseService, TelemetryService,
+    AppService, CommandService, ContainerService, DeviceService, LogService, ReleaseService,
+    TelemetryService,
 };
 use headquarter_database::DbPool;
+use tokio::sync::Semaphore;
 
 use crate::config::AppConfig;
 use crate::helpers::polls::Polls;
@@ -19,6 +21,10 @@ pub struct AppState {
     pub commands: CommandService,
     pub releases: ReleaseService,
     pub apps: AppService,
+    /// Where apps run and their containers' logs (#99).
+    pub containers: ContainerService,
+    /// Live app log streams that may be open at once.
+    pub streams: Arc<Semaphore>,
     /// Held long polls of the device listener, woken when an administrator changes a device.
     pub polls: Arc<Polls>,
 }

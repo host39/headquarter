@@ -67,6 +67,7 @@ John reviewed the UI design and added these requirements. The signed-off design 
 - Agents collect logs where a source exists: the systemd journal, Docker and Podman containers, OpenWrt logread, and file paths an Administrator adds (wildcards allowed). Missing sources show as Not Installed. Each source has its own switch, retention and minimum level. Lines are sent in batches and buffered on the device during an outage. Collection follows the owner's sharing settings like any other device data (#36).
 - A Logs screen shows a volume chart by level, filters, expandable lines, Live, and download, limited to what each person may see (#44). Each device has a Logs tab with its recent lines and log sources (#45).
 - Apps can collect their own logs with their own retention (`keep_days`), set in the apps config file; Settings has a default log retention and shows log storage; expired lines are deleted at least once a day (#46). Log storage is the optional VictoriaLogs service; metrics stay in PostgreSQL ([ADR-011](../adr/011-metric-and-log-storage.md)).
+- An Administrator who opens an app's details sees where it runs (device, Docker or Podman container, state, restarts) and that container's logs, recent or live, to debug from Headquarter without signing in to the host. The hub links an app to its configured container, else to containers whose `headquarter.app` label names it; names are never matched. Containers that match no app are listed for Administrators only and never become tiles on their own (#99).
 
 ### Decisions (December 18, 2026)
 
