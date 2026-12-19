@@ -159,7 +159,7 @@ impl FieldId {
             Self::Containers => (
                 Containers,
                 Personal,
-                Records(&["engine", "name", "image", "state"]),
+                Records(&["engine", "name", "image", "state", "restarts", "app"]),
                 false,
                 LINUX,
             ),

@@ -231,7 +231,8 @@ struct Running {
 
 /// Starts the agent on its own thread, as the binary runs it.
 fn run(config: Config) -> Running {
-    run_with(config, Modules::builtin, Keys::builtin())
+    let modules = config.clone();
+    run_with(config, move || Modules::builtin(&modules), Keys::builtin())
 }
 
 fn run_with(
@@ -262,7 +263,7 @@ fn enrolls_reports_survives_a_restart_rotates_and_stops_when_revoked() {
     // A token that pins another hub fails the handshake and leaves nothing behind.
     let mut wrong = hub.token();
     wrong.pin = KeyHash([9; 32]);
-    assert!(enroll(&config, &Modules::builtin(), wrong).is_err());
+    assert!(enroll(&config, &Modules::builtin(&config), wrong).is_err());
     assert_eq!(
         Store::open(&config.state)
             .expect("store")
@@ -271,7 +272,7 @@ fn enrolls_reports_survives_a_restart_rotates_and_stops_when_revoked() {
         None
     );
 
-    let enrolled = enroll(&config, &Modules::builtin(), hub.token()).expect("enrolled");
+    let enrolled = enroll(&config, &Modules::builtin(&config), hub.token()).expect("enrolled");
     assert_eq!(enrolled.state, State::Pending);
     assert_eq!(enrolled.settings.pins, vec![hub.pin()]);
     let id = enrolled.device;
@@ -371,7 +372,7 @@ fn updates_through_the_hub_refuses_a_tampered_artifact_and_a_read_only_device() 
         "capabilities": ["agent.update"],
     }));
     let paths = config.updates();
-    let enrolled = enroll(&config, &Modules::builtin(), hub.token()).expect("enrolled");
+    let enrolled = enroll(&config, &Modules::builtin(&config), hub.token()).expect("enrolled");
     let id = enrolled.device;
     assert!(
         hub.device(id)
@@ -382,7 +383,8 @@ fn updates_through_the_hub_refuses_a_tampered_artifact_and_a_read_only_device() 
     hub.block_on(hub.devices.approve(&hub.admin, id))
         .expect("approved");
     let keys = hub.release_keys();
-    let running = run_with(config, Modules::builtin, keys.clone());
+    let modules = config.clone();
+    let running = run_with(config, move || Modules::builtin(&modules), keys.clone());
 
     let clock = Arc::new(SystemClock);
     let commands = CommandService::new(hub.repository.clone(), clock.clone());

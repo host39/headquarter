@@ -9,9 +9,10 @@
 //! [ADR-010]: https://github.com/host39/headquarter/blob/main/docs/adr/010-consent-and-permission-model.md
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::fs;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use headquarter_protocol::limits::{MAX_INTERVAL, MIN_INTERVAL};
@@ -75,6 +76,50 @@ pub struct Config {
     /// The updater's own directory, which the agent reads the update's outcome from.
     #[serde(default = "updater")]
     pub updater: PathBuf,
+    /// Container engines to read `containers.list` from. Left out, Docker's and rootful
+    /// Podman's sockets are used where they exist; empty reads none.
+    #[serde(default)]
+    pub containers: Option<Vec<Endpoint>>,
+}
+
+/// Where a container engine answers the Docker Engine API.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub enum Endpoint {
+    /// An absolute Unix socket path.
+    Unix(PathBuf),
+    /// A loopback `address:port` only, since the API is plain HTTP.
+    Tcp(SocketAddr),
+}
+
+impl Endpoint {
+    pub fn parse(text: &str) -> Result<Self, &'static str> {
+        let text = text.trim();
+        if text.starts_with('/') {
+            return Ok(Self::Unix(PathBuf::from(text)));
+        }
+        match text.parse::<SocketAddr>() {
+            Ok(address) if address.ip().is_loopback() => Ok(Self::Tcp(address)),
+            _ => Err("containers must be socket paths or loopback address:port"),
+        }
+    }
+}
+
+impl TryFrom<String> for Endpoint {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::parse(&text)
+    }
+}
+
+impl fmt::Display for Endpoint {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unix(path) => write!(formatter, "{}", path.display()),
+            Self::Tcp(address) => write!(formatter, "{address}"),
+        }
+    }
 }
 
 /// `/var/lib/headquarter-agent`, or `/etc/headquarter-agent` on OpenWrt, where `/var` is in RAM
@@ -264,6 +309,18 @@ mod tests {
         assert_eq!(config.buffer(Platform::Linux), 1024 * 1024);
         let linux = config.allowed(Platform::Linux);
         assert!(linux.contains(&FieldId::Containers) && !linux.contains(&FieldId::Leases));
+        assert_eq!(config.containers, None);
+        let proxied = parse(
+            r#"{ "hub": "hub:3443", "containers": ["/run/proxy/docker.sock", "127.0.0.1:2375"] }"#,
+        )
+        .expect("valid");
+        assert_eq!(
+            proxied.containers,
+            Some(vec![
+                Endpoint::Unix(PathBuf::from("/run/proxy/docker.sock")),
+                Endpoint::Tcp("127.0.0.1:2375".parse().expect("address")),
+            ])
+        );
     }
 
     #[test]
@@ -294,6 +351,8 @@ mod tests {
             r#"{ "hub": "hub:3443", "interface": "eth0; reboot" }"#,
             r#"{ "hub": "hub:3443", "buffer": 100 }"#,
             r#"{ "hub": "hub:3443", "state": "relative" }"#,
+            r#"{ "hub": "hub:3443", "containers": ["192.168.1.5:2375"] }"#,
+            r#"{ "hub": "hub:3443", "containers": ["docker.sock"] }"#,
         ] {
             assert!(parse(json).is_err(), "{json}");
         }
