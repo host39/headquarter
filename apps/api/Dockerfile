@@ -8,8 +8,10 @@ WORKDIR /app
 COPY .cargo/config.toml .cargo/config.toml
 COPY Cargo.toml Cargo.lock ./
 COPY apps/api/ apps/api/
-# A workspace member; Cargo needs its manifest, the image never carries the agent.
+# Workspace members; Cargo needs their manifests, the image never carries the agent or the MCP
+# server.
 COPY apps/agent/ apps/agent/
+COPY apps/mcp/ apps/mcp/
 COPY packages/ packages/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \

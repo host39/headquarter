@@ -19,14 +19,15 @@ classify() (
     case "$path" in
       *.md) markdown=true ;;
       apps/api/Dockerfile|.dockerignore|apps/api/src/bin/*|packages/database/migrations/*|packages/database/build.rs|\
-      Cargo.lock|Cargo.toml|rust-toolchain.toml|.cargo/*|apps/api/Cargo.toml|apps/agent/Cargo.toml|packages/*/Cargo.toml)
+      Cargo.lock|Cargo.toml|rust-toolchain.toml|.cargo/*|apps/api/Cargo.toml|apps/agent/Cargo.toml|apps/mcp/Cargo.toml|\
+      packages/*/Cargo.toml)
         rust=true image=true
         [[ "$path" != packages/contracts/* ]] || ts=true
         case "$path" in
           Cargo.lock|Cargo.toml|.cargo/*|apps/agent/Cargo.toml|packages/protocol/Cargo.toml) agent=true ;;
         esac ;;
       apps/agent/*|packages/protocol/*) rust=true agent=true ;;
-      apps/api/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*)
+      apps/api/*|apps/mcp/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*)
         rust=true ;;
       scripts/agent-*) agent=true ;;
       deploy/*|scripts/deploy-check.sh) rust=true image=true ;;

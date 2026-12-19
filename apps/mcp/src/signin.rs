@@ -1,0 +1,96 @@
+//! Password sign-in over OPAQUE (rsauth ADR-011) for `headquarter-mcp login`. The password never
+//! leaves this process: the API gets a blinded request and then a proof. The key stretching
+//! (Argon2id) runs on the blocking pool.
+
+use hyper::Method;
+use rsauth::base64url::{decode, encode};
+use rsauth::opaque::{ClientError, Login};
+use serde_json::json;
+use zeroize::Zeroizing;
+
+use crate::client::Server;
+use crate::error::{McpError, McpResult};
+
+/// Signs in with `username` and `password` and returns the session token.
+pub async fn password(
+    server: &Server,
+    username: &str,
+    password: &str,
+) -> McpResult<Zeroizing<String>> {
+    let secret = Zeroizing::new(password.to_owned());
+    let (login, request) = stretch(move || Login::start(&secret)).await?;
+    let body = json!({ "username": username, "credentialRequest": encode(&request) });
+    let started = server
+        .send(
+            Method::POST,
+            "api/auth/opaque/login/start",
+            &[],
+            None,
+            Some(&body),
+        )
+        .await?;
+    if !started.ok() {
+        return Err(started.error());
+    }
+    let data = &started.body["data"];
+    let (Some(state), Some(response)) = (
+        data["login"].as_str(),
+        data["credentialResponse"].as_str().and_then(decode),
+    ) else {
+        return Err(McpError::Refused(
+            "the sign-in answer is not an OPAQUE credential response".into(),
+        ));
+    };
+    let secret = Zeroizing::new(password.to_owned());
+    let finished = stretch(move || login.finish(&secret, &response)).await?;
+    let body = json!({ "login": state, "credentialFinalization": encode(&finished.finalization) });
+    let answer = server
+        .send(
+            Method::POST,
+            "api/auth/opaque/login/finish",
+            &[],
+            None,
+            Some(&body),
+        )
+        .await?;
+    if answer.status == 202 {
+        return Err(McpError::SecondStep);
+    }
+    if !answer.ok() {
+        return Err(match answer.error() {
+            McpError::Expired => wrong(),
+            other => other,
+        });
+    }
+    answer.body["data"]["token"]
+        .as_str()
+        .map(|token| Zeroizing::new(token.to_owned()))
+        .ok_or_else(|| McpError::Refused("the sign-in answer has no token".into()))
+}
+
+/// Ends the session on the server; a failure changes nothing here.
+pub async fn sign_out(server: &Server, token: &str) {
+    let _ = server
+        .send(Method::POST, "api/auth/logout", &[], Some(token), None)
+        .await;
+}
+
+/// Runs an OPAQUE client step on the blocking pool.
+async fn stretch<T: Send + 'static>(
+    step: impl FnOnce() -> Result<T, ClientError> + Send + 'static,
+) -> McpResult<T> {
+    tokio::task::spawn_blocking(step)
+        .await
+        .map_err(|_| McpError::Internal("the OPAQUE client stopped".into()))?
+        .map_err(|error| match error {
+            ClientError::Rejected => wrong(),
+            ClientError::Malformed => {
+                McpError::Refused("the server's OPAQUE message is malformed".into())
+            }
+            _ => McpError::Internal("the OPAQUE client failed".into()),
+        })
+}
+
+fn wrong() -> McpError {
+    McpError::Usage("Wrong username or password.".into())
+}

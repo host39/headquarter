@@ -169,6 +169,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | --- | --- | --- |
 | `apps/api` | `headquarter-api` | axum HTTP server, composition root, OpenAPI routes, and the `server` commands: migrate, release import, first administrator and session |
 | `apps/agent` | `headquarter-agent` | The device agent ([README](./apps/agent/README.md)): enrollment, identity, the hub connection, scheduling, the consent filter, capability modules behind Cargo features |
+| `apps/mcp` | `headquarter-mcp` | The MCP server for AI clients ([docs/mcp.md](./docs/mcp.md)): device, telemetry and command tools over stdio, on the API with the person's own session; optional, never on the hub |
 | `packages/core` | `headquarter-core` | Domain entities, services, ports, shared errors and types |
 | `packages/database` | `headquarter-database` | Postgres pool, env, migrations, seed, sqlx repositories |
 | `packages/middleware` | `headquarter-middleware` | CORS, the RSAuth adapter (access-level guards and the `Identity` caller, [ADR-005](./docs/adr/005-authentication-with-rsauth.md)), error handler, request id, request logger |
@@ -189,6 +190,7 @@ See [docs/env.md](./docs/env.md) for the full reference. `make setup` creates `a
 - **Authentication**: [docs/adr/005-authentication-with-rsauth.md](./docs/adr/005-authentication-with-rsauth.md) (use rsauth, never hand-rolled auth)
 - **Environment variables**: [docs/env.md](./docs/env.md)
 - **OpenAPI / Swagger**: [docs/openapi.md](./docs/openapi.md)
+- **MCP**: [docs/mcp.md](./docs/mcp.md) (Headquarter's tools for AI clients and Copilot, `headquarter-mcp`)
 - [Deploy the hub](./docs/deployment-container.md) with `deploy/compose.yaml`: the server, PostgreSQL, a reverse proxy for TLS, backups and the hub's own agent
 - **Shared conventions** (what flows from this template to other repos, and how): [docs/template/README.md](https://github.com/atb00ker/template-rust-init/blob/main/docs/template/README.md)
 - [Agent instructions](./CLAUDE.md) for local commands, hooks, path rules and the shared DotMCP working agreement

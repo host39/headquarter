@@ -1,0 +1,53 @@
+[package]
+name = "headquarter-mcp"
+description = "The MCP server of Headquarter: device, telemetry and command tools for AI clients, on the API with the person's own session, over stdio."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "headquarter-mcp"
+path = "src/main.rs"
+
+# A client of the API like any other (docs/mcp.md): no core, database or server crate, so it runs
+# on the person's own machine and never needs the hub's resources.
+[dependencies]
+bytes = { workspace = true }
+dirs = { workspace = true }
+getrandom = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true, features = ["client", "http1"] }
+# The API client: rustls on aws-lc-rs, hybrid post-quantum key exchange (X25519MLKEM768) first.
+# The client gets an explicit provider, so hyper-rustls needs no provider feature.
+hyper-rustls = { workspace = true, features = ["http1", "tls12"] }
+hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
+rpassword = { workspace = true }
+# Only the OPAQUE client of `headquarter-mcp login`.
+rsauth = { workspace = true, features = ["opaque"] }
+rustls = { workspace = true, features = ["tls12"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-std", "io-util", "rt", "time"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["fmt"] }
+url = { workspace = true }
+uuid = { workspace = true }
+webpki-roots = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+headquarter-api = { workspace = true }
+headquarter-core = { workspace = true, features = ["testing"] }
+headquarter-database = { workspace = true }
+headquarter-middleware = { workspace = true }
+headquarter-protocol = { workspace = true }
+rsauth = { workspace = true, features = ["testing"] }
+tokio = { workspace = true }
+uuid = { workspace = true, features = ["v7"] }
+
+[lints]
+workspace = true
