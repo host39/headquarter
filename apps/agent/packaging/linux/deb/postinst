@@ -1,0 +1,16 @@
+#!/bin/sh
+# Creates the agent's user and directories, and restarts a running agent after an upgrade.
+set -e
+if [ "$1" = configure ]; then
+  systemd-sysusers headquarter-agent.conf
+  systemd-tmpfiles --create headquarter-agent.conf
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl try-restart headquarter-agent.service
+  fi
+  if [ ! -e /var/lib/headquarter-agent/state.json ]; then
+    echo "Next: write /etc/headquarter-agent/config.json, enroll and enable the service:"
+    echo "  sudo -u headquarter-agent headquarter-agent enroll < token"
+    echo "  sudo systemctl enable --now headquarter-agent"
+  fi
+fi

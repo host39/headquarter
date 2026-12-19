@@ -8,18 +8,20 @@
 headquarter-agent [--config <path>] [run]
 headquarter-agent [--config <path>] enroll [--token-file <path>]
 headquarter-agent [--config <path>] status
+headquarter-agent [--config <path>] sample
 headquarter-agent --version
 ```
 
 - `enroll` reads the token from `--token-file` or from standard input, so it stays out of shell history and process lists. It generates a new key, connects to the hub only if the hub's key matches the pin inside the token, and prints the device id, the key fingerprint to compare in the portal, and the state. The token file is deleted once the hub accepted it.
 - `run` (the default) is the service: it polls, reports and runs commands until it is stopped.
 - `status` prints the device id, key fingerprint, hub, settings version and report interval.
+- `sample` prints, as JSON, what the collectors read on this machine within the device policy, and the allowed fields it has no source for. It does not contact the hub and needs no enrollment, so a device owner can see what the agent would share before enrolling. The owner policy on the hub can narrow it further.
 
 The config path defaults to `/etc/headquarter-agent/config.json`. Logs go to standard error as `LEVEL key field=value` lines; systemd and procd add the time. Secrets (the token secret, private keys) are never logged.
 
 ## Config File
 
-JSON, owned by root, mode `0600`. Only `hub` is required. Unknown keys and unknown field or capability ids are refused, so a typo cannot widen or silently narrow the policy.
+JSON, owned by root and readable by the agent's group (`root:headquarter-agent`, mode `0640`, see Linux Packages). Only `hub` is required. Unknown keys and unknown field or capability ids are refused, so a typo cannot widen or silently narrow the policy.
 
 ```json
 {
@@ -40,7 +42,7 @@ JSON, owned by root, mode `0600`. Only `hub` is required. Unknown keys and unkno
 | --- | --- | --- |
 | `hub` | required | The hub's device listener, `host:port` (an `https://` prefix is accepted). A name is resolved on every connect |
 | `source` | none | Local address the connection leaves from |
-| `interface` | none | Interface the connection leaves through (`SO_BINDTODEVICE`, needs `CAP_NET_RAW`) |
+| `interface` | none | Interface the connection leaves through (`SO_BINDTODEVICE`, needs `CAP_NET_RAW` only before Linux 5.7) |
 | `state` | `/var/lib/headquarter-agent` | State directory, created with mode `0700` |
 | `interval` | none | Shortest report interval in seconds this device accepts (60 to 86400); a longer interval set by the owner applies as set |
 | `fields` | every field of the platform | Fields this device allows (the device policy) |
@@ -111,7 +113,9 @@ Release binaries (below) on 2026-12-19, nightly-2026-12-18, default features:
 | `mipsel-unknown-linux-musl` | 1802 KiB | 567 KiB | 2000 KiB |
 | `mips-unknown-linux-musl` | 1801 KiB | 557 KiB | 2000 KiB |
 
-Not measured here: memory of the musl builds, and anything on real routers (including boot entropy waits on MIPS), which is #14. The context switch count under gVisor is a weak signal.
+The x86_64 musl release binary on 2026-12-19, in the same container: `sample` holds 1.2 MiB (`VmHWM`, one thread) after reading every default field once, and the `.deb` is 662 KiB to download and 1968 KiB installed.
+
+Not measured here: memory of the musl builds during the TLS loop, and anything on real servers and routers (including boot entropy waits on MIPS); real router hardware is #14. The context switch count under gVisor is a weak signal.
 
 ## Release Builds
 
@@ -137,7 +141,47 @@ Before the first release the owner sets up the key (ADR-012 leaves the choice be
 2. Commit `release.pub` as `apps/agent/release.pub`; #31 embeds it in the agent.
 3. In the repository settings, create the `release` environment with required reviewers and tag rule `v*`, and add the text of `release.key` as its secret `AGENT_RELEASE_KEY`. Keep an offline copy of the key.
 
-The `.deb` and the OpenWrt `.apk` feed come with #13 and #14 and reuse these binaries.
+Releases also carry the Linux packages below; the OpenWrt `.apk` feed comes with #14 and reuses the same binaries.
+
+## Linux Packages
+
+[ADR-012](../../docs/adr/012-agent-packaging-signing-and-updates.md) picks a `.deb` for Debian, Ubuntu and Raspberry Pi OS and a tarball for other distributions with systemd. Both install the same files from `packaging/linux`:
+
+| File | Installed as | Purpose |
+| --- | --- | --- |
+| `headquarter-agent.service` | `/usr/lib/systemd/system/` (tarball: `/usr/local/lib/systemd/system/`) | The hardened service |
+| `sysusers.conf` | `sysusers.d/headquarter-agent.conf` | System user and group `headquarter-agent` |
+| `tmpfiles.conf` | `tmpfiles.d/headquarter-agent.conf` | `/etc/headquarter-agent` (`0750 root:headquarter-agent`) and `/var/lib/headquarter-agent` (`0700`, the agent's) |
+| `config.example.json` | `/usr/share/doc/headquarter-agent/` (tarball: beside `install.sh`) | A config to start from |
+| `deb/postinst`, `prerm`, `postrm` | `.deb` only | Create the user and directories, restart on upgrade, stop on remove; purge deletes the config and the device identity |
+| `install.sh` | tarball only | Installs under `/usr/local`; `--uninstall` removes it again and keeps config and identity |
+
+`scripts/agent-deb.sh <version> <target> <binary> <output>` builds the `.deb` (`amd64`, `arm64`, `armhf`) with `dpkg-deb`; times follow `SOURCE_DATE_EPOCH`, so it rebuilds byte for byte. `scripts/agent-release.sh` calls it and lists each package in `release.json` as kind `deb` with its Debian architecture. The package's homepage makes the agent list itself under `apps.host39`.
+
+### Install
+
+```sh
+sudo apt install ./headquarter-agent_<version>_amd64.deb      # or: tar xzf ...; sudo ./install.sh
+sudo install -m 0640 -g headquarter-agent config.json /etc/headquarter-agent/config.json
+sudo -u headquarter-agent headquarter-agent sample             # what this device would share
+sudo -u headquarter-agent headquarter-agent enroll < token     # the token from the portal
+sudo systemctl enable --now headquarter-agent
+```
+
+Enroll as the `headquarter-agent` user so the key and state belong to it. The service does not start before enrollment (`ConditionPathExists` on `state.json`). The reporting cadence is the interval the owner sets in the portal; `interval` in the config is the shortest one this device accepts.
+
+### Hardening
+
+The agent runs as its own user with an empty capability set, `NoNewPrivileges`, a read-only file system except its state directory (`ProtectSystem=strict`), private `/tmp` and `/dev`, no kernel tunables, modules, logs, clock or hostname, `AF_INET`, `AF_INET6`, `AF_UNIX` and `AF_NETLINK` sockets only, the `@system-service` system calls without `@privileged` and `@resources`, and no writable executable memory. `systemd-analyze security` rates it 1.4 (systemd 255). What the collectors need from #28, measured by running `sample` inside and outside the unit's sandbox:
+
+- No capability. Reading `/proc`, `/sys`, `/etc` and the dpkg database, the rtnetlink address dump and `statvfs` work as an ordinary user, and `interface` (`SO_BINDTODEVICE` on an unbound socket) needs none since Linux 5.7.
+- `ProtectHome=read-only` instead of `yes`, which would hide the `/home` file system from `health.disk`.
+- No `ProcSubset=pid`, which would hide `/proc/stat`, `/proc/meminfo` and `/proc/loadavg`; `ProtectProc=invisible` still hides other processes.
+- No `PrivateNetwork`, which would cut the hub off and hide the interfaces.
+
+On pull requests the x86_64 agent job installs the `.deb` and the tarball on the runner with `scripts/agent-install-check.sh`: it checks the user and directories, `systemd-analyze verify`, an exposure budget of 2.0, that the unit stays down before enrollment, that the sandbox reads the same fields and disks as an unsandboxed run, and that purge and `--uninstall` clean up.
+
+The root update unit of ADR-012 (`headquarter-agent-update.service` and its `.path` trigger) comes with `agent.update` in #31.
 
 ## Tests
 

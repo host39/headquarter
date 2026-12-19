@@ -1,0 +1,59 @@
+# The Headquarter device agent on Linux (#13, ADR-012). It runs as its own system user with no
+# capabilities and a read-only view of the system. Every setting that departs from the strictest
+# choice says why; `systemd-analyze security headquarter-agent.service` rates the result.
+[Unit]
+Description=Headquarter device agent
+Documentation=https://github.com/host39/headquarter/blob/main/apps/agent/README.md
+Wants=network-online.target
+After=network-online.target
+# Only an enrolled agent can run: enroll first, then enable the service.
+ConditionPathExists=/var/lib/headquarter-agent/state.json
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/headquarter-agent run
+User=headquarter-agent
+Group=headquarter-agent
+Restart=on-failure
+RestartSec=10s
+UMask=0077
+StateDirectory=headquarter-agent
+StateDirectoryMode=0700
+
+# Collectors read /proc, /sys, /etc and the package databases, open AF_NETLINK for interface
+# addresses and call statvfs on mounts. None of it needs a capability, and neither does
+# `interface` (SO_BINDTODEVICE on an unbound socket needs none since Linux 5.7).
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+# read-only, not yes: an inaccessible /home would hide its filesystem from `health.disk`.
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# Not set: PrivateNetwork (the agent talks to the hub and reads interface addresses),
+# ProcSubset=pid (it would hide /proc/stat, /proc/meminfo and /proc/loadavg), and PrivateUsers
+# (files owned by other users would show as nobody, which is harmless, but it buys nothing
+# beyond the empty capability set).
+
+[Install]
+WantedBy=multi-user.target

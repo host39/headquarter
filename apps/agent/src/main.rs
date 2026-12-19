@@ -4,19 +4,24 @@
 //! headquarter-agent [--config <path>] [run]
 //! headquarter-agent [--config <path>] enroll [--token-file <path>]
 //! headquarter-agent [--config <path>] status
+//! headquarter-agent [--config <path>] sample
 //! headquarter-agent --version
 //! ```
 //!
 //! `enroll` reads the token from the file, or from standard input, so it stays out of shell
-//! history and process lists, and deletes the file once the hub accepted it.
+//! history and process lists, and deletes the file once the hub accepted it. `sample` prints what
+//! the collectors read on this machine within the device policy, without contacting the hub.
 
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
+use std::thread;
+use std::time::Duration;
 
 use headquarter_agent::store::KEY;
+use headquarter_agent::system::platform;
 use headquarter_agent::{Agent, Config, Modules, Store, Timing, VERSION, enroll, log};
 use headquarter_protocol::Token;
 
@@ -24,6 +29,7 @@ enum Command {
     Run,
     Enroll { token_file: Option<PathBuf> },
     Status,
+    Sample,
     Version,
 }
 
@@ -55,6 +61,7 @@ fn arguments(mut words: impl Iterator<Item = String>) -> Result<(PathBuf, Comman
             "run" => command = Some(Command::Run),
             "enroll" => command = Some(Command::Enroll { token_file: None }),
             "status" => command = Some(Command::Status),
+            "sample" => command = Some(Command::Sample),
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -119,6 +126,22 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
                 saved.settings.version,
                 saved.settings.interval
             ))
+        }
+        Command::Sample => {
+            let platform = platform();
+            let mut modules = Modules::builtin();
+            let policy = modules.policy(&config, platform);
+            // Rates such as `health.cpu` need a previous reading, so the first one only primes.
+            modules.collect(&policy.fields);
+            thread::sleep(Duration::from_secs(1));
+            let values = modules.collect(&policy.fields);
+            let text = serde_json::to_string_pretty(&serde_json::json!({
+                "platform": platform,
+                "unavailable": policy.unavailable,
+                "values": values,
+            }))
+            .map_err(|error| error.to_string())?;
+            say(&text)
         }
         Command::Version => unreachable!("handled above"),
     }

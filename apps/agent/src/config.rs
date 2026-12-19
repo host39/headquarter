@@ -32,7 +32,7 @@ pub struct Config {
     #[serde(default)]
     pub source: Option<IpAddr>,
     /// Network interface the connection to the hub leaves through (`SO_BINDTODEVICE`, which
-    /// needs `CAP_NET_RAW`).
+    /// needs `CAP_NET_RAW` only on kernels before 5.7).
     #[serde(default)]
     pub interface: Option<String>,
     /// The state directory: the device key, the hub pins and the last settings.

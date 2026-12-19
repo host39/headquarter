@@ -190,7 +190,7 @@ jobs:
           docker run --rm --read-only --network host --env-file apps/api/.env.local headquarter-api:ci migrate
 
   # The agent's release binaries (#29, ADR-007): every target on the pinned nightly, its size budget,
-  # and an enrollment over TLS under QEMU. Releases build the same way in agent-release.yml.
+  # and an enrollment over TLS under QEMU; on x86_64 also the Linux packages (#13). Releases build the same way in agent-release.yml.
   agent:
     name: Agent ${{ matrix.target }}
     needs: scope
@@ -247,3 +247,11 @@ jobs:
 
       - name: Enroll against a stand-in hub
         run: bash scripts/agent-smoke.sh "$TARGET" "$BINARY"
+
+      # The .deb and the tarball's install.sh on the runner's systemd (#13).
+      - name: Install the packages
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          deb=$(bash scripts/agent-deb.sh "$version" "$TARGET" "$BINARY" dist)
+          sudo bash scripts/agent-install-check.sh "$deb"
