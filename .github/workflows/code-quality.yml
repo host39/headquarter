@@ -189,6 +189,14 @@ jobs:
           docker build -f apps/api/Dockerfile -t headquarter-api:ci .
           docker run --rm --read-only --network host --env-file apps/api/.env.local headquarter-api:ci migrate
 
+      # docs/deployment-container.md end to end: setup.sh, compose up, the first administrator, and
+      # the hub's own agent enrolled and reporting (#32).
+      - name: Verify the hub deployment
+        if: needs.scope.outputs.image == 'true' && github.event_name != 'push'
+        run: |
+          cargo build --locked -p headquarter-agent --bin headquarter-agent
+          bash scripts/deploy-check.sh target/debug/headquarter-agent
+
   # The agent's release binaries (#29, ADR-007): every target on the pinned nightly, its size budget,
   # and an enrollment over TLS under QEMU; on x86_64 also the Linux packages (#13); on x86_64 and
   # mips the OpenWrt package installed in an OpenWrt 25.12 root file system (#14). Releases build

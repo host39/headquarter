@@ -12,11 +12,21 @@
 
 use headquarter_core::{Environment, LogLevel};
 use tracing::level_filters::LevelFilter;
+use tracing_subscriber::fmt::writer::BoxMakeWriter;
 
 #[derive(Clone, Copy, Debug)]
 pub struct LoggerOptions {
     pub environment: Environment,
     pub level: LogLevel,
+    pub output: Output,
+}
+
+/// Where log lines go. Commands whose standard output is their result log to standard error.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Output {
+    #[default]
+    Stdout,
+    Stderr,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -28,9 +38,13 @@ pub enum LoggerError {
 /// Installs the global subscriber. Fails if one is already installed.
 pub fn init(options: LoggerOptions) -> Result<(), LoggerError> {
     let level = level_filter(options.level);
+    let writer = match options.output {
+        Output::Stdout => BoxMakeWriter::new(std::io::stdout),
+        Output::Stderr => BoxMakeWriter::new(std::io::stderr),
+    };
     let builder = tracing_subscriber::fmt()
         .with_max_level(level)
-        .with_writer(std::io::stdout);
+        .with_writer(writer);
 
     let result = if options.environment.is_local() {
         builder.compact().with_target(false).try_init()
@@ -69,6 +83,7 @@ mod tests {
         let options = LoggerOptions {
             environment: Environment::Production,
             level: LogLevel::Error,
+            output: Output::Stderr,
         };
         let _ = init(options);
         assert!(init(options).is_err());

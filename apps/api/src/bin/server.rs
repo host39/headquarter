@@ -1,5 +1,6 @@
 //! HTTP server (the administration API and the device listener), one-shot migration command, the
-//! generator of `AUTH_OPAQUE_SETUP`, and the import of agent releases.
+//! generator of `AUTH_OPAQUE_SETUP`, the import of agent releases, and the operator's account
+//! commands, which register the first administrator or sign in and print a session token.
 
 use std::io::{self, Write};
 use std::net::SocketAddr;
@@ -8,10 +9,11 @@ use std::sync::Arc;
 
 use axum::Router;
 use headquarter_api::AppConfig;
-use headquarter_api::helpers::bootstrap::{self, ApiContext, purge};
+use headquarter_api::helpers::bootstrap::{self, Accounts, ApiContext, purge};
 use headquarter_api::helpers::listener;
 use headquarter_core::BoxError;
 use headquarter_database::operations::migrate;
+use headquarter_logger::Output;
 use rustls::ServerConfig;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -36,8 +38,46 @@ async fn main() -> Result<ExitCode, BoxError> {
             )?;
             Ok(ExitCode::SUCCESS)
         }
-        _ => Err("usage: server [migrate | opaque-setup | release <directory>]".into()),
+        // Registers the first administrator with `AUTH_SETUP_TOKEN`, or signs an account in, and
+        // prints a session token for the administration API (docs/deployment-container.md).
+        (Some(command), Some(username)) if command == "admin" || command == "session" => {
+            let username = username.to_str().ok_or("api.account.username.invalid")?;
+            match account(command == "admin", username).await {
+                Ok(token) => {
+                    writeln!(io::stdout(), "{token}")?;
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(error) => {
+                    writeln!(io::stderr(), "api.account.failed {error}")?;
+                    Ok(ExitCode::FAILURE)
+                }
+            }
+        }
+        _ => Err(
+            "usage: server [migrate | opaque-setup | release <directory> | admin <username> | \
+             session <username>]"
+                .into(),
+        ),
     }
+}
+
+/// Reads the password from the first line of standard input, so it stays out of shell history
+/// and process lists, and returns a session token.
+async fn account(first: bool, username: &str) -> Result<String, BoxError> {
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    let password = line.trim_end_matches(['\r', '\n']);
+    // Standard output carries only the token.
+    let Accounts { db, auth, .. } = Accounts::open(Output::Stderr).await?;
+    let token = if first {
+        let setup = std::env::var("AUTH_SETUP_TOKEN")
+            .map_err(|_| "api.account.setup-token.missing AUTH_SETUP_TOKEN")?;
+        headquarter_middleware::register_first(&auth, username, password, &setup).await
+    } else {
+        headquarter_middleware::sign_in(&auth, username, password).await
+    };
+    db.close().await;
+    token
 }
 
 async fn run() -> ExitCode {
