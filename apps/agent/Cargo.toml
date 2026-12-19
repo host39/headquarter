@@ -34,7 +34,8 @@ device = []
 # Collector of CPU, memory, load, disk, temperature and battery from /proc and /sys (statvfs
 # through rustix for disk use).
 health = ["dep:rustix"]
-# Collector of interface addresses (rtnetlink) and DNS servers.
+# Collector of interface addresses (rtnetlink), DNS servers, and the ZTNET network component's
+# status from the local Tailscale daemon's LocalAPI socket.
 network = []
 # Collector of installed host39 app versions from the dpkg and apk databases.
 apps = []
