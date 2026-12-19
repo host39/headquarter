@@ -1,24 +1,61 @@
 //! In-memory fakes of the ports and a fixed clock, for tests here and in other crates (feature
 //! `testing`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Utc};
-use headquarter_protocol::{FieldId, KeyHash, TokenId};
+use headquarter_protocol::limits::DEFAULT_INTERVAL;
+use headquarter_protocol::{DevicePolicy, FieldId, KeyHash, Platform, Policy, TokenId};
 use uuid::Uuid;
 
 use crate::domains::commands::{Command, CommandRepository, CommandState};
 use crate::domains::devices::{
-    ActivityQuery, Announcement, Audit, Device, DeviceQuery, DeviceRepository, Enrollment,
-    EnrollmentToken, Forget,
+    ActivityQuery, Announcement, Audit, Device, DeviceQuery, DeviceRepository, DeviceState,
+    Enrollment, EnrollmentToken, Forget,
 };
+use crate::domains::releases::{Release, ReleaseRepository};
 use crate::domains::telemetry::{Bucket, Point, Reading, Series, Stored, TelemetryRepository};
 use crate::ports::clock::Clock;
 use crate::ports::hub_keys::{HubKeys, Pins};
 use crate::shared::errors::{BoxError, DomainResult};
 use crate::shared::types::{PaginatedResult, PaginationOptions};
+
+/// An active device of `platform` with agent 0.1.0, no owner and default policies.
+pub fn device(platform: Platform) -> Device {
+    let now = Utc::now();
+    Device {
+        id: Uuid::now_v7(),
+        name: "router".to_owned(),
+        platform,
+        state: DeviceState::Active,
+        owner: None,
+        read_only: false,
+        replaces: None,
+        key: KeyHash([7; 32]),
+        hostname: "OpenWrt".to_owned(),
+        agent: "0.1.0".to_owned(),
+        address: None,
+        supported: BTreeSet::new(),
+        device_policy: DevicePolicy::default(),
+        owner_policy: Policy::default(),
+        ask: false,
+        interval: DEFAULT_INTERVAL,
+        history: BTreeMap::new(),
+        settings: 1,
+        settings_seen: 0,
+        next_key: None,
+        rotation_requested_at: None,
+        key_conflict_at: None,
+        created_at: now,
+        updated_at: now,
+        last_seen_at: now,
+        approved_at: None,
+        archived_at: None,
+        revision: 1,
+    }
+}
 
 /// A clock that stands still until a test moves it.
 #[derive(Debug)]
@@ -59,9 +96,10 @@ struct Store {
     readings: HashMap<(Uuid, FieldId), Reading>,
     points: Vec<(Uuid, Point)>,
     commands: HashMap<Uuid, Command>,
+    releases: HashMap<String, (Release, HashMap<String, Vec<u8>>)>,
 }
 
-/// [`DeviceRepository`], [`CommandRepository`] and [`TelemetryRepository`] in memory, with the same transaction and
+/// [`DeviceRepository`], [`CommandRepository`], [`ReleaseRepository`] and [`TelemetryRepository`] in memory, with the same transaction and
 /// revision rules as Postgres. Owners are not checked against accounts. Rollups are computed
 /// from the raw samples when read, which are never dropped.
 #[derive(Default)]
@@ -415,6 +453,43 @@ impl DeviceRepository for MemoryDevices {
             .collect();
         entries.sort_by_key(|entry| std::cmp::Reverse((entry.at, entry.id)));
         Ok(page(entries, query.page))
+    }
+}
+
+#[async_trait]
+impl ReleaseRepository for MemoryDevices {
+    async fn insert_release(
+        &self,
+        release: &Release,
+        files: &[(String, Vec<u8>)],
+    ) -> DomainResult<()> {
+        let files = files.iter().cloned().collect();
+        self.store()
+            .releases
+            .insert(release.version().to_owned(), (release.clone(), files));
+        Ok(())
+    }
+
+    async fn releases(&self) -> DomainResult<Vec<Release>> {
+        Ok(self
+            .store()
+            .releases
+            .values()
+            .map(|(release, _)| release.clone())
+            .collect())
+    }
+
+    async fn release_file(&self, version: &str, file: &str) -> DomainResult<Option<Vec<u8>>> {
+        Ok(self
+            .store()
+            .releases
+            .get(version)
+            .and_then(|(_, files)| files.get(file).cloned()))
+    }
+
+    async fn delete_release(&self, version: &str) -> DomainResult<()> {
+        self.store().releases.remove(version);
+        Ok(())
     }
 }
 

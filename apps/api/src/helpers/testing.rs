@@ -8,10 +8,12 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use headquarter_core::testing::{FixedClock, MemoryDevices, MemoryHubKeys};
-use headquarter_core::{CommandService, DeviceService, Environment, LogLevel, TelemetryService};
+use headquarter_core::{
+    CommandService, DeviceService, Environment, LogLevel, ReleaseService, TelemetryService,
+};
 use headquarter_database::{DbConfig, DbSsl};
 use headquarter_middleware::{AuthConfig, RsAuth};
-use headquarter_protocol::KeyHash;
+use headquarter_protocol::{KeyHash, Keys};
 use http_body_util::BodyExt;
 use rsauth::testing::{FakeOpaque, Fakes};
 use rsauth::{ClientInfo, Invitee, Role};
@@ -75,6 +77,7 @@ pub struct Services {
     pub devices: DeviceService,
     pub telemetry: TelemetryService,
     pub commands: CommandService,
+    pub releases: ReleaseService,
     pub repository: Arc<MemoryDevices>,
     pub clock: Arc<FixedClock>,
 }
@@ -90,6 +93,7 @@ pub fn services() -> Services {
         ),
         telemetry: TelemetryService::new(repository.clone(), repository.clone(), clock.clone(), 45),
         commands: CommandService::new(repository.clone(), clock.clone()),
+        releases: ReleaseService::new(repository.clone(), clock.clone(), Keys::builtin()),
         repository,
         clock,
     }
@@ -108,6 +112,7 @@ pub fn with_services(config: AppConfig, auth: RsAuth, services: Services) -> Rou
         devices: services.devices,
         telemetry: services.telemetry,
         commands: services.commands,
+        releases: services.releases,
         polls: Arc::default(),
     })
 }

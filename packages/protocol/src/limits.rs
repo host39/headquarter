@@ -40,3 +40,6 @@ pub const TEXT_BYTES: usize = 256;
 
 /// Most entries in a list, gauge or record value.
 pub const VALUE_ITEMS: usize = 512;
+
+/// Largest file of a release: an artifact, the manifest or its signature.
+pub const ARTIFACT_BYTES: usize = 16 * 1024 * 1024;

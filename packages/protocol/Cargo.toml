@@ -11,10 +11,16 @@ license.workspace = true
 # keeps to serde and small no-IO crates.
 [dependencies]
 base64 = { workspace = true }
+# The release signature check of agent updates (ADR-012): no dependencies of its own.
+minisign-verify = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+# Signs test releases.
+minisign = { workspace = true }
 
 [lints]
 workspace = true

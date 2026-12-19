@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use headquarter_protocol::limits::POLL_COMMANDS;
-use headquarter_protocol::{Action, CommandResult};
+use headquarter_protocol::{Action, CommandResult, newer};
 use uuid::Uuid;
 
 use crate::domains::commands::entities::{Command, CommandState};
@@ -64,6 +64,22 @@ impl CommandService {
                     .with_field("deviceIds"),
             );
         }
+        if let Action::AgentUpdate(update) = &action {
+            let held = self.devices.releases().await?;
+            if !held
+                .iter()
+                .any(|release| release.version() == update.version)
+            {
+                return Err(DomainError::business_rule(
+                    format!(
+                        "Release {} is not on the hub. Import it first.",
+                        update.version
+                    ),
+                    "RELEASE_MISSING",
+                )
+                .with_field("arguments"));
+            }
+        }
         let now = self.clock.now();
         let mut commands = Vec::with_capacity(targets.len());
         for id in targets {
@@ -85,6 +101,18 @@ impl CommandService {
                         device.name
                     ),
                     "TOO_MANY_COMMANDS",
+                )
+                .with_context("deviceId", id.to_string()));
+            }
+            if let Action::AgentUpdate(update) = &action
+                && !newer(&update.version, &device.agent)
+            {
+                return Err(DomainError::business_rule(
+                    format!(
+                        "{} runs agent {}, which is not older than {}.",
+                        device.name, device.agent, update.version
+                    ),
+                    "NOT_NEWER",
                 )
                 .with_context("deviceId", id.to_string()));
             }
@@ -324,6 +352,7 @@ mod tests {
     use super::*;
     use crate::domains::commands::{DECLINED, RESULT_WAIT, WAIT};
     use crate::domains::devices::{DeviceService, DeviceUpdate, Enroll, NewToken};
+    use crate::domains::releases::ReleaseRepository;
     use crate::domains::telemetry::{SharingUpdate, TelemetryService};
     use crate::testing::{FixedClock, MemoryDevices, MemoryHubKeys};
 
@@ -465,6 +494,54 @@ mod tests {
                 .filter(|id| id.starts_with("command."))
                 .collect()
         }
+    }
+
+    #[tokio::test]
+    async fn updates_need_a_newer_release_on_the_hub() {
+        let setup = setup();
+        let router = setup.router(1, false).await;
+        let update = |version: &str| {
+            Action::AgentUpdate(headquarter_protocol::Update {
+                version: version.to_owned(),
+            })
+        };
+        let error = setup
+            .commands
+            .send(&setup.admin, &[router.id], update("0.2.0"))
+            .await
+            .expect_err("no release");
+        assert!(error.to_string().contains("not on the hub"), "{error}");
+        for version in ["0.1.0", "0.2.0"] {
+            let release = crate::domains::releases::Release {
+                manifest: headquarter_protocol::Manifest {
+                    name: "headquarter-agent".to_owned(),
+                    version: version.to_owned(),
+                    artifacts: Vec::new(),
+                },
+                raw: Vec::new(),
+                signature: String::new(),
+                files: BTreeSet::new(),
+                imported: setup.clock.now(),
+            };
+            setup
+                .repository
+                .insert_release(&release, &[])
+                .await
+                .expect("release");
+        }
+        let error = setup
+            .commands
+            .send(&setup.admin, &[router.id], update("0.1.0"))
+            .await
+            .expect_err("same version");
+        assert!(error.to_string().contains("not older"), "{error}");
+        // The owner has not allowed updates, so the hub refuses it at once, with the reason.
+        let sent = setup
+            .commands
+            .send(&setup.admin, &[router.id], update("0.2.0"))
+            .await
+            .expect("sent");
+        assert_eq!(sent[0].state, CommandState::Refused);
     }
 
     #[tokio::test]

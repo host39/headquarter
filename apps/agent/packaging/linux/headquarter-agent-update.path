@@ -1,0 +1,10 @@
+# Starts headquarter-agent-update.service when the agent leaves an update request (#31, ADR-012).
+[Unit]
+Description=Headquarter agent update requests
+Documentation=https://github.com/host39/headquarter/blob/main/apps/agent/README.md
+
+[Path]
+PathExists=/var/lib/headquarter-agent/update/request.json
+
+[Install]
+WantedBy=paths.target

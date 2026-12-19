@@ -94,6 +94,18 @@ impl Connection {
         gzip: bool,
         timeout: Duration,
     ) -> Result<Response, Failure> {
+        self.post_limited(path, body, gzip, timeout, POLL_BYTES)
+    }
+
+    /// [`Self::post`] with an answer body of at most `limit` bytes.
+    pub fn post_limited(
+        &mut self,
+        path: &str,
+        body: &[u8],
+        gzip: bool,
+        timeout: Duration,
+        limit: usize,
+    ) -> Result<Response, Failure> {
         let reused = self.answered > 0;
         let closed = |error: io::Error| {
             let gone = matches!(
@@ -128,7 +140,7 @@ impl Connection {
             .and_then(|()| stream.write_all(body))
             .and_then(|()| stream.flush())
             .map_err(closed)?;
-        match read_response(&mut self.stream, POLL_BYTES) {
+        match read_response(&mut self.stream, limit) {
             Ok(Some(response)) => {
                 self.answered += 1;
                 Ok(response)

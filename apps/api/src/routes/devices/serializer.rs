@@ -5,15 +5,22 @@ use headquarter_contracts::{
     TokenExpiry,
 };
 use headquarter_core::{
-    Caller, Device, DeviceState, DomainError, DomainResult, EnrollmentToken, Expiry,
+    Caller, Device, DeviceState, DomainError, DomainResult, EnrollmentToken, Expiry, Release,
 };
 use headquarter_protocol::Platform;
 use uuid::Uuid;
 
-pub fn device(device: Device, caller: &Caller, online: bool) -> DeviceDto {
+/// `latest` is the newest agent release on the hub, for Needs Update.
+pub fn device(
+    device: Device,
+    caller: &Caller,
+    online: bool,
+    latest: Option<&Release>,
+) -> DeviceDto {
     let details = device.details_visible_to(caller).then(|| DeviceDetailsDto {
         hostname: device.hostname.clone(),
         agent_version: device.agent.clone(),
+        needs_update: latest.is_some_and(|release| release.newer_than(&device.agent)),
         address: device.address.clone(),
         fingerprint: device.key.fingerprint(),
         key_rotation_requested_at: device.rotation_requested_at.map(|at| at.to_rfc3339()),

@@ -1,11 +1,13 @@
 #!/bin/sh
-# Creates the agent's user and directories, and restarts a running agent after an upgrade.
+# Creates the agent's user and directories, watches for update requests and restarts a running
+# agent after an upgrade.
 set -e
 if [ "$1" = configure ]; then
   systemd-sysusers headquarter-agent.conf
   systemd-tmpfiles --create headquarter-agent.conf
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
+    systemctl enable --now headquarter-agent-update.path
     systemctl try-restart headquarter-agent.service
   fi
   if [ ! -e /var/lib/headquarter-agent/state.json ]; then

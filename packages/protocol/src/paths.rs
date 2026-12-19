@@ -1,6 +1,8 @@
 //! Routes of the device listener for protocol [`VERSION`](crate::VERSION) 1. Every route is a
-//! `POST` with a JSON body and a JSON answer. The agent update endpoint (`/agent/update`, #31)
-//! stays outside the versioned prefix and is not defined here.
+//! `POST` with a JSON body and a JSON answer, except [`UPDATE`], which stays outside the versioned
+//! prefix so that an agent the hub no longer speaks to can still update ([ADR-012]).
+//!
+//! [ADR-012]: https://github.com/host39/headquarter/blob/main/docs/adr/012-agent-packaging-signing-and-updates.md
 
 /// The versioned prefix every route below starts with.
 pub const PREFIX: &str = "/agent/v1";
@@ -26,3 +28,7 @@ pub const RESULTS: &str = "/agent/v1/results";
 
 /// [`Rotate`](crate::Rotate), answered with 204.
 pub const ROTATE: &str = "/agent/v1/rotate";
+
+/// [`Download`](crate::Download), answered with the file's bytes: the manifest, its signature or
+/// an artifact of a release the hub holds. Its shape never changes with the protocol version.
+pub const UPDATE: &str = "/agent/update";

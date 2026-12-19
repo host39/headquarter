@@ -1,0 +1,18 @@
+# The updater of the Headquarter agent (#31, ADR-012). The agent runs unprivileged and cannot
+# install packages, so it leaves a checked download and a request in its spool; the `.path` unit
+# starts this root oneshot, which checks everything again on its own, installs, waits for the new
+# agent's first poll and rolls back when it does not come. Being its own unit, it survives the
+# agent's restart. It writes only its state directory, the package database and the binary.
+[Unit]
+Description=Headquarter agent update
+Documentation=https://github.com/host39/headquarter/blob/main/apps/agent/README.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/headquarter-agent update-apply
+# The agent reads the outcome from here.
+StateDirectory=headquarter-agent-update
+StateDirectoryMode=0755
+UMask=0022
+# Ten minutes of health gate, the install and a rollback.
+TimeoutStartSec=20min
