@@ -38,7 +38,12 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
     },
     TableDoc {
         name: "audit_log",
-        summary: "Append-only record of enrollment and device administration",
+        summary: "Append-only record of enrollment, device administration and commands",
+        omitted_columns: &[],
+    },
+    TableDoc {
+        name: "commands",
+        summary: "Changes sent to devices, with their state, reason and times",
         omitted_columns: &[],
     },
     TableDoc {

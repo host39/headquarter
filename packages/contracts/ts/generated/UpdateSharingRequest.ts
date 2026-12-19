@@ -12,4 +12,12 @@ interval?: number,
 /**
  * Changes by field id.
  */
-fields?: { [key in string]: SharingFieldChange }, };
+fields?: { [key in string]: SharingFieldChange }, 
+/**
+ * Write capabilities on or off, by id. Turning one off cancels its waiting changes.
+ */
+capabilities?: { [key in string]: boolean }, 
+/**
+ * Ask Me Before Each Change.
+ */
+askBeforeChange?: boolean, };

@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 axum = { workspace = true }
+chrono = { workspace = true }
 headquarter-contracts = { workspace = true }
 headquarter-core = { workspace = true }
 headquarter-database = { workspace = true }

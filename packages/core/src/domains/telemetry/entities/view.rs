@@ -1,6 +1,6 @@
 //! What people see of a device's telemetry and sharing, filtered by who asks (ADR-010).
 
-use headquarter_protocol::{Category, Class, FieldId};
+use headquarter_protocol::{CapabilityId, Category, Class, FieldId};
 
 use crate::domains::devices::{Device, History};
 use crate::domains::telemetry::entities::Reading;
@@ -72,11 +72,25 @@ pub struct SharedField {
     pub history: History,
 }
 
-/// What a device shares, its report interval, and whether the caller may change it.
+/// One write capability of the owner's choices.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SharedCapability {
+    pub capability: CapabilityId,
+    /// The platform and the agent build have it.
+    pub supported: bool,
+    /// The device policy allows it and the device is not Read Only.
+    pub allowed: bool,
+    /// The owner turned it on.
+    pub on: bool,
+}
+
+/// What a device shares, which changes it takes, its report interval, and whether the caller may
+/// change them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sharing {
     pub device: Device,
     pub fields: Vec<SharedField>,
+    pub capabilities: Vec<SharedCapability>,
     /// Only the owner edits sharing.
     pub editable: bool,
 }

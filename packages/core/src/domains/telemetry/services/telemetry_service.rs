@@ -14,14 +14,16 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Days, TimeDelta, Utc};
 use headquarter_protocol::limits::{MAX_INTERVAL, MIN_INTERVAL};
-use headquarter_protocol::{FieldId, Sample, Value};
+use headquarter_protocol::{CapabilityId, FieldId, Sample, Value};
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::domains::commands::withdraw;
 use crate::domains::devices::services::changed;
 use crate::domains::devices::{Audit, AuditAction, Device, DeviceRepository, History};
 use crate::domains::telemetry::entities::{
-    FieldState, Ingested, Overview, Point, Range, Reading, Series, SharedField, Sharing, Status,
+    FieldState, Ingested, Overview, Point, Range, Reading, Series, SharedCapability, SharedField,
+    Sharing, Status,
 };
 use crate::domains::telemetry::repositories::{Stored, TelemetryRepository};
 use crate::ports::clock::Clock;
@@ -46,6 +48,10 @@ pub struct SharingUpdate {
     pub fields: BTreeMap<String, FieldChange>,
     /// Seconds between reports.
     pub interval: Option<u32>,
+    /// Write capabilities turned on or off, by id. Turning one off cancels its waiting commands.
+    pub capabilities: BTreeMap<String, bool>,
+    /// Ask Me Before Each Change.
+    pub ask: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -193,6 +199,7 @@ impl TelemetryService {
         if next.owner_policy == device.owner_policy
             && next.history == device.history
             && next.interval == device.interval
+            && next.ask == device.ask
         {
             return Ok(sharing(device, caller));
         }
@@ -214,6 +221,7 @@ impl TelemetryService {
             .get(id)
             .await?
             .ok_or_else(|| DomainError::not_found("Device", id.to_string()))?;
+        withdraw(self.devices.as_ref(), &stored, now).await?;
         Ok(sharing(stored, caller))
     }
 
@@ -344,10 +352,22 @@ fn sharing(device: Device, caller: &Caller) -> Sharing {
             }
         })
         .collect();
+    let read_only = device.read_only || device.device_policy.read_only;
+    let capabilities = CapabilityId::ALL
+        .iter()
+        .map(|&capability| SharedCapability {
+            capability,
+            supported: capability.supports(device.platform)
+                && device.supported.contains(&capability),
+            allowed: !read_only && device.device_policy.capabilities.contains(&capability),
+            on: device.owner_policy.capabilities.contains(&capability),
+        })
+        .collect();
     Sharing {
         editable: device.owned_by(caller),
         device,
         fields,
+        capabilities,
     }
 }
 
@@ -396,6 +416,39 @@ fn apply(device: &Device, update: SharingUpdate) -> DomainResult<Device> {
             }
         }
     }
+    for (id, on) in update.capabilities {
+        let capability = CapabilityId::parse(&id).ok_or_else(|| {
+            DomainError::validation(format!("{id} is not a capability.")).with_field("capabilities")
+        })?;
+        if !on {
+            next.owner_policy.capabilities.remove(&capability);
+            continue;
+        }
+        if !capability.supports(device.platform) || !device.supported.contains(&capability) {
+            return Err(DomainError::validation(format!(
+                "{capability} is not supported on this device."
+            ))
+            .with_field("capabilities"));
+        }
+        if device.read_only || device.device_policy.read_only {
+            return Err(DomainError::business_rule(
+                "This device is Read Only, so it takes no changes.",
+                "READ_ONLY",
+            ));
+        }
+        if !device.device_policy.capabilities.contains(&capability) {
+            return Err(DomainError::business_rule(
+                format!(
+                    "{capability} is off on this device. Allow it in the agent's configuration first."
+                ),
+                "CAPABILITY_OFF_ON_DEVICE",
+            ));
+        }
+        next.owner_policy.capabilities.insert(capability);
+    }
+    if let Some(ask) = update.ask {
+        next.ask = ask;
+    }
     if let Some(interval) = update.interval {
         if !(MIN_INTERVAL..=MAX_INTERVAL).contains(&interval) {
             return Err(DomainError::validation(format!(
@@ -411,6 +464,9 @@ fn apply(device: &Device, update: SharingUpdate) -> DomainResult<Device> {
 /// The audit details of a sharing change: what was shared, unshared, history and interval.
 fn changes(before: &Device, after: &Device) -> serde_json::Value {
     let ids = |fields: BTreeSet<&FieldId>| fields.iter().map(|id| id.id()).collect::<Vec<_>>();
+    let capabilities = |capabilities: BTreeSet<&CapabilityId>| {
+        capabilities.iter().map(|id| id.id()).collect::<Vec<_>>()
+    };
     let history: BTreeMap<&str, serde_json::Value> = FieldId::ALL
         .iter()
         .filter(|id| before.history(**id) != after.history(**id))
@@ -426,6 +482,9 @@ fn changes(before: &Device, after: &Device) -> serde_json::Value {
         "unshared": ids(before.owner_policy.fields.difference(&after.owner_policy.fields).collect()),
         "historyDays": history,
         "interval": { "from": before.interval, "to": after.interval },
+        "enabled": capabilities(after.owner_policy.capabilities.difference(&before.owner_policy.capabilities).collect()),
+        "disabled": capabilities(before.owner_policy.capabilities.difference(&after.owner_policy.capabilities).collect()),
+        "ask": { "from": before.ask, "to": after.ask },
     })
 }
 
@@ -612,7 +671,7 @@ mod tests {
     fn change(id: FieldId, shared: Option<bool>, history: Option<History>) -> SharingUpdate {
         SharingUpdate {
             fields: BTreeMap::from([(id.id().to_owned(), FieldChange { shared, history })]),
-            interval: None,
+            ..SharingUpdate::default()
         }
     }
 
@@ -839,7 +898,7 @@ mod tests {
         assert_eq!(text.expect_err("no history").code(), "VALIDATION_ERROR");
         let unknown = SharingUpdate {
             fields: BTreeMap::from([("calls.log".to_owned(), FieldChange::default())]),
-            interval: None,
+            ..SharingUpdate::default()
         };
         assert!(setup.share(&setup.owner, &device, unknown).await.is_err());
         let fast = SharingUpdate {

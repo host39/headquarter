@@ -1,17 +1,18 @@
 //! Persistence port of the devices domain. Every write stores its audit entries in the same
-//! transaction.
+//! transaction. It holds the devices' commands too ([`CommandRepository`]).
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use headquarter_protocol::{KeyHash, TokenId};
 use uuid::Uuid;
 
-use crate::domains::devices::entities::{Audit, Device, EnrollmentToken, Forget};
+use crate::domains::commands::CommandRepository;
+use crate::domains::devices::entities::{Audit, AuditAction, Device, EnrollmentToken, Forget};
 use crate::shared::errors::DomainResult;
 use crate::shared::types::{PaginatedResult, PaginationOptions};
 
 #[async_trait]
-pub trait DeviceRepository: Send + Sync {
+pub trait DeviceRepository: CommandRepository {
     /// Fails with a validation error on `ownerId` when the owner is not an account.
     async fn insert_token(&self, token: &EnrollmentToken, audit: &Audit) -> DomainResult<()>;
     async fn token(&self, id: TokenId) -> DomainResult<Option<EnrollmentToken>>;
@@ -38,7 +39,7 @@ pub trait DeviceRepository: Send + Sync {
     /// owner is not an account. Leaves what the device shares (owner policy, interval, history)
     /// and the settings versions as stored.
     async fn update(&self, device: &Device, audits: &[Audit]) -> DomainResult<bool>;
-    /// Stores `device` like [`DeviceRepository::update`], and also what it shares; moves its
+    /// Stores `device` like [`DeviceRepository::update`], and also what it shares and Ask Me; moves its
     /// settings version on and deletes the telemetry in `forget`, in one transaction.
     async fn share(&self, device: &Device, forget: &Forget, audits: &[Audit])
     -> DomainResult<bool>;
@@ -77,6 +78,26 @@ pub trait DeviceRepository: Send + Sync {
     async fn bump_settings(&self, audit: &Audit) -> DomainResult<()>;
     /// Pending and active devices whose agent does not hold its latest settings version.
     async fn behind(&self) -> DomainResult<Vec<Uuid>>;
+
+    /// Audit entries, newest first.
+    async fn activity(&self, query: ActivityQuery) -> DomainResult<PaginatedResult<Audit>>;
+}
+
+/// Which audit entries to list. Every filter narrows the list.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ActivityQuery {
+    /// Only entries of devices this account owns now.
+    pub owner: Option<Uuid>,
+    pub device: Option<Uuid>,
+    /// Only entries of this account.
+    pub actor: Option<Uuid>,
+    /// Only these actions.
+    pub actions: Vec<AuditAction>,
+    /// Entries at or after this time.
+    pub from: Option<DateTime<Utc>>,
+    /// Entries before this time.
+    pub to: Option<DateTime<Utc>>,
+    pub page: PaginationOptions,
 }
 
 /// The result of [`DeviceRepository::announce`].

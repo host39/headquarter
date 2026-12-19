@@ -211,7 +211,7 @@ pub async fn get_device(
     params(("deviceId" = String, Path, description = "Device id")),
     request_body = UpdateDeviceRequest,
     responses(
-        (status = OK, description = "The renamed or reassigned device", body = DetailsResponse<DeviceDto>),
+        (status = OK, description = "The renamed or reassigned device, or its new Read Only setting. Reassigning resets what it shares; Read Only cancels its waiting changes", body = DetailsResponse<DeviceDto>),
         (status = BAD_REQUEST, description = "Invalid name or owner", body = ErrorResponse),
         (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
         (status = FORBIDDEN, description = "Not an administrator", body = ErrorResponse),
@@ -228,11 +228,13 @@ pub async fn update_device(
     let changes = DeviceUpdate {
         name: request.name,
         owner: id(request.owner_id, "ownerId")?,
+        read_only: request.read_only,
     };
     let device = state
         .devices
         .update(&caller, parse(&device_id)?, changes)
         .await?;
+    state.polls.wake(device.id);
     Ok(respond(&state, device, &caller))
 }
 

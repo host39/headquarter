@@ -7,16 +7,20 @@
 
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use headquarter_protocol::limits::DEFAULT_INTERVAL;
 use headquarter_protocol::{KeyHash, Platform, Secret, Token, TokenId};
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::domains::commands::withdraw;
 use crate::domains::devices::entities::{
-    Audit, AuditAction, Device, DeviceState, EnrollmentToken, Expiry, default_history,
+    Audit, AuditAction, Device, DeviceState, EnrollmentToken, Expiry, Forget, default_history,
     default_policy, hash, name,
 };
-use crate::domains::devices::repositories::{DeviceQuery, DeviceRepository, Enrollment};
+use crate::domains::devices::repositories::{
+    ActivityQuery, DeviceQuery, DeviceRepository, Enrollment,
+};
 use crate::ports::clock::Clock;
 use crate::ports::hub_keys::{HubKeys, Pins};
 use crate::shared::errors::{DomainError, DomainResult};
@@ -60,6 +64,19 @@ pub struct HubKey {
 pub struct DeviceUpdate {
     pub name: Option<String>,
     pub owner: Option<Uuid>,
+    /// Read Only on the hub. Clearing it lets commands through only once the device's own
+    /// configuration allows them too (ADR-010).
+    pub read_only: Option<bool>,
+}
+
+/// Input of [`DeviceService::activity`]: filters of the Activity log.
+#[derive(Clone, Debug, Default)]
+pub struct ActivityFilter {
+    pub device: Option<Uuid>,
+    pub actor: Option<Uuid>,
+    pub actions: Vec<AuditAction>,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone)]
@@ -255,6 +272,7 @@ impl DeviceService {
             supported: message.supported,
             device_policy: message.policy,
             owner_policy: default_policy(token.platform, token.created_by == token.owner),
+            ask: false,
             interval: DEFAULT_INTERVAL,
             history: default_history(token.platform),
             settings: 1,
@@ -406,7 +424,38 @@ impl DeviceService {
         self.store(device, &[audit]).await
     }
 
-    /// Renames a device or assigns its owner.
+    /// The Activity log, newest first (ADR-010, "Audit"): administrators see every entry; others
+    /// see the entries of the devices they own.
+    pub async fn activity(
+        &self,
+        caller: &Caller,
+        filter: ActivityFilter,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<Audit>> {
+        let owner = if caller.reaches(Level::Administrator) {
+            None
+        } else {
+            Some(caller.id().ok_or_else(signed_out)?)
+        };
+        if let (Some(from), Some(to)) = (filter.from, filter.to)
+            && from >= to
+        {
+            return Err(DomainError::validation("`from` must be before `to`.").with_field("from"));
+        }
+        self.devices
+            .activity(ActivityQuery {
+                owner,
+                device: filter.device,
+                actor: filter.actor,
+                actions: filter.actions,
+                from: filter.from,
+                to: filter.to,
+                page,
+            })
+            .await
+    }
+
+    /// Renames a device, assigns its owner or sets Read Only on the hub.
     pub async fn update(
         &self,
         caller: &Caller,
@@ -453,20 +502,35 @@ impl DeviceService {
             forget = Some(device.forget(&next));
             device = next;
         }
+        if let Some(read_only) = changes.read_only
+            && read_only != device.read_only
+        {
+            audits.push(self.audit(
+                actor,
+                &device,
+                AuditAction::ReadOnlyChanged,
+                json!({
+                    "from": device.read_only,
+                    "to": read_only,
+                }),
+            ));
+            device.read_only = read_only;
+            // The agent learns it with its next settings, which leave out every capability.
+            forget.get_or_insert_with(Forget::default);
+        }
         if audits.is_empty() {
             return Ok(device);
         }
         let device = device.changed(self.clock.now());
-        match forget {
-            None => self.store(device, &audits).await,
-            Some(forget) => {
-                if self.devices.share(&device, &forget, &audits).await? {
-                    self.find(device.id).await
-                } else {
-                    Err(changed())
-                }
-            }
+        let Some(forget) = forget else {
+            return self.store(device, &audits).await;
+        };
+        if !self.devices.share(&device, &forget, &audits).await? {
+            return Err(changed());
         }
+        let stored = self.find(device.id).await?;
+        withdraw(self.devices.as_ref(), &stored, self.clock.now()).await?;
+        Ok(stored)
     }
 
     /// Deletes a rejected or revoked device and everything stored for it except its audit
@@ -593,12 +657,13 @@ impl DeviceService {
         self.devices.get(id).await?.ok_or_else(|| missing(id))
     }
 
+    /// Stores `device` and cancels the waiting commands it no longer permits.
     async fn store(&self, device: Device, audits: &[Audit]) -> DomainResult<Device> {
-        if self.devices.update(&device, audits).await? {
-            Ok(device)
-        } else {
-            Err(changed())
+        if !self.devices.update(&device, audits).await? {
+            return Err(changed());
         }
+        withdraw(self.devices.as_ref(), &device, self.clock.now()).await?;
+        Ok(device)
     }
 
     fn audit(
@@ -1317,6 +1382,7 @@ mod tests {
                 DeviceUpdate {
                     name: Some(" Office router ".to_owned()),
                     owner: Some(owner),
+                    read_only: None,
                 },
             )
             .await
@@ -1337,6 +1403,7 @@ mod tests {
         let same = DeviceUpdate {
             name: Some("Office router".to_owned()),
             owner: Some(owner),
+            read_only: None,
         };
         let unchanged = setup
             .service
@@ -1349,6 +1416,7 @@ mod tests {
         let blank = DeviceUpdate {
             name: Some(" ".to_owned()),
             owner: None,
+            read_only: None,
         };
         let error = setup.service.update(&setup.admin, device.id, blank).await;
         assert_eq!(error.expect_err("blank").code(), "VALIDATION_ERROR");

@@ -2,6 +2,10 @@
 // of truth: `make contracts` regenerates the types in `ts/generated/`, and each schema below must
 // satisfy its generated type, so drift fails `make type-check`.
 
+import type { ActivityDto } from "@contracts/generated/ActivityDto";
+import type { CommandDto } from "@contracts/generated/CommandDto";
+import type { CommandState } from "@contracts/generated/CommandState";
+import type { CreateCommandRequest } from "@contracts/generated/CreateCommandRequest";
 import type { CreatedEnrollmentTokenDto } from "@contracts/generated/CreatedEnrollmentTokenDto";
 import type { CreateEnrollmentTokenRequest } from "@contracts/generated/CreateEnrollmentTokenRequest";
 import type { DeviceDetailsDto } from "@contracts/generated/DeviceDetailsDto";
@@ -21,6 +25,7 @@ import type { HistorySeriesDto } from "@contracts/generated/HistorySeriesDto";
 import type { HubKeyDto } from "@contracts/generated/HubKeyDto";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { RootResponse } from "@contracts/generated/RootResponse";
+import type { SharingCapabilityDto } from "@contracts/generated/SharingCapabilityDto";
 import type { SharingDto } from "@contracts/generated/SharingDto";
 import type { SharingFieldChange } from "@contracts/generated/SharingFieldChange";
 import type { SharingFieldDto } from "@contracts/generated/SharingFieldDto";
@@ -33,6 +38,10 @@ import type { UpdateDeviceRequest } from "@contracts/generated/UpdateDeviceReque
 import type { UpdateSharingRequest } from "@contracts/generated/UpdateSharingRequest";
 import { z } from "zod";
 
+export type { ActivityDto } from "@contracts/generated/ActivityDto";
+export type { CommandDto } from "@contracts/generated/CommandDto";
+export type { CommandState } from "@contracts/generated/CommandState";
+export type { CreateCommandRequest } from "@contracts/generated/CreateCommandRequest";
 export type { CreatedEnrollmentTokenDto } from "@contracts/generated/CreatedEnrollmentTokenDto";
 export type { CreateEnrollmentTokenRequest } from "@contracts/generated/CreateEnrollmentTokenRequest";
 
@@ -55,6 +64,7 @@ export type { HubKeyDto } from "@contracts/generated/HubKeyDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { RootResponse } from "@contracts/generated/RootResponse";
+export type { SharingCapabilityDto } from "@contracts/generated/SharingCapabilityDto";
 export type { SharingDto } from "@contracts/generated/SharingDto";
 export type { SharingFieldChange } from "@contracts/generated/SharingFieldChange";
 export type { SharingFieldDto } from "@contracts/generated/SharingFieldDto";
@@ -182,6 +192,7 @@ export const hubKeySchema = z.object({
 export const updateDeviceRequestSchema = z.strictObject({
   name: z.string().optional(),
   ownerId: z.uuid().optional(),
+  readOnly: z.boolean().optional(),
 }) satisfies z.ZodType<UpdateDeviceRequest>;
 
 export const fieldCategorySchema = z.enum([
@@ -273,12 +284,21 @@ export const sharingFieldSchema = z.object({
   history: historyChoiceSchema,
 }) satisfies z.ZodType<SharingFieldDto>;
 
+export const sharingCapabilitySchema = z.object({
+  id: z.string(),
+  supported: z.boolean(),
+  allowedOnDevice: z.boolean(),
+  on: z.boolean(),
+}) satisfies z.ZodType<SharingCapabilityDto>;
+
 export const sharingSchema = z.object({
   deviceId: z.uuid(),
   interval: z.number().int().positive(),
   readOnly: z.boolean(),
   editable: z.boolean(),
   fields: z.array(sharingFieldSchema),
+  capabilities: z.array(sharingCapabilitySchema),
+  askBeforeChange: z.boolean(),
 }) satisfies z.ZodType<SharingDto>;
 
 export const sharingFieldChangeSchema = z.strictObject({
@@ -289,4 +309,49 @@ export const sharingFieldChangeSchema = z.strictObject({
 export const updateSharingRequestSchema = z.strictObject({
   interval: z.number().int().min(60).max(86400).optional(),
   fields: z.record(z.string(), sharingFieldChangeSchema).optional(),
+  capabilities: z.record(z.string(), z.boolean()).optional(),
+  askBeforeChange: z.boolean().optional(),
 }) satisfies z.ZodType<UpdateSharingRequest>;
+
+export const commandStateSchema = z.enum([
+  "awaitingOwner",
+  "queued",
+  "sent",
+  "applied",
+  "failed",
+  "refused",
+  "expired",
+  "noResult",
+  "cancelled",
+]) satisfies z.ZodType<CommandState>;
+
+export const createCommandRequestSchema = z.strictObject({
+  deviceIds: z.array(z.uuid()).min(1).max(50),
+  capability: z.string(),
+  arguments: z.json(),
+}) satisfies z.ZodType<CreateCommandRequest>;
+
+export const commandSchema = z.object({
+  id: z.uuid(),
+  deviceId: z.uuid(),
+  capability: z.string(),
+  arguments: z.json(),
+  state: commandStateSchema,
+  reason: z.string().nullable(),
+  requestedBy: z.uuid(),
+  approvedBy: z.uuid().nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+  approvedAt: z.iso.datetime({ offset: true }).nullable(),
+  sentAt: z.iso.datetime({ offset: true }).nullable(),
+  finishedAt: z.iso.datetime({ offset: true }).nullable(),
+  expiresAt: z.iso.datetime({ offset: true }).nullable(),
+}) satisfies z.ZodType<CommandDto>;
+
+export const activitySchema = z.object({
+  id: z.uuid(),
+  at: z.iso.datetime({ offset: true }),
+  actorId: z.uuid().nullable(),
+  deviceId: z.uuid().nullable(),
+  action: z.string(),
+  details: z.json(),
+}) satisfies z.ZodType<ActivityDto>;

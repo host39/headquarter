@@ -7,6 +7,7 @@
 //! device listener.
 
 pub mod agent;
+pub mod commands;
 pub mod devices;
 pub mod docs;
 pub mod health;
@@ -26,6 +27,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
     OpenApiRouter::with_openapi(ApiDoc::openapi())
         .merge(health::router())
         .merge(devices::router(auth))
+        .merge(commands::router(auth))
         .merge(hub_key::router(auth))
         .merge(telemetry::router(auth))
         .nest("/api", auth.router())

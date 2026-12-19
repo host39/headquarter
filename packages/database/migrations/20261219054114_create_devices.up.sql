@@ -26,6 +26,8 @@ CREATE TABLE devices (
   -- The device this pending enrollment replaces; on approval it takes over that device's record.
   replaces      uuid        REFERENCES devices (id) ON DELETE CASCADE,
   read_only     boolean     NOT NULL,
+  -- Ask Me Before Each Change, set by the owner: commands wait for the owner's approval.
+  ask_before_change boolean NOT NULL,
   state         text        NOT NULL CHECK (state IN ('pending', 'active', 'rejected', 'revoked')),
   platform      text        NOT NULL CHECK (platform IN ('linux', 'openwrt')),
   name          text        NOT NULL,
@@ -92,3 +94,5 @@ CREATE TABLE audit_log (
 
 CREATE INDEX audit_log_created_at_idx ON audit_log (created_at);
 CREATE INDEX audit_log_device_id_idx ON audit_log (device_id, created_at);
+CREATE INDEX audit_log_actor_id_idx ON audit_log (actor_id, created_at);
+CREATE INDEX audit_log_action_idx ON audit_log (action, created_at);

@@ -521,6 +521,7 @@ mod tests {
                 ),
             ]),
             interval: Some(3600),
+            ..SharingUpdate::default()
         };
         let sharing = setup.telemetry.share(&setup.owner, id, update).await?;
         assert_eq!(sharing.device.interval, 3600);

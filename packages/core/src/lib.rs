@@ -12,14 +12,19 @@ pub mod shared;
 pub mod testing;
 
 // Domains
+pub use crate::domains::commands::{
+    Command, CommandRepository, CommandService, CommandState, DECLINED, PERMISSION_REMOVED,
+    RESULT_WAIT, WAIT,
+};
 pub use crate::domains::devices::{
-    AgentService, Announcement, Audit, AuditAction, Device, DeviceQuery, DeviceRepository,
-    DeviceService, DeviceState, DeviceUpdate, Enroll, Enrollment, EnrollmentToken, Expiry, Forget,
-    History, HubKey, NewToken,
+    ActivityFilter, ActivityQuery, AgentService, Announcement, Audit, AuditAction, Device,
+    DeviceQuery, DeviceRepository, DeviceService, DeviceState, DeviceUpdate, Enroll, Enrollment,
+    EnrollmentToken, Expiry, Forget, History, HubKey, NewToken,
 };
 pub use crate::domains::telemetry::{
     Bucket, FieldChange, FieldState, Ingested, Overview, Point, RAW_WINDOW, Range, Reading, Series,
-    SharedField, Sharing, SharingUpdate, Status, Stored, TelemetryRepository, TelemetryService,
+    SharedCapability, SharedField, Sharing, SharingUpdate, Status, Stored, TelemetryRepository,
+    TelemetryService,
 };
 // Ports (interfaces implemented by adapters in other crates)
 pub use crate::ports::clock::{Clock, SystemClock};

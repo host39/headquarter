@@ -7,12 +7,16 @@
 //! JSON fields are camelCase on the wire. This crate must not depend on core, database, or
 //! HTTP framework crates.
 
+pub mod activity;
+pub mod commands;
 pub mod devices;
 pub mod envelopes;
 pub mod error;
 pub mod health;
 pub mod telemetry;
 
+pub use crate::activity::ActivityDto;
+pub use crate::commands::{CommandDto, CommandState, CreateCommandRequest};
 pub use crate::devices::{
     CreateEnrollmentTokenRequest, CreatedEnrollmentTokenDto, DeviceDetailsDto, DeviceDto,
     DevicePlatform, DeviceState, EnrollmentTokenDto, HubKeyDto, TokenExpiry, UpdateDeviceRequest,
@@ -22,6 +26,6 @@ pub use crate::error::ErrorResponse;
 pub use crate::health::{HealthResponse, ReadyResponse, RootResponse};
 pub use crate::telemetry::{
     FieldCategory, FieldClass, FieldStatus, HistoryChoice, HistoryPointDto, HistoryRange,
-    HistorySeriesDto, SharingDto, SharingFieldChange, SharingFieldDto, TelemetryDto,
-    TelemetryFieldDto, TelemetryHistoryDto, TelemetryValue, UpdateSharingRequest,
+    HistorySeriesDto, SharingCapabilityDto, SharingDto, SharingFieldChange, SharingFieldDto,
+    TelemetryDto, TelemetryFieldDto, TelemetryHistoryDto, TelemetryValue, UpdateSharingRequest,
 };

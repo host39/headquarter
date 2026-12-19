@@ -65,6 +65,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         auth,
         devices,
         telemetry,
+        commands,
     } = context;
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
     let agents = agents(&config, tls, device_app).await?;
@@ -77,6 +78,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
 
     let cleanup = tokio::spawn(purge(auth, devices));
     let jobs = tokio::spawn(bootstrap::telemetry(telemetry));
+    let expiry = tokio::spawn(bootstrap::commands(commands));
     // The peer address feeds RSAuth's per-IP limits and `AUTH_TRUSTED_PROXIES`.
     let served = axum::serve(
         listener,
@@ -86,6 +88,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     .await;
     cleanup.abort();
     jobs.abort();
+    expiry.abort();
     agents.abort();
     served?;
 
