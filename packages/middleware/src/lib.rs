@@ -18,7 +18,7 @@ pub mod request_logger;
 pub use crate::auth::{AuthConfig, Guard, Identity, RsAuth, generate_setup, guard};
 pub use crate::cors::{CorsOptions, cors};
 pub use crate::error_handler::{HttpError, not_found};
-pub use crate::extract::JsonBody;
+pub use crate::extract::{JsonBody, QueryParams};
 pub use crate::headers::security_headers;
 pub use crate::request_id::{REQUEST_ID_HEADER, request_id};
 pub use crate::request_logger::request_logger;

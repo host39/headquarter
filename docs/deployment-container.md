@@ -17,9 +17,12 @@ For a reverse proxy running on the host, publish the HTTP port on loopback.
 ```bash
 docker run -d --name headquarter-api --read-only \
   --env-file /etc/headquarter/api.env \
+  -v headquarter-data:/data \
   -p 127.0.0.1:3000:3000 headquarter-api
 curl --fail http://127.0.0.1:3000/health/ready
 ```
+
+On first start the server creates the device listener key at `/data/device-key.der` (`DEVICE_KEY_FILE`, [ADR-009](./adr/009-device-enrollment-identity-and-trust.md)). Every enrollment token carries its pin, so keep the `headquarter-data` volume across upgrades and back it up apart from the database: losing the key means enrolling every device again.
 
 Run the probe once the server logs `api.server.listening`. Terminate TLS at the proxy and forward requests to `http://127.0.0.1:3000`. For a proxy in Docker, use a shared private network and forward to `http://headquarter-api:3000` without publishing the port. Keep the API off the public network.
 

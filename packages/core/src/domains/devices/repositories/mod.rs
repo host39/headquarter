@@ -1,0 +1,67 @@
+//! Persistence port of the devices domain. Every write stores its audit entries in the same
+//! transaction.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use headquarter_protocol::TokenId;
+use uuid::Uuid;
+
+use crate::domains::devices::entities::{Audit, Device, EnrollmentToken};
+use crate::shared::errors::DomainResult;
+use crate::shared::types::{PaginatedResult, PaginationOptions};
+
+#[async_trait]
+pub trait DeviceRepository: Send + Sync {
+    /// Fails with a validation error on `ownerId` when the owner is not an account.
+    async fn insert_token(&self, token: &EnrollmentToken, audit: &Audit) -> DomainResult<()>;
+    async fn token(&self, id: TokenId) -> DomainResult<Option<EnrollmentToken>>;
+    /// Unused tokens that have not expired at `now`, newest first.
+    async fn open_tokens(&self, now: DateTime<Utc>) -> DomainResult<Vec<EnrollmentToken>>;
+    /// `false` when there is no such token.
+    async fn delete_token(&self, id: TokenId, audit: &Audit) -> DomainResult<bool>;
+    /// Deletes the tokens that expired before `now`, used or not; returns how many.
+    async fn purge_tokens(&self, now: DateTime<Utc>) -> DomainResult<u64>;
+
+    /// Marks `token` used and inserts `device`, in one transaction.
+    async fn enroll(
+        &self,
+        device: &Device,
+        token: TokenId,
+        audit: &Audit,
+    ) -> DomainResult<Enrollment>;
+
+    async fn get(&self, id: Uuid) -> DomainResult<Option<Device>>;
+    /// Newest first.
+    async fn list(&self, query: DeviceQuery) -> DomainResult<PaginatedResult<Device>>;
+    /// Stores `device` when the stored row is still at `device.revision - 1`; `false` when another
+    /// write came first or the device is gone. Fails with a validation error on `ownerId` when the
+    /// owner is not an account.
+    async fn update(&self, device: &Device, audits: &[Audit]) -> DomainResult<bool>;
+    /// Approves a replacement, in one transaction: deletes the `pending` enrollment, retires the
+    /// key of `target` and stores `target` (which carries the new key) under the same revision
+    /// rule as [`DeviceRepository::update`]. `false` when either row changed.
+    async fn replace(&self, pending: &Device, target: &Device, audit: &Audit)
+    -> DomainResult<bool>;
+    /// Deletes `device` (still at its revision) and retires its key; `false` when it changed.
+    async fn delete(&self, device: &Device, audit: &Audit) -> DomainResult<bool>;
+}
+
+/// The result of [`DeviceRepository::enroll`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Enrollment {
+    Enrolled,
+    /// Another enrollment used the token first.
+    TokenUsed,
+    /// The key belongs to a device, or to a deleted or replaced one.
+    KeyKnown,
+}
+
+/// Which devices to list.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DeviceQuery {
+    /// Only this owner's devices.
+    pub owner: Option<Uuid>,
+    /// Rejected and revoked devices (Archived) instead of pending and active ones.
+    pub archived: bool,
+    pub page: PaginationOptions,
+}

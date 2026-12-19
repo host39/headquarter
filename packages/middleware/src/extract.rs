@@ -1,8 +1,9 @@
 //! Request extractors that fail with the shared error body instead of axum's plain text.
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{FromRequest, Request};
+use axum::extract::{FromRequest, FromRequestParts, Query, Request};
 use axum::http::StatusCode;
+use axum::http::request::Parts;
 use headquarter_contracts::ErrorResponse;
 use headquarter_core::DomainError;
 use serde::de::DeserializeOwned;
@@ -25,6 +26,28 @@ where
         match axum::Json::<T>::from_request(request, state).await {
             Ok(axum::Json(value)) => Ok(Self(value)),
             Err(rejection) => Err(reject(&rejection)),
+        }
+    }
+}
+
+/// Query string parameters. Use instead of `axum::extract::Query` so a malformed query gets a
+/// `400` with `code: VALIDATION_ERROR`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct QueryParams<T>(pub T);
+
+impl<S, T> FromRequestParts<S> for QueryParams<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        match Query::<T>::from_request_parts(parts, state).await {
+            Ok(Query(value)) => Ok(Self(value)),
+            Err(rejection) => Err(HttpError::Domain(DomainError::validation(
+                rejection.body_text(),
+            ))),
         }
     }
 }
@@ -94,6 +117,34 @@ mod tests {
     async fn rejects_missing_fields_as_validation_errors() {
         let (status, body) = send("application/json", "{}").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "VALIDATION_ERROR");
+    }
+
+    #[tokio::test]
+    async fn rejects_malformed_queries_as_validation_errors() {
+        #[derive(Deserialize)]
+        struct Page {
+            limit: u32,
+        }
+        let app = Router::new().route(
+            "/",
+            axum::routing::get(|QueryParams(page): QueryParams<Page>| async move {
+                page.limit.to_string()
+            }),
+        );
+        let request = Request::builder()
+            .uri("/?limit=many")
+            .body(Body::empty())
+            .expect("request");
+        let response = app.oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
         assert_eq!(body["code"], "VALIDATION_ERROR");
     }
 

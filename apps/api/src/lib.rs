@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::middleware::from_fn;
+use headquarter_core::DeviceService;
 use headquarter_database::DbPool;
 use headquarter_middleware::{
     CorsOptions, RsAuth, cors, not_found, request_id, request_logger, security_headers,
@@ -22,10 +23,16 @@ pub struct AppDependencies {
     pub config: AppConfig,
     pub db: DbPool,
     pub auth: RsAuth,
+    pub devices: DeviceService,
 }
 
 pub fn create_app(dependencies: AppDependencies) -> Router {
-    let AppDependencies { config, db, auth } = dependencies;
+    let AppDependencies {
+        config,
+        db,
+        auth,
+        devices,
+    } = dependencies;
 
     let cors_options = CorsOptions {
         allow_localhost: config.environment.is_local(),
@@ -34,6 +41,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     let state = AppState {
         config: Arc::new(config),
         db,
+        devices,
     };
 
     let (router, openapi) = routes::router(&auth).split_for_parts();

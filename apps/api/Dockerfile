@@ -16,13 +16,17 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         --target "$target" -p headquarter-api --bin server \
     && cp "target/$target/release/server" /server \
     && readelf -l -d /server > /server.elf \
-    && ! grep -Eq 'INTERP|NEEDED' /server.elf
+    && ! grep -Eq 'INTERP|NEEDED' /server.elf \
+    && mkdir -m 0700 /data
 
 FROM scratch
 COPY --from=build --chmod=0555 /server /server
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+# The device listener key lives here (DEVICE_KEY_FILE); mount a named volume to keep it.
+COPY --from=build --chown=10001:10001 /data /data
 
 USER 10001:10001
-ENV HOST=0.0.0.0 PORT=3000
+ENV HOST=0.0.0.0 PORT=3000 DEVICE_KEY_FILE=/data/device-key.der
+VOLUME ["/data"]
 EXPOSE 3000
 ENTRYPOINT ["/server"]

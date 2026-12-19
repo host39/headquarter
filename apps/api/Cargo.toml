@@ -14,18 +14,23 @@ headquarter-core = { workspace = true }
 headquarter-database = { workspace = true }
 headquarter-logger = { workspace = true }
 headquarter-middleware = { workspace = true }
+headquarter-protocol = { workspace = true }
+ring = { workspace = true }
 rsauth = { workspace = true, features = ["axum", "password", "postgres"] }
+serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 utoipa = { workspace = true }
 utoipa-axum = { workspace = true }
+uuid = { workspace = true }
 
 [dev-dependencies]
 base64 = { workspace = true }
+headquarter-core = { workspace = true, features = ["testing"] }
 http-body-util = { workspace = true }
 rsauth = { workspace = true, features = ["testing"] }
-sha2 = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 
 [lints]

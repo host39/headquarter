@@ -5,6 +5,7 @@
 //! `headquarter_middleware::guard(auth, level)`, and handlers read the caller with `Identity`.
 //! Device routes never use RSAuth sessions (ADR-009).
 
+pub mod devices;
 pub mod docs;
 pub mod health;
 
@@ -20,6 +21,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
     // utoipa fills `info.license` from the workspace `license` in Cargo.toml.
     OpenApiRouter::with_openapi(ApiDoc::openapi())
         .merge(health::router())
+        .merge(devices::router(auth))
         .nest("/api", auth.router())
 }
 

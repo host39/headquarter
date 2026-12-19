@@ -1,0 +1,724 @@
+//! Enrollment tokens and device administration (ADR-009, ADR-010).
+//!
+//! | Route | Level |
+//! | --- | --- |
+//! | `GET /api/v1/devices`, `GET /api/v1/devices/{deviceId}` | User (own devices; managers and administrators see all) |
+//! | Everything else | Administrator |
+//!
+//! The agent's Enroll call arrives on the device listener (#26), never here.
+
+mod serializer;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use headquarter_contracts::{
+    CreateEnrollmentTokenRequest, CreatedEnrollmentTokenDto, DetailsResponse, DeviceDto,
+    EnrollmentTokenDto, ErrorResponse, ListResponse, UpdateDeviceRequest,
+};
+use headquarter_core::{
+    Caller, DEFAULT_PAGE_SIZE, Device, DeviceUpdate, DomainError, Level, NewToken,
+    PaginationOptions,
+};
+use headquarter_middleware::{HttpError, Identity, JsonBody, QueryParams, RsAuth, guard};
+use serde::Deserialize;
+use utoipa::IntoParams;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+use uuid::Uuid;
+
+use crate::config::AppState;
+use crate::routes::devices::serializer::{expiry, id, to_platform};
+
+/// The largest page a list returns.
+const MAX_PAGE_SIZE: u32 = 100;
+
+pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
+    let signed_in = OpenApiRouter::new()
+        .routes(routes!(list_devices))
+        .routes(routes!(get_device))
+        .layer(guard(auth, Level::User));
+    let administrators = OpenApiRouter::new()
+        .routes(routes!(create_token, list_tokens))
+        .routes(routes!(cancel_token))
+        .routes(routes!(update_device, delete_device))
+        .routes(routes!(approve_device))
+        .routes(routes!(reject_device))
+        .routes(routes!(revoke_device))
+        .layer(guard(auth, Level::Administrator));
+    signed_in.merge(administrators)
+}
+
+type DeviceResponse = Result<Json<DetailsResponse<DeviceDto>>, HttpError>;
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/enrollment-tokens",
+    tag = "devices",
+    request_body = CreateEnrollmentTokenRequest,
+    responses(
+        (status = CREATED, description = "The token, shown once", body = DetailsResponse<CreatedEnrollmentTokenDto>),
+        (status = BAD_REQUEST, description = "Invalid input", body = ErrorResponse),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "Not an administrator", body = ErrorResponse),
+        (status = NOT_FOUND, description = "No device to replace", body = ErrorResponse),
+        (status = UNPROCESSABLE_ENTITY, description = "The device to replace is not active", body = ErrorResponse)
+    )
+)]
+pub async fn create_token(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    JsonBody(request): JsonBody<CreateEnrollmentTokenRequest>,
+) -> Result<(StatusCode, Json<DetailsResponse<CreatedEnrollmentTokenDto>>), HttpError> {
+    let input = NewToken {
+        name: request.name,
+        platform: request.platform.map(to_platform),
+        owner: id(request.owner_id, "ownerId")?,
+        expiry: request.expiry.map(expiry).unwrap_or_default(),
+        read_only: request.read_only,
+        require_approval: request.require_approval,
+        replaces: id(request.replaces, "replaces")?,
+    };
+    let (token, record) = state.devices.create_token(&caller, input).await?;
+    let data = CreatedEnrollmentTokenDto {
+        token: token.to_string(),
+        enrollment: serializer::token(record),
+    };
+    Ok((StatusCode::CREATED, Json(DetailsResponse { data })))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/enrollment-tokens",
+    tag = "devices",
+    responses(
+        (status = OK, description = "Unused tokens that have not expired, newest first", body = ListResponse<EnrollmentTokenDto>),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "Not an administrator", body = ErrorResponse)
+    )
+)]
+pub async fn list_tokens(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+) -> Result<Json<ListResponse<EnrollmentTokenDto>>, HttpError> {
+    let tokens = state.devices.tokens(&caller).await?;
+    Ok(Json(ListResponse {
+        total: tokens.len() as u64,
+        items: tokens.into_iter().map(serializer::token).collect(),
+    }))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/enrollment-tokens/{tokenId}",
+    tag = "devices",
+    params(("tokenId" = String, Path, description = "The token id, the second part of the token")),
+    responses(
+        (status = NO_CONTENT, description = "The token can no longer enroll a device"),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "Not an administrator", body = ErrorResponse),
+        (status = NOT_FOUND, description = "No such token", body = ErrorResponse)
+    )
+)]
+pub async fn cancel_token(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    Path(token_id): Path<String>,
+) -> Result<StatusCode, HttpError> {
+    state.devices.cancel_token(&caller, &token_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[serde(default, rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct DeviceListQuery {
+    /// Rejected and revoked devices instead of pending and active ones.
+    archived: bool,
+    /// Page size, 1 to 100 (default 25).
+    limit: Option<u32>,
+    offset: u32,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/devices",
+    tag = "devices",
+    params(DeviceListQuery),
+    responses(
+        (status = OK, description = "Devices the caller may see, newest first", body = ListResponse<DeviceDto>),
+        (status = BAD_REQUEST, description = "Invalid query", body = ErrorResponse),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse)
+    )
+)]
+pub async fn list_devices(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    QueryParams(query): QueryParams<DeviceListQuery>,
+) -> Result<Json<ListResponse<DeviceDto>>, HttpError> {
+    let limit = query.limit.unwrap_or(DEFAULT_PAGE_SIZE);
+    if !(1..=MAX_PAGE_SIZE).contains(&limit) {
+        return Err(DomainError::validation(format!(
+            "`limit` must be between 1 and {MAX_PAGE_SIZE}."
+        ))
+        .with_field("limit")
+        .into());
+    }
+    let page = PaginationOptions {
+        limit,
+        offset: query.offset,
+    };
+    let result = state.devices.list(&caller, query.archived, page).await?;
+    Ok(Json(ListResponse {
+        items: result
+            .items
+            .into_iter()
+            .map(|device| serializer::device(device, &caller))
+            .collect(),
+        total: result.total,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/devices/{deviceId}",
+    tag = "devices",
+    params(("deviceId" = String, Path, description = "Device id")),
+    responses(
+        (status = OK, description = "The device; `details` is null for managers on other people's devices", body = DetailsResponse<DeviceDto>),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = NOT_FOUND, description = "No such device the caller may see", body = ErrorResponse)
+    )
+)]
+pub async fn get_device(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    Path(device_id): Path<String>,
+) -> DeviceResponse {
+    let device = state.devices.get(&caller, parse(&device_id)?).await?;
+    Ok(respond(device, &caller))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/devices/{deviceId}",
+    tag = "devices",
+    params(("deviceId" = String, Path, description = "Device id")),
+    request_body = UpdateDeviceRequest,
+    responses(
+        (status = OK, description = "The renamed or reassigned device", body = DetailsResponse<DeviceDto>),
+        (status = BAD_REQUEST, description = "Invalid name or owner", body = ErrorResponse),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "Not an administrator", body = ErrorResponse),
+        (status = NOT_FOUND, description = "No such device", body = ErrorResponse),
+        (status = UNPROCESSABLE_ENTITY, description = "The device changed meanwhile", body = ErrorResponse)
+    )
+)]
+pub async fn update_device(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    Path(device_id): Path<String>,
+    JsonBody(request): JsonBody<UpdateDeviceRequest>,
+) -> DeviceResponse {
+    let changes = DeviceUpdate {
+        name: request.name,
+        owner: id(request.owner_id, "ownerId")?,
+    };
+    let device = state
+        .devices
+        .update(&caller, parse(&device_id)?, changes)
+        .await?;
+    Ok(respond(device, &caller))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/devices/{deviceId}",
+    tag = "devices",
+    params(("deviceId" = String, Path, description = "Device id")),
+    responses(
+        (status = NO_CONTENT, description = "Deleted with everything stored for it except its audit entries"),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "Not an administrator", body = ErrorResponse),
+        (status = NOT_FOUND, description = "No such device", body = ErrorResponse),
+        (status = UNPROCESSABLE_ENTITY, description = "The device is not rejected or revoked", body = ErrorResponse)
+    )
+)]
+pub async fn delete_device(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    Path(device_id): Path<String>,
+) -> Result<StatusCode, HttpError> {
+    state.devices.delete(&caller, parse(&device_id)?).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/devices/{deviceId}/approve",
+    tag = "devices",
+    params(("deviceId" = String, Path, description = "Device id")),
+    responses(
+        (status = OK, description = "Active. A replacement returns the device it replaced, now with the new key", body = DetailsResponse<DeviceDto>),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "Not an administrator", body = ErrorResponse),
+        (status = NOT_FOUND, description = "No such device", body = ErrorResponse),
+        (status = UNPROCESSABLE_ENTITY, description = "Not pending, or the replaced device is no longer active", body = ErrorResponse)
+    )
+)]
+pub async fn approve_device(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    Path(device_id): Path<String>,
+) -> DeviceResponse {
+    let device = state.devices.approve(&caller, parse(&device_id)?).await?;
+    Ok(respond(device, &caller))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/devices/{deviceId}/reject",
+    tag = "devices",
+    params(("deviceId" = String, Path, description = "Device id")),
+    responses(
+        (status = OK, description = "Rejected; its key can never be used again", body = DetailsResponse<DeviceDto>),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "Not an administrator", body = ErrorResponse),
+        (status = NOT_FOUND, description = "No such device", body = ErrorResponse),
+        (status = UNPROCESSABLE_ENTITY, description = "Not pending", body = ErrorResponse)
+    )
+)]
+pub async fn reject_device(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    Path(device_id): Path<String>,
+) -> DeviceResponse {
+    let device = state.devices.reject(&caller, parse(&device_id)?).await?;
+    Ok(respond(device, &caller))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/devices/{deviceId}/revoke",
+    tag = "devices",
+    params(("deviceId" = String, Path, description = "Device id")),
+    responses(
+        (status = OK, description = "Revoked; refused from its next request on", body = DetailsResponse<DeviceDto>),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "Not an administrator", body = ErrorResponse),
+        (status = NOT_FOUND, description = "No such device", body = ErrorResponse),
+        (status = UNPROCESSABLE_ENTITY, description = "Not active", body = ErrorResponse)
+    )
+)]
+pub async fn revoke_device(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    Path(device_id): Path<String>,
+) -> DeviceResponse {
+    let device = state.devices.revoke(&caller, parse(&device_id)?).await?;
+    Ok(respond(device, &caller))
+}
+
+/// A device id from the path; anything else is a device that does not exist.
+fn parse(device_id: &str) -> Result<Uuid, DomainError> {
+    device_id
+        .parse()
+        .map_err(|_| DomainError::not_found("Device", device_id))
+}
+
+fn respond(device: Device, caller: &Caller) -> Json<DetailsResponse<DeviceDto>> {
+    Json(DetailsResponse {
+        data: serializer::device(device, caller),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+    use axum::http::{Method, Request, StatusCode};
+    use headquarter_core::{DeviceService, Enroll, Level};
+    use headquarter_protocol::{KeyHash, Platform, Token};
+    use rsauth::Role;
+    use serde_json::{Value, json};
+
+    use crate::helpers::testing::{
+        Account, PIN, TestResponse, account, administrator, auth, config, devices, send,
+        with_services,
+    };
+
+    struct World {
+        app: Router,
+        devices: DeviceService,
+        admin: Account,
+        manager: Account,
+        user: Account,
+    }
+
+    async fn world() -> World {
+        let auth = auth().await;
+        let admin = administrator(&auth).await;
+        let manager = account(&auth, &admin, "manager", Role::Manager).await;
+        let user = account(&auth, &admin, "user", Role::User).await;
+        let devices = devices();
+        World {
+            app: with_services(config(), auth, devices.clone()),
+            devices,
+            admin,
+            manager,
+            user,
+        }
+    }
+
+    impl World {
+        async fn call(
+            &self,
+            method: Method,
+            path: &str,
+            account: Option<&Account>,
+            body: Option<Value>,
+        ) -> TestResponse {
+            let mut request = Request::builder().method(method).uri(path);
+            if let Some(account) = account {
+                request = request.header(AUTHORIZATION, format!("Bearer {}", account.token));
+            }
+            let body = match body {
+                Some(body) => {
+                    request = request.header(CONTENT_TYPE, "application/json");
+                    Body::from(body.to_string())
+                }
+                None => Body::empty(),
+            };
+            send(self.app.clone(), request.body(body).expect("request")).await
+        }
+
+        /// Creates a token through the API and returns it.
+        async fn token(&self, body: Value) -> Token {
+            let response = self
+                .call(
+                    Method::POST,
+                    "/api/v1/enrollment-tokens",
+                    Some(&self.admin),
+                    Some(body),
+                )
+                .await;
+            assert_eq!(response.status, StatusCode::CREATED, "{}", response.body);
+            response.body["data"]["token"]
+                .as_str()
+                .expect("token")
+                .parse()
+                .expect("valid token")
+        }
+
+        /// Enrolls a device the way the device listener will (#26), and returns its id.
+        async fn enroll(&self, owner: &Account, key: u8) -> String {
+            let token = self
+                .token(json!({ "name": "Router", "platform": "openwrt", "ownerId": owner.id }))
+                .await;
+            let device = self
+                .devices
+                .enroll(Enroll {
+                    token: token.id,
+                    secret: token.secret,
+                    platform: Platform::OpenWrt,
+                    hostname: "OpenWrt".to_owned(),
+                    agent: "0.1.0".to_owned(),
+                    key: KeyHash([key; 32]),
+                    address: Some("192.168.1.1".to_owned()),
+                })
+                .await
+                .expect("enrolled");
+            device.id.to_string()
+        }
+    }
+
+    /// Every route with the lowest level it allows.
+    const ROUTES: [(&str, &str, Level); 10] = [
+        ("GET", "/api/v1/devices", Level::User),
+        ("GET", "/api/v1/devices/{id}", Level::User),
+        ("POST", "/api/v1/enrollment-tokens", Level::Administrator),
+        ("GET", "/api/v1/enrollment-tokens", Level::Administrator),
+        (
+            "DELETE",
+            "/api/v1/enrollment-tokens/AAAAAAAAAAAA",
+            Level::Administrator,
+        ),
+        ("PATCH", "/api/v1/devices/{id}", Level::Administrator),
+        ("DELETE", "/api/v1/devices/{id}", Level::Administrator),
+        ("POST", "/api/v1/devices/{id}/approve", Level::Administrator),
+        ("POST", "/api/v1/devices/{id}/reject", Level::Administrator),
+        ("POST", "/api/v1/devices/{id}/revoke", Level::Administrator),
+    ];
+
+    #[tokio::test]
+    async fn each_route_answers_by_access_level() {
+        let world = world().await;
+        let id = world.enroll(&world.user, 1).await;
+        for (method, path, level) in ROUTES {
+            let path = path.replace("{id}", &id);
+            let method: Method = method.parse().expect("method");
+            let body = matches!(method, Method::POST | Method::PATCH).then(|| json!({}));
+            let guest = world.call(method.clone(), &path, None, body.clone()).await;
+            assert_eq!(
+                guest.status,
+                StatusCode::UNAUTHORIZED,
+                "guest {method} {path}"
+            );
+            for (caller, caller_level) in
+                [(&world.user, Level::User), (&world.manager, Level::Manager)]
+            {
+                let response = world
+                    .call(method.clone(), &path, Some(caller), body.clone())
+                    .await;
+                if caller_level < level {
+                    assert_eq!(
+                        response.status,
+                        StatusCode::FORBIDDEN,
+                        "{caller_level:?} {method} {path}"
+                    );
+                    assert_eq!(response.body["code"], "FORBIDDEN");
+                } else {
+                    assert_eq!(response.status, StatusCode::OK, "{caller_level:?} {path}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn administrators_create_list_and_cancel_tokens() {
+        let world = world().await;
+        let response = world
+            .call(
+                Method::POST,
+                "/api/v1/enrollment-tokens",
+                Some(&world.admin),
+                Some(json!({ "name": "NAS", "platform": "linux", "expiry": "7d" })),
+            )
+            .await;
+        assert_eq!(response.status, StatusCode::CREATED);
+        let data = &response.body["data"];
+        let token: Token = data["token"]
+            .as_str()
+            .expect("token")
+            .parse()
+            .expect("token");
+        assert_eq!(token.pin, PIN);
+        let enrollment = &data["enrollment"];
+        assert_eq!(enrollment["id"], token.id.to_string());
+        assert_eq!(enrollment["ownerId"], world.admin.id.to_string());
+        assert_eq!(enrollment["requireApproval"], true);
+        assert_eq!(enrollment["readOnly"], false);
+        assert_eq!(enrollment["expiresAt"], "2026-12-26T12:00:00+00:00");
+        assert!(!response.body.to_string().contains("secretHash"));
+
+        let list = world
+            .call(
+                Method::GET,
+                "/api/v1/enrollment-tokens",
+                Some(&world.admin),
+                None,
+            )
+            .await;
+        assert_eq!(list.body["total"], 1);
+        assert_eq!(list.body["items"][0], *enrollment);
+        // The list never repeats the secret.
+        assert!(!list.body.to_string().contains(&token.secret.to_string()));
+
+        let path = format!("/api/v1/enrollment-tokens/{}", token.id);
+        let cancelled = world
+            .call(Method::DELETE, &path, Some(&world.admin), None)
+            .await;
+        assert_eq!(cancelled.status, StatusCode::NO_CONTENT);
+        let again = world
+            .call(Method::DELETE, &path, Some(&world.admin), None)
+            .await;
+        assert_eq!(again.status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_token_requests() {
+        let world = world().await;
+        for (body, field) in [
+            (json!({ "platform": "linux" }), "name"),
+            (json!({ "name": "NAS" }), "platform"),
+            (
+                json!({ "name": "NAS", "platform": "linux", "ownerId": "me" }),
+                "ownerId",
+            ),
+        ] {
+            let response = world
+                .call(
+                    Method::POST,
+                    "/api/v1/enrollment-tokens",
+                    Some(&world.admin),
+                    Some(body),
+                )
+                .await;
+            assert_eq!(response.status, StatusCode::BAD_REQUEST);
+            assert_eq!(response.body["field"], field);
+        }
+        let unknown = world
+            .call(
+                Method::POST,
+                "/api/v1/enrollment-tokens",
+                Some(&world.admin),
+                Some(json!({ "name": "NAS", "platform": "android" })),
+            )
+            .await;
+        assert_eq!(unknown.status, StatusCode::BAD_REQUEST);
+        assert_eq!(unknown.body["code"], "VALIDATION_ERROR");
+    }
+
+    #[tokio::test]
+    async fn administers_a_device_from_pending_to_deleted() {
+        let world = world().await;
+        let id = world.enroll(&world.user, 1).await;
+        let device = format!("/api/v1/devices/{id}");
+        let admin = Some(&world.admin);
+
+        let pending = world
+            .call(Method::GET, "/api/v1/devices", admin, None)
+            .await;
+        assert_eq!(pending.body["total"], 1);
+        let item = &pending.body["items"][0];
+        assert_eq!(item["state"], "pending");
+        assert_eq!(item["platform"], "openwrt");
+        assert_eq!(item["ownerId"], world.user.id.to_string());
+        assert_eq!(
+            item["details"]["fingerprint"],
+            KeyHash([1; 32]).fingerprint()
+        );
+        assert_eq!(item["details"]["address"], "192.168.1.1");
+
+        let approved = world
+            .call(Method::POST, &format!("{device}/approve"), admin, None)
+            .await;
+        assert_eq!(approved.status, StatusCode::OK);
+        assert_eq!(approved.body["data"]["state"], "active");
+        let again = world
+            .call(Method::POST, &format!("{device}/approve"), admin, None)
+            .await;
+        assert_eq!(again.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(again.body["code"], "DEVICE_STATE");
+
+        let renamed = world
+            .call(
+                Method::PATCH,
+                &device,
+                admin,
+                Some(json!({ "name": "Office router", "ownerId": world.manager.id })),
+            )
+            .await;
+        assert_eq!(renamed.status, StatusCode::OK);
+        assert_eq!(renamed.body["data"]["name"], "Office router");
+        assert_eq!(
+            renamed.body["data"]["ownerId"],
+            world.manager.id.to_string()
+        );
+
+        let refused = world.call(Method::DELETE, &device, admin, None).await;
+        assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+        let revoked = world
+            .call(Method::POST, &format!("{device}/revoke"), admin, None)
+            .await;
+        assert_eq!(revoked.body["data"]["state"], "revoked");
+        assert!(revoked.body["data"]["archivedAt"].is_string());
+        let current = world
+            .call(Method::GET, "/api/v1/devices", admin, None)
+            .await;
+        assert_eq!(current.body["total"], 0);
+        let archived = world
+            .call(Method::GET, "/api/v1/devices?archived=true", admin, None)
+            .await;
+        assert_eq!(archived.body["items"][0]["id"], id);
+
+        let deleted = world.call(Method::DELETE, &device, admin, None).await;
+        assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+        let gone = world.call(Method::GET, &device, admin, None).await;
+        assert_eq!(gone.status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn owners_see_their_devices_and_managers_see_no_details() {
+        let world = world().await;
+        let own = world.enroll(&world.user, 1).await;
+        let other = world.enroll(&world.admin, 2).await;
+
+        let mine = world
+            .call(Method::GET, "/api/v1/devices", Some(&world.user), None)
+            .await;
+        assert_eq!(mine.body["total"], 1);
+        assert_eq!(mine.body["items"][0]["id"], own);
+        assert!(mine.body["items"][0]["details"].is_object());
+        let hidden = world
+            .call(
+                Method::GET,
+                &format!("/api/v1/devices/{other}"),
+                Some(&world.user),
+                None,
+            )
+            .await;
+        assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+
+        let all = world
+            .call(Method::GET, "/api/v1/devices", Some(&world.manager), None)
+            .await;
+        assert_eq!(all.body["total"], 2);
+        for item in all.body["items"].as_array().expect("items") {
+            assert_eq!(item["details"], Value::Null);
+            assert!(item["ownerId"].is_string() && item["lastSeenAt"].is_string());
+        }
+    }
+
+    #[tokio::test]
+    async fn validates_paths_and_queries() {
+        let world = world().await;
+        let admin = Some(&world.admin);
+        for query in ["limit=0", "limit=101", "archived=maybe"] {
+            let response = world
+                .call(
+                    Method::GET,
+                    &format!("/api/v1/devices?{query}"),
+                    admin,
+                    None,
+                )
+                .await;
+            assert_eq!(response.status, StatusCode::BAD_REQUEST, "{query}");
+            assert_eq!(response.body["code"], "VALIDATION_ERROR");
+        }
+        let page = world
+            .call(
+                Method::GET,
+                "/api/v1/devices?limit=100&offset=5",
+                admin,
+                None,
+            )
+            .await;
+        assert_eq!(page.status, StatusCode::OK);
+        let missing = world
+            .call(Method::GET, "/api/v1/devices/not-an-id", admin, None)
+            .await;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND);
+        assert_eq!(missing.body["code"], "ENTITY_NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn documents_the_routes() {
+        let response =
+            crate::helpers::testing::get(crate::helpers::testing::app().await, "/doc").await;
+        let paths = &response.body["paths"];
+        for path in [
+            "/api/v1/enrollment-tokens",
+            "/api/v1/enrollment-tokens/{tokenId}",
+            "/api/v1/devices",
+            "/api/v1/devices/{deviceId}",
+            "/api/v1/devices/{deviceId}/approve",
+            "/api/v1/devices/{deviceId}/reject",
+            "/api/v1/devices/{deviceId}/revoke",
+        ] {
+            assert!(paths[path].is_object(), "{path}");
+        }
+        assert!(paths["/api/v1/devices/{deviceId}"]["patch"].is_object());
+    }
+}

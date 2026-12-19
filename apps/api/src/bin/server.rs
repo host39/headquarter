@@ -54,6 +54,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         app,
         db,
         auth,
+        devices,
     } = context;
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
     tracing::info!(
@@ -63,7 +64,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         "api.server.listening"
     );
 
-    let cleanup = tokio::spawn(purge(auth));
+    let cleanup = tokio::spawn(purge(auth, devices));
     // The peer address feeds RSAuth's per-IP limits and `AUTH_TRUSTED_PROXIES`.
     let served = axum::serve(
         listener,

@@ -19,7 +19,10 @@ use crate::config::AppState;
         version = "0.0.0",
         description = "HTTP API built from the Headquarter starter."
     ),
-    tags((name = "health", description = "Liveness and readiness checks")),
+    tags(
+        (name = "health", description = "Liveness and readiness checks"),
+        (name = "devices", description = "Enrollment tokens and device administration")
+    ),
     components(schemas(ErrorResponse))
 )]
 pub struct ApiDoc;

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use headquarter_core::DeviceService;
 use headquarter_database::DbPool;
 
 use crate::config::AppConfig;
@@ -9,4 +10,5 @@ use crate::config::AppConfig;
 pub struct AppState {
     pub config: Arc<AppConfig>,
     pub db: DbPool,
+    pub devices: DeviceService,
 }
