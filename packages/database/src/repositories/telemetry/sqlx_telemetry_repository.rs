@@ -193,18 +193,35 @@ impl TelemetryRepository for SqlxTelemetryRepository {
         let mut day = from;
         while day <= to {
             let next = day + Days::new(1);
-            // The name and bounds come from dates, never from input.
-            let sql = format!(
-                "CREATE TABLE IF NOT EXISTS {PARTITION}{} PARTITION OF telemetry_samples \
-                 FOR VALUES FROM ('{} 00:00:00+00') TO ('{} 00:00:00+00')",
-                day.format("%Y%m%d"),
-                day.format("%Y-%m-%d"),
-                next.format("%Y-%m-%d"),
-            );
-            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-                .execute(&self.pool)
+            let name = format!("{PARTITION}{}", day.format("%Y%m%d"));
+            // Most calls find the partition: skip the DDL and its locks.
+            let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                .bind(&name)
+                .fetch_one(&self.pool)
                 .await
                 .map_err(failed(KEY))?;
+            if !exists {
+                // A new partition adds a foreign key to `devices`, which locks it. Taking that
+                // lock first keeps a concurrent device delete (whose cascade locks the
+                // partitions) from deadlocking with it. The name and bounds come from dates,
+                // never from input.
+                let sql = format!(
+                    "CREATE TABLE IF NOT EXISTS {name} PARTITION OF telemetry_samples \
+                     FOR VALUES FROM ('{} 00:00:00+00') TO ('{} 00:00:00+00')",
+                    day.format("%Y-%m-%d"),
+                    next.format("%Y-%m-%d"),
+                );
+                let mut transaction = self.pool.begin().await.map_err(failed(KEY))?;
+                sqlx::query("LOCK TABLE devices IN SHARE ROW EXCLUSIVE MODE")
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(failed(KEY))?;
+                sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(failed(KEY))?;
+                transaction.commit().await.map_err(failed(KEY))?;
+            }
             day = next;
         }
         Ok(())
