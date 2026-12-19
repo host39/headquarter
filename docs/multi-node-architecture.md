@@ -86,7 +86,7 @@ A clean way to model this is a **core agent + capability modules** (sometimes ca
 ## Design considerations to resolve later
 
 - **Connection direction.** Agents dialing out to Headquarter (outbound connection, for example a persistent WebSocket or gRPC stream) is easier than Headquarter dialing in: it works behind NAT, needs no open ports on devices, and fits routers well.
-- **Enrollment and trust.** How a new agent joins: one-time enrollment token generated in the admin UI, then a per-agent identity (for example mTLS certificate or signed key). Admin can revoke an agent.
+- **Enrollment and trust.** How a new agent joins: one-time enrollment token generated in the admin UI, then a per-agent identity (for example mTLS certificate or signed key). Admin can revoke an agent. Decided in [ADR-009](./adr/009-device-enrollment-identity-and-trust.md).
 - **Footprint.** The router agent must be very small (OpenWrt devices have limited flash and RAM). This affects language choice. A single static binary (for example Go or Rust) or a shell/Lua script for OpenWrt are options.
 - **Security.** An agent with Docker or router control is effectively root on that device. All actions should be authenticated, permission-checked at the hub, and written to an audit log. Remote shell, if built, should be opt-in per device.
 - **Offline behaviour.** What the UI shows when an agent disconnects, and whether agents buffer data while the hub is unreachable.

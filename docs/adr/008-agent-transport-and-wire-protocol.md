@@ -60,7 +60,7 @@ All device routes live under one versioned prefix, `/agent/v{N}`, on the device 
 ### Clock Skew
 
 - Every request carries the agent's send time. The hub records the offset between that and its own receive time, uses its own clock for last seen, and shifts sample times by the offset when it exceeds 5 seconds. The device page can show the offset.
-- Routers without a real time clock can start with a wrong date. When TLS fails because of the clock, the agent keeps retrying with backoff until the time is set; it does not skip certificate checks.
+- Routers without a real time clock can start with a wrong date. TLS does not depend on the device clock: the agent pins the hub's key and ignores certificate dates ([ADR-009](./009-device-enrollment-identity-and-trust.md)).
 
 ### Reconnect and Backoff
 
@@ -153,7 +153,7 @@ The local test server supported only classical key exchange. With `X25519MLKEM76
 - **Post-quantum handshake not measured on the wire.** The local server offered only classical groups; the post-quantum figures come from the key share sizes in the draft, not from a capture.
 - **Not measured on routers.** Size and memory were measured on x86_64 only. ADR-007 shows MIPS and armv7 binaries compress to about the same size or smaller; the deltas here are expected to scale the same way, but this was not checked.
 - **QUIC, gRPC and server-sent events were not built.** Their rejection rests on their dependencies and on reasoning, not on a measured binary.
-- **Clock on routers without a real time clock.** If NTP never syncs, TLS keeps failing. #20 may soften this by pinning the hub's key instead of checking certificate dates.
+- **Clock on routers without a real time clock.** Resolved by [ADR-009](./009-device-enrollment-identity-and-trust.md): the pinned verifiers ignore certificate dates, so only sample times depend on the clock.
 
 ## Alternatives Considered
 
