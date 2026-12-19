@@ -15,3 +15,4 @@ To add a new ADR:
 - [003 - Rust Backend Stack](./003-rust-backend-stack.md)
 - [004 - Contracts and Type Sharing](./004-contracts-and-type-sharing.md)
 - [005 - Authentication With rsauth](./005-authentication-with-rsauth.md)
+- [006 - Shared Device Component With ZTNET](./006-shared-device-component-with-ztnet.md)
