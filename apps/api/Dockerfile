@@ -11,6 +11,8 @@ COPY apps/api/ apps/api/
 # Workspace members; Cargo needs their manifests, the image never carries the agent or the MCP
 # server.
 COPY apps/agent/ apps/agent/
+COPY apps/agent-android/Cargo.toml apps/agent-android/Cargo.toml
+COPY apps/agent-android/src/ apps/agent-android/src/
 COPY apps/mcp/ apps/mcp/
 COPY packages/ packages/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
