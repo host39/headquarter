@@ -18,3 +18,4 @@ To add a new ADR:
 - [006 - Shared Device Component With ZTNET](./006-shared-device-component-with-ztnet.md)
 - [007 - Agent Language and Router Footprint](./007-agent-language-and-footprint.md)
 - [008 - Agent Transport and Wire Protocol](./008-agent-transport-and-wire-protocol.md)
+- [009 - Device Enrollment, Identity, and Trust](./009-device-enrollment-identity-and-trust.md)
