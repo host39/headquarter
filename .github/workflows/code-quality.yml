@@ -391,9 +391,11 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Start an emulator
+        timeout-minutes: 25
         run: bash scripts/agent-android-emulator.sh
 
       - name: Enroll on the emulator
+        timeout-minutes: 10
         run: bash scripts/agent-android-smoke.sh apps/agent-android/app/build/outputs/apk/release/app-x86_64-release.apk
 
       - name: Upload the APKs

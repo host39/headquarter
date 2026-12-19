@@ -30,7 +30,7 @@ cd "$work"
 control() {
   local method=$1
   shift
-  adb shell content call --uri content://com.host39.headquarter.control --method "$method" "$@" 2>&1
+  timeout 180 adb shell content call --uri content://com.host39.headquarter.control --method "$method" "$@" 2>&1
 }
 
 fail() {
@@ -39,7 +39,7 @@ fail() {
   exit 1
 }
 
-adb install -r "$apk"
+timeout 300 adb install -r "$apk"
 
 output=$(control status)
 [[ "$output" == *'{"ok":{"enrolled":false}}'* ]] || fail "status before enrollment:" "$output"
