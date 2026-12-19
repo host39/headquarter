@@ -12,6 +12,24 @@ pub enum Level {
     Administrator,
 }
 
+impl Level {
+    pub const ALL: [Self; 4] = [Self::Guest, Self::User, Self::Manager, Self::Administrator];
+
+    /// The id of an app's access level (#35): in the apps file, the API and the Activity log.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Guest => "public",
+            Self::User => "signed-in",
+            Self::Manager => "managers",
+            Self::Administrator => "administrators",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|level| level.id() == id)
+    }
+}
+
 /// The caller of one request: a signed-out guest, or an account with its level.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Caller {
@@ -56,6 +74,14 @@ mod tests {
         assert!(manager.reaches(Level::Manager));
         assert!(!manager.reaches(Level::Administrator));
         assert_eq!(manager.id(), Some(Uuid::nil()));
+    }
+
+    #[test]
+    fn level_ids_round_trip() {
+        for level in Level::ALL {
+            assert_eq!(Level::parse(level.id()), Some(level));
+        }
+        assert_eq!(Level::parse("users"), None);
     }
 
     #[test]

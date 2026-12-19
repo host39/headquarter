@@ -43,9 +43,14 @@ services:
       DB_NAME: headquarter
       DB_USER: headquarter
       DB_SSL: "false"
+      # The apps file (docs/apps.md), edited on the host in this folder; reloaded on change.
+      APPS_FILE: /etc/headquarter/apps.yaml
     volumes:
       # The device listener key (DEVICE_KEY_FILE). Back it up apart from the database.
       - data:/data
+      # A folder, so the server sees the new file when an editor replaces it. Icon files can sit
+      # next to it and be named as /etc/headquarter/<file>.
+      - ./apps:/etc/headquarter:ro
     ports:
       # The administration API, for the reverse proxy on this machine.
       - "127.0.0.1:3000:3000"

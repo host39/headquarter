@@ -49,6 +49,12 @@ Device logs (#36) are off unless `VICTORIALOGS_URL` names a VictoriaLogs server;
 | `LOGS_RETENTION_DAYS` | No | `14` | Days a log source keeps its lines unless its owner chooses 1 to 90 |
 | `LOGS_MAX_MB` | No | `1024` | Size cap of the log store in MiB, at least 100; checked every 10 minutes, the oldest day goes first |
 
+## Apps
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `APPS_FILE` | No | none (no apps) | The apps file, such as `/etc/headquarter/apps.yaml`; reloaded when it changes ([apps.md](./apps.md)) |
+
 ## Migrate and Seed Binaries
 
 The local `migrate` binary and `server migrate` apply migrations even when `AUTO_MIGRATE=false`. Only these manual commands use the optional `DB_READONLY_*` pair. Avoid passing those credentials to the running API.

@@ -61,4 +61,14 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         summary: "Hourly minimum, maximum and average of numeric fields, kept per field's history",
         omitted_columns: &[],
     },
+    TableDoc {
+        name: "app_levels",
+        summary: "Each app's access level as of the last good load of the apps file",
+        omitted_columns: &[],
+    },
+    TableDoc {
+        name: "app_pins",
+        summary: "The apps each account pinned",
+        omitted_columns: &[],
+    },
 ];

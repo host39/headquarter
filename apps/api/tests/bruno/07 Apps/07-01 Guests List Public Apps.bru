@@ -1,0 +1,27 @@
+meta {
+  name: 07-01 Guests List Public Apps
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/apps
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-apps
+}
+
+assert {
+  res.status: eq 200
+  res.body.items: isArray
+  res.body.total: isNumber
+}
+
+docs {
+  **Endpoint:** `GET /api/v1/apps`
+
+  **This test verifies:** a signed-out guest may list apps: the Public apps of the apps file, if any.
+}

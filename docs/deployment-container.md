@@ -73,6 +73,14 @@ curl --fail -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3000/api/v1/d
 
 For other devices, leave `requireApproval` out (it is on by default). After `enroll`, compare the fingerprint it printed with the device's `details.fingerprint` and approve it with `POST /api/v1/devices/{deviceId}/approve`.
 
+## Apps
+
+`setup.sh` also creates `deploy/apps/apps.yaml` from [deploy/apps.sample.yaml](../deploy/apps.sample.yaml). The server reads it as `/etc/headquarter/apps.yaml` (read only) and reloads it within 5 seconds of an edit; icon files can sit next to it and be named as `/etc/headquarter/<file>`. The format, who sees what and the health checks are in [apps.md](./apps.md). Check what the hub loaded, and any error with its line:
+
+```bash
+curl --fail -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3000/api/v1/app-configuration | jq '.data | {loadedAt, error, counts}'
+```
+
 ## Device Logs
 
 Logs are off until the hub has a log store. To turn them on, uncomment `VICTORIALOGS_URL=http://victorialogs:9428` (and, if wanted, `LOGS_RETENTION_DAYS` and `LOGS_MAX_MB`) in `deploy/.env`, then start the `logs` profile:

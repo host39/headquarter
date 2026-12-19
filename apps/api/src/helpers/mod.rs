@@ -1,4 +1,5 @@
 pub mod addresses;
+pub mod apps;
 pub mod bootstrap;
 pub mod certificate;
 pub mod hub_keys;

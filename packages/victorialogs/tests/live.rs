@@ -120,7 +120,8 @@ async fn stores_queries_and_deletes() {
             selectors: Some(vec![LogSelector {
                 device,
                 keys: Vec::new(),
-                except: vec![docker.clone()],
+                name: None,
+                except: vec![docker.clone().into()],
             }]),
         })
         .await
@@ -139,6 +140,7 @@ async fn stores_queries_and_deletes() {
             selectors: Some(vec![LogSelector {
                 device,
                 keys: vec![LogKey::Source(Source::Docker)],
+                name: None,
                 except: Vec::new(),
             }]),
         })

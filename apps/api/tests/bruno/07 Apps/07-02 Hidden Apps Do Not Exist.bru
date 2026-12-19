@@ -1,0 +1,27 @@
+meta {
+  name: 07-02 Hidden Apps Do Not Exist
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/v1/apps/no-such-app
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-app
+}
+
+assert {
+  res.status: eq 404
+  res.body.code: eq ENTITY_NOT_FOUND
+  res.body.requestId: eq bruno-app
+}
+
+docs {
+  **Endpoint:** `GET /api/v1/apps/{appKey}`
+
+  **This test verifies:** an app the caller may not see, or that does not exist, answers `404`.
+}

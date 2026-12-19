@@ -17,10 +17,10 @@ use axum::http::{Request, StatusCode, header};
 use headquarter_api::config::{AppConfig, LogsConfig};
 use headquarter_api::helpers::limits::Network;
 use headquarter_api::{AppDependencies, create_app};
-use headquarter_core::testing::{FixedClock, MemoryDevices, MemoryHubKeys};
+use headquarter_core::testing::{FixedClock, MemoryApps, MemoryDevices, MemoryHubKeys};
 use headquarter_core::{
-    Caller, CommandService, DeviceService, Enroll, Environment, Level, LogConfig, LogLevel,
-    LogService, NewToken, ReleaseService, TelemetryService,
+    AppService, Caller, CommandService, DeviceService, Enroll, Environment, Level, LogConfig,
+    LogLevel, LogService, NewToken, ReleaseService, TelemetryService,
 };
 use headquarter_database::{DbConfig, DbSsl};
 use headquarter_mcp::client::Server;
@@ -63,6 +63,7 @@ fn config() -> AppConfig {
         device_port: 0,
         device_networks: Network::list(Network::PRIVATE).expect("valid"),
         logs: LogsConfig::default(),
+        apps_file: None,
         db: DbConfig {
             host: "127.0.0.1".to_owned(),
             port: 1,
@@ -214,7 +215,8 @@ async fn world() -> World {
             clock.clone(),
             LogConfig::default(),
         ),
-        releases: ReleaseService::new(repository, clock, Keys::builtin()),
+        releases: ReleaseService::new(repository, clock.clone(), Keys::builtin()),
+        apps: AppService::new(Arc::new(MemoryApps::default()), clock, None),
         polls: Arc::default(),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

@@ -25,6 +25,9 @@ pub struct AppConfig {
     pub device_networks: Vec<Network>,
     /// Device logs (ADR-011): on only with a VictoriaLogs address.
     pub logs: LogsConfig,
+    /// The apps file (#39), such as `/etc/headquarter/apps.yaml`; without one the hub lists no
+    /// apps.
+    pub apps_file: Option<PathBuf>,
     pub db: DbConfig,
 }
 
@@ -87,6 +90,10 @@ impl AppConfig {
             .filter(|url| !url.trim().is_empty());
         let logs_days = parser.parse_or::<u16>("LOGS_RETENTION_DAYS", 14);
         let logs_cap = parser.parse_or::<u64>("LOGS_MAX_MB", 1024);
+        let apps_file = parser
+            .optional("APPS_FILE")
+            .filter(|path| !path.trim().is_empty())
+            .map(PathBuf::from);
 
         if !(1..=MAX_LOG_DAYS).contains(&logs_days) {
             parser.reject("LOGS_RETENTION_DAYS");
@@ -121,6 +128,7 @@ impl AppConfig {
                 days: logs_days,
                 cap: logs_cap.saturating_mul(MIB),
             },
+            apps_file,
             db: DbConfig::parse(env)?,
         })
     }
@@ -173,6 +181,20 @@ mod tests {
         );
         assert_eq!(config.logs, LogsConfig::default());
         assert_eq!(config.logs.cap, 1024 * MIB);
+        assert_eq!(config.apps_file, None);
+    }
+
+    #[test]
+    fn reads_the_apps_file_path() {
+        let config = AppConfig::parse(&env(&[
+            ("ENVIRONMENT", "local"),
+            ("APPS_FILE", "/etc/headquarter/apps.yaml"),
+        ]))
+        .expect("valid");
+        assert_eq!(
+            config.apps_file,
+            Some(PathBuf::from("/etc/headquarter/apps.yaml"))
+        );
     }
 
     #[test]

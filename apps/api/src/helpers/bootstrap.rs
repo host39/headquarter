@@ -1,14 +1,14 @@
 //! The composition root prepares the schema and RSAuth before building the HTTP app.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use headquarter_core::{
-    AgentService, BoxError, CommandService, DeviceService, LogConfig, LogService, LogStore,
-    ReleaseService, SystemClock, TelemetryService,
+    AgentService, AppService, BoxError, CommandService, DeviceService, LogConfig, LogService,
+    LogStore, ReleaseService, SystemClock, TelemetryService,
 };
 use headquarter_database::operations::migrate;
 use headquarter_database::repositories::{SqlxDeviceRepository, SqlxTelemetryRepository};
@@ -22,6 +22,7 @@ use headquarter_victorialogs::VictoriaLogs;
 use rustls::ServerConfig;
 
 use crate::config::AppConfig;
+use crate::helpers::apps::{self, Seen};
 use crate::helpers::hub_keys::HubKeyFiles;
 use crate::helpers::listener;
 use crate::helpers::polls::Polls;
@@ -39,6 +40,9 @@ pub struct ApiContext {
     pub telemetry: TelemetryService,
     pub logs: LogService,
     pub commands: CommandService,
+    pub apps: AppService,
+    /// The apps file and what its first read found, for the watcher.
+    pub apps_file: Option<(PathBuf, Seen)>,
 }
 
 /// What the server and the operator's account commands share: the configuration, the logger,
@@ -122,7 +126,7 @@ impl ApiContext {
         let releases =
             ReleaseService::new(repository.clone(), Arc::new(SystemClock), Keys::builtin());
         let telemetry = TelemetryService::new(
-            repository,
+            repository.clone(),
             Arc::new(SqlxTelemetryRepository::new(db.clone())),
             Arc::new(SystemClock),
             DEFAULT_WAIT,
@@ -132,6 +136,8 @@ impl ApiContext {
             .prepare()
             .await
             .map_err(|error| format!("api.telemetry.prepare.failed {error}"))?;
+        // Apps come from the apps file (#39), loaded once before the server answers.
+        let (apps, apps_file) = apps::open(repository, config.apps_file.as_deref()).await;
         let polls = Arc::new(Polls::default());
         let app = create_app(AppDependencies {
             config: config.clone(),
@@ -142,6 +148,7 @@ impl ApiContext {
             logs: logs.clone(),
             commands: commands.clone(),
             releases: releases.clone(),
+            apps: apps.clone(),
             polls: polls.clone(),
         });
         let device_app = create_device_app(
@@ -164,6 +171,8 @@ impl ApiContext {
             telemetry,
             logs,
             commands,
+            apps,
+            apps_file,
         })
     }
 }
@@ -223,8 +232,8 @@ pub async fn telemetry(telemetry: TelemetryService) {
 
 /// The log storage jobs of ADR-011 while the server runs, when logs are on: every 10 minutes the
 /// deletions sharing changes recorded and the size cap (oldest day first), and once a day the
-/// retention of each source.
-pub async fn logs(logs: LogService) {
+/// retention of each source, with each app's `keep_days` over its device's (#46).
+pub async fn logs(logs: LogService, apps: AppService) {
     if !logs.enabled() {
         return;
     }
@@ -234,7 +243,7 @@ pub async fn logs(logs: LogService) {
         every.tick().await;
         cleanup("api.logs.deletions", logs.delete_pending()).await;
         if runs.is_multiple_of(6 * 24) {
-            cleanup("api.logs.retention", logs.expire()).await;
+            cleanup("api.logs.retention", logs.expire(&apps.retention())).await;
         }
         cleanup("api.logs.cap", logs.cap()).await;
         runs = runs.wrapping_add(1);

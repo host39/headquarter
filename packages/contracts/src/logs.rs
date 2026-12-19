@@ -54,3 +54,18 @@ pub struct AddLogPathRequest {
     /// An absolute path; `*` and `?` match within one folder, as in `/var/log/nginx/*.log`.
     pub pattern: String,
 }
+
+/// `GET /api/v1/settings/logs`: the hub's log storage for Settings (#46); administrators only.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct LogStorageDto {
+    /// Whether the hub stores logs (VictoriaLogs).
+    pub enabled: bool,
+    /// Default Log Retention: days a source keeps its lines where no device or app value is set.
+    pub default_days: u16,
+    /// The total size cap in MiB; above it the oldest day goes first.
+    pub cap_mb: u32,
+    /// MiB the stored lines take now; `null` while logs are off.
+    pub used_mb: Option<u32>,
+}

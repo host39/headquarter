@@ -1,0 +1,27 @@
+meta {
+  name: 07-04 Pins Need a Session
+  type: http
+  seq: 4
+}
+
+put {
+  url: {{baseUrl}}/api/v1/apps/wiki/pin
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-app-pin
+}
+
+assert {
+  res.status: eq 401
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-app-pin
+}
+
+docs {
+  **Endpoint:** `PUT /api/v1/apps/{appKey}/pin`
+
+  **This test verifies:** pins are per person, so a signed-out guest cannot pin an app.
+}

@@ -19,7 +19,8 @@ use crate::domains::devices::{
     MAX_LOG_DAYS,
 };
 use crate::domains::logs::entities::{
-    DeviceLogs, LogFilter, LogQuery, LogSelector, LogStatus, LogsIngested, StoredLine,
+    AppRetention, DeviceLogs, LogFilter, LogMatch, LogQuery, LogSelector, LogStatus, LogsIngested,
+    StoredLine,
 };
 use crate::domains::logs::repositories::{LogRepository, LogStore};
 use crate::ports::clock::Clock;
@@ -111,6 +112,20 @@ impl LogService {
 
     pub fn config(&self) -> LogConfig {
         self.config
+    }
+
+    /// Bytes the stored lines take, for Settings (#46); administrators only. `None` while logs
+    /// are off.
+    pub async fn used(&self, caller: &Caller) -> DomainResult<Option<u64>> {
+        if !caller.reaches(Access::Administrator) {
+            return Err(DomainError::forbidden(
+                "Only administrators can see the log storage.",
+            ));
+        }
+        match &self.store {
+            Some(store) => store.size().await.map(Some),
+            None => Ok(None),
+        }
     }
 
     /// Stores the lines of an active device that both policies allow, at or above each source's
@@ -363,6 +378,7 @@ impl LogService {
                             selectors: Some(vec![LogSelector {
                                 device: deletion.device,
                                 keys: deletion.keys,
+                                name: None,
                                 except: Vec::new(),
                             }]),
                         })
@@ -376,8 +392,9 @@ impl LogService {
     }
 
     /// Deletes lines past each source's retention: one deletion per distinct number of days in
-    /// use (ADR-011). Archived devices keep expiring. Returns how many deletions it started.
-    pub async fn expire(&self) -> DomainResult<usize> {
+    /// use (ADR-011). An app's `keep_days` overrides its device's retention for the app's lines
+    /// (#46). Archived devices keep expiring. Returns how many deletions it started.
+    pub async fn expire(&self, apps: &[AppRetention]) -> DomainResult<usize> {
         let Some(store) = &self.store else {
             return Ok(0);
         };
@@ -398,7 +415,9 @@ impl LogService {
                     .await?;
                 let count = page.items.len();
                 for device in page.items {
-                    retention(&device, self.config.days, &mut groups);
+                    let overrides: Vec<&AppRetention> =
+                        apps.iter().filter(|app| app.device == device.id).collect();
+                    retention(&device, self.config.days, &overrides, &mut groups);
                 }
                 if count < PAGE as usize {
                     break;
@@ -522,26 +541,49 @@ fn shared(device: &Device) -> Vec<LogKey> {
         .collect()
 }
 
-/// Adds a device's retention to `groups`: its sources with their own days under those days, and
-/// every other line of the device under the hub default.
-fn retention(device: &Device, default: u16, groups: &mut BTreeMap<u16, Vec<LogSelector>>) {
+/// Adds a device's retention to `groups`: the lines of its apps with their own days under those
+/// days, its sources with their own days under those days, and every other line of the device
+/// under the hub default.
+fn retention(
+    device: &Device,
+    default: u16,
+    apps: &[&AppRetention],
+    groups: &mut BTreeMap<u16, Vec<LogSelector>>,
+) {
+    let overrides: Vec<LogMatch> = apps.iter().map(|app| app.lines.clone()).collect();
     let mut chosen: BTreeMap<u16, Vec<LogKey>> = BTreeMap::new();
     for (key, days) in &device.logs.days {
         chosen.entry(*days).or_default().push(key.clone());
     }
-    let explicit: Vec<LogKey> = device.logs.days.keys().cloned().collect();
     for (days, keys) in chosen {
         groups.entry(days).or_default().push(LogSelector {
             device: device.id,
             keys,
-            except: Vec::new(),
+            name: None,
+            except: overrides.clone(),
         });
     }
     groups.entry(default).or_default().push(LogSelector {
         device: device.id,
         keys: Vec::new(),
-        except: explicit,
+        name: None,
+        except: device
+            .logs
+            .days
+            .keys()
+            .cloned()
+            .map(LogMatch::from)
+            .chain(overrides)
+            .collect(),
     });
+    for app in apps {
+        groups.entry(app.days).or_default().push(LogSelector {
+            device: device.id,
+            keys: vec![app.lines.key.clone()],
+            name: app.lines.name.clone(),
+            except: Vec::new(),
+        });
+    }
 }
 
 /// The administrator's account id.
@@ -1106,7 +1148,7 @@ mod tests {
             )
             .await
             .expect("ingest");
-        assert_eq!(setup.logs.expire().await.expect("expire"), 2);
+        assert_eq!(setup.logs.expire(&[]).await.expect("expire"), 2);
         setup.store.finish();
         let left: Vec<String> = setup
             .store
@@ -1115,6 +1157,81 @@ mod tests {
             .map(|line| line.message)
             .collect();
         assert_eq!(left, ["old docker", "new journal"]);
+    }
+
+    #[tokio::test]
+    async fn an_apps_keep_days_override_its_devices_retention() {
+        let setup = setup();
+        let device = setup.device().await;
+        setup
+            .share(
+                &device,
+                &[
+                    (
+                        FieldId::Journal,
+                        FieldChange {
+                            log: LogChange {
+                                days: Some(3),
+                                ..LogChange::default()
+                            },
+                            ..on()
+                        },
+                    ),
+                    (FieldId::DockerLogs, on()),
+                ],
+            )
+            .await;
+        let device = setup.reload(&device).await;
+        let now = setup.sent();
+        let day = 86_400_000;
+        let named = |source, name: &str, message: &str| Line {
+            name: name.to_owned(),
+            ..line(now - day, Level::Info, source, message)
+        };
+        setup
+            .logs
+            .ingest(
+                &device,
+                batch(
+                    vec![
+                        named(Source::Docker, "jellyfin", "jellyfin"),
+                        named(Source::Docker, "other", "other container"),
+                        named(Source::Journal, "backup.service", "backup"),
+                        named(Source::Journal, "sshd.service", "sshd"),
+                    ],
+                    now,
+                ),
+            )
+            .await
+            .expect("ingest");
+        setup.clock.advance(TimeDelta::days(4));
+        let apps = [
+            AppRetention {
+                device: device.id,
+                lines: LogMatch {
+                    key: LogKey::Source(Source::Docker),
+                    name: Some("jellyfin".to_owned()),
+                },
+                days: 2,
+            },
+            AppRetention {
+                device: device.id,
+                lines: LogMatch {
+                    key: LogKey::Source(Source::Journal),
+                    name: Some("backup.service".to_owned()),
+                },
+                days: 30,
+            },
+        ];
+        setup.logs.expire(&apps).await.expect("expire");
+        setup.store.finish();
+        let left: Vec<String> = setup
+            .store
+            .lines()
+            .into_iter()
+            .map(|line| line.message)
+            .collect();
+        assert_eq!(left, ["other container", "backup"]);
     }
 
     #[tokio::test]

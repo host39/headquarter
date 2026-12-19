@@ -7,10 +7,10 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
-use headquarter_core::testing::{FixedClock, MemoryDevices, MemoryHubKeys, MemoryLogs};
+use headquarter_core::testing::{FixedClock, MemoryApps, MemoryDevices, MemoryHubKeys, MemoryLogs};
 use headquarter_core::{
-    CommandService, DeviceService, Environment, LogConfig, LogLevel, LogService, ReleaseService,
-    TelemetryService,
+    AppService, CommandService, DeviceService, Environment, LogConfig, LogLevel, LogService,
+    ReleaseService, TelemetryService,
 };
 use headquarter_database::{DbConfig, DbSsl};
 use headquarter_middleware::{AuthConfig, RsAuth};
@@ -40,6 +40,7 @@ pub fn config() -> AppConfig {
         device_port: 3443,
         device_networks: Network::list(Network::PRIVATE).expect("valid"),
         logs: LogsConfig::default(),
+        apps_file: None,
         db: DbConfig {
             host: "127.0.0.1".to_owned(),
             port: 1,
@@ -83,6 +84,8 @@ pub struct Services {
     /// Logs on, in memory.
     pub logs: LogService,
     pub log_store: Arc<MemoryLogs>,
+    /// No apps until a test loads a file.
+    pub apps: AppService,
     pub repository: Arc<MemoryDevices>,
     pub clock: Arc<FixedClock>,
 }
@@ -107,6 +110,11 @@ pub fn services() -> Services {
             clock.clone(),
             LogConfig::default(),
         ),
+        apps: AppService::new(
+            Arc::new(MemoryApps::default()),
+            clock.clone(),
+            Some("/etc/headquarter/apps.yaml".to_owned()),
+        ),
         log_store,
         repository,
         clock,
@@ -128,6 +136,7 @@ pub fn with_services(config: AppConfig, auth: RsAuth, services: Services) -> Rou
         commands: services.commands,
         releases: services.releases,
         logs: services.logs,
+        apps: services.apps,
         polls: Arc::default(),
     })
 }

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use axum::Router;
 use headquarter_api::AppConfig;
 use headquarter_api::helpers::bootstrap::{self, Accounts, ApiContext, purge};
-use headquarter_api::helpers::listener;
+use headquarter_api::helpers::{apps, listener};
 use headquarter_core::BoxError;
 use headquarter_database::operations::migrate;
 use headquarter_logger::Output;
@@ -116,6 +116,8 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         telemetry,
         logs,
         commands,
+        apps: catalog,
+        apps_file,
     } = context;
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
     let agents = agents(&config, tls, device_app).await?;
@@ -129,7 +131,9 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     let cleanup = tokio::spawn(purge(auth, devices));
     let jobs = tokio::spawn(bootstrap::telemetry(telemetry));
     let expiry = tokio::spawn(bootstrap::commands(commands));
-    let storage = tokio::spawn(bootstrap::logs(logs));
+    let storage = tokio::spawn(bootstrap::logs(logs, catalog.clone()));
+    let health = tokio::spawn(apps::check(catalog.clone()));
+    let watcher = apps_file.map(|(path, seen)| tokio::spawn(apps::watch(catalog, path, seen)));
     // The peer address feeds RSAuth's per-IP limits and `AUTH_TRUSTED_PROXIES`.
     let served = axum::serve(
         listener,
@@ -141,6 +145,10 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     jobs.abort();
     expiry.abort();
     storage.abort();
+    health.abort();
+    if let Some(watcher) = watcher {
+        watcher.abort();
+    }
     agents.abort();
     served?;
 

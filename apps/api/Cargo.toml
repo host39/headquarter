@@ -17,28 +17,30 @@ headquarter-logger = { workspace = true }
 headquarter-middleware = { workspace = true }
 headquarter-protocol = { workspace = true }
 headquarter-victorialogs = { workspace = true }
-hyper = { workspace = true, features = ["http1", "server"] }
-hyper-util = { workspace = true, features = ["tokio"] }
+hyper = { workspace = true, features = ["client", "http1", "server"] }
+# The apps' health checks (#35): HTTP and HTTPS, rustls with an explicit provider.
+hyper-rustls = { workspace = true, features = ["http1", "tls12"] }
+hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
 ring = { workspace = true }
 rsauth = { workspace = true, features = ["axum", "password", "postgres"] }
-rustls = { workspace = true }
+rustls = { workspace = true, features = ["tls12"] }
 rustls-webpki = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true }
-tokio-rustls = { workspace = true }
+tokio-rustls = { workspace = true, features = ["tls12"] }
 tower = { workspace = true }
 tower-http = { workspace = true, features = ["decompression-gzip", "limit"] }
 tracing = { workspace = true }
 utoipa = { workspace = true }
 utoipa-axum = { workspace = true }
 uuid = { workspace = true }
+webpki-roots = { workspace = true }
 
 [dev-dependencies]
 base64 = { workspace = true }
 flate2 = { workspace = true }
-hyper = { workspace = true, features = ["client"] }
 headquarter-core = { workspace = true, features = ["testing"] }
 http-body-util = { workspace = true }
 rsauth = { workspace = true, features = ["testing"] }

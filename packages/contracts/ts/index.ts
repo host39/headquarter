@@ -4,6 +4,15 @@
 
 import type { ActivityDto } from "@contracts/generated/ActivityDto";
 import type { AddLogPathRequest } from "@contracts/generated/AddLogPathRequest";
+import type { AppAccess } from "@contracts/generated/AppAccess";
+import type { AppConfigurationDto } from "@contracts/generated/AppConfigurationDto";
+import type { AppCountsDto } from "@contracts/generated/AppCountsDto";
+import type { AppDetailsDto } from "@contracts/generated/AppDetailsDto";
+import type { AppDto } from "@contracts/generated/AppDto";
+import type { AppFileErrorDto } from "@contracts/generated/AppFileErrorDto";
+import type { AppHealthDto } from "@contracts/generated/AppHealthDto";
+import type { AppLogsDto } from "@contracts/generated/AppLogsDto";
+import type { AppStatus } from "@contracts/generated/AppStatus";
 import type { BackgroundDto } from "@contracts/generated/BackgroundDto";
 import type { CommandDto } from "@contracts/generated/CommandDto";
 import type { CommandState } from "@contracts/generated/CommandState";
@@ -29,6 +38,7 @@ import type { HubKeyDto } from "@contracts/generated/HubKeyDto";
 import type { LogLevel } from "@contracts/generated/LogLevel";
 import type { LogLineDto } from "@contracts/generated/LogLineDto";
 import type { LogSettingsDto } from "@contracts/generated/LogSettingsDto";
+import type { LogStorageDto } from "@contracts/generated/LogStorageDto";
 import type { LogsStatus } from "@contracts/generated/LogsStatus";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { ReleaseArtifactDto } from "@contracts/generated/ReleaseArtifactDto";
@@ -53,6 +63,15 @@ import { z } from "zod";
 
 export type { ActivityDto } from "@contracts/generated/ActivityDto";
 export type { AddLogPathRequest } from "@contracts/generated/AddLogPathRequest";
+export type { AppAccess } from "@contracts/generated/AppAccess";
+export type { AppConfigurationDto } from "@contracts/generated/AppConfigurationDto";
+export type { AppCountsDto } from "@contracts/generated/AppCountsDto";
+export type { AppDetailsDto } from "@contracts/generated/AppDetailsDto";
+export type { AppDto } from "@contracts/generated/AppDto";
+export type { AppFileErrorDto } from "@contracts/generated/AppFileErrorDto";
+export type { AppHealthDto } from "@contracts/generated/AppHealthDto";
+export type { AppLogsDto } from "@contracts/generated/AppLogsDto";
+export type { AppStatus } from "@contracts/generated/AppStatus";
 export type { BackgroundDto } from "@contracts/generated/BackgroundDto";
 export type { CommandDto } from "@contracts/generated/CommandDto";
 export type { CommandState } from "@contracts/generated/CommandState";
@@ -80,6 +99,7 @@ export type { ListResponse } from "@contracts/generated/ListResponse";
 export type { LogLevel } from "@contracts/generated/LogLevel";
 export type { LogLineDto } from "@contracts/generated/LogLineDto";
 export type { LogSettingsDto } from "@contracts/generated/LogSettingsDto";
+export type { LogStorageDto } from "@contracts/generated/LogStorageDto";
 export type { LogsStatus } from "@contracts/generated/LogsStatus";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { ReleaseArtifactDto } from "@contracts/generated/ReleaseArtifactDto";
@@ -431,6 +451,78 @@ export const deviceLogsSchema = z.object({
   status: logsStatusSchema,
   lines: z.array(logLineSchema),
 }) satisfies z.ZodType<DeviceLogsDto>;
+
+export const logStorageSchema = z.object({
+  enabled: z.boolean(),
+  defaultDays: z.number().int().min(1).max(90),
+  capMb: z.number().int().nonnegative(),
+  usedMb: z.number().int().nonnegative().nullable(),
+}) satisfies z.ZodType<LogStorageDto>;
+
+export const appAccessSchema = z.enum([
+  "public",
+  "signed-in",
+  "managers",
+  "administrators",
+]) satisfies z.ZodType<AppAccess>;
+
+export const appStatusSchema = z.enum(["up", "degraded", "down"]) satisfies z.ZodType<AppStatus>;
+
+export const appHealthSchema = z.object({
+  status: appStatusSchema,
+  code: z.number().int().nullable(),
+  millis: z.number().int().nonnegative(),
+  error: z.string().nullable(),
+  checkedAt: z.iso.datetime({ offset: true }),
+}) satisfies z.ZodType<AppHealthDto>;
+
+export const appLogsSchema = z.object({
+  deviceId: z.uuid(),
+  source: z.enum(["docker", "podman", "journal", "file"]),
+  name: z.string(),
+  keepDays: z.number().int().min(1).max(90).nullable(),
+}) satisfies z.ZodType<AppLogsDto>;
+
+export const appDetailsSchema = z.object({
+  access: appAccessSchema,
+  healthCheck: z.string().nullable(),
+  health: appHealthSchema.nullable(),
+  logs: appLogsSchema.nullable(),
+}) satisfies z.ZodType<AppDetailsDto>;
+
+export const appSchema = z.object({
+  key: z.string(),
+  name: z.string(),
+  description: z.string(),
+  address: z.url(),
+  icon: z.string().nullable(),
+  iconUrl: z.string().nullable(),
+  newTab: z.boolean(),
+  status: appStatusSchema.nullable(),
+  pinned: z.boolean(),
+  details: appDetailsSchema.nullable(),
+}) satisfies z.ZodType<AppDto>;
+
+export const appFileErrorSchema = z.object({
+  message: z.string(),
+  line: z.number().int().positive().nullable(),
+}) satisfies z.ZodType<AppFileErrorDto>;
+
+export const appCountsSchema = z.object({
+  public: z.number().int().nonnegative(),
+  signedIn: z.number().int().nonnegative(),
+  managers: z.number().int().nonnegative(),
+  administrators: z.number().int().nonnegative(),
+}) satisfies z.ZodType<AppCountsDto>;
+
+export const appConfigurationSchema = z.object({
+  path: z.string().nullable(),
+  loadedAt: z.iso.datetime({ offset: true }).nullable(),
+  error: appFileErrorSchema.nullable(),
+  logsEnabled: z.boolean(),
+  counts: appCountsSchema,
+  apps: z.array(appSchema),
+}) satisfies z.ZodType<AppConfigurationDto>;
 
 export const addLogPathRequestSchema = z.strictObject({
   pattern: z.string().startsWith("/").max(256),

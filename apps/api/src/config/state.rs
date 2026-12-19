@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use headquarter_core::{
-    CommandService, DeviceService, LogService, ReleaseService, TelemetryService,
+    AppService, CommandService, DeviceService, LogService, ReleaseService, TelemetryService,
 };
 use headquarter_database::DbPool;
 
@@ -18,6 +18,7 @@ pub struct AppState {
     pub logs: LogService,
     pub commands: CommandService,
     pub releases: ReleaseService,
+    pub apps: AppService,
     /// Held long polls of the device listener, woken when an administrator changes a device.
     pub polls: Arc<Polls>,
 }

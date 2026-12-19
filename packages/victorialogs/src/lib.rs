@@ -366,12 +366,13 @@ fn selector(selector: &LogSelector) -> String {
                 .join(" OR ")
         ));
     }
-    parts.extend(
-        selector
-            .except
-            .iter()
-            .map(|except| format!("-{}", key(except))),
-    );
+    if let Some(name) = &selector.name {
+        parts.push(format!("name:={}", quote(name)));
+    }
+    parts.extend(selector.except.iter().map(|except| match &except.name {
+        Some(name) => format!("-({} name:={})", key(&except.key), quote(name)),
+        None => format!("-{}", key(&except.key)),
+    }));
     format!("({})", parts.join(" "))
 }
 
@@ -406,6 +407,7 @@ fn data_size(metrics: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;
+    use headquarter_core::LogMatch;
 
     use super::*;
 
@@ -421,6 +423,7 @@ mod tests {
             selectors: Some(vec![LogSelector {
                 device: device(),
                 keys: vec![LogKey::Path(r#"/var/log/x") OR *"#.to_owned())],
+                name: None,
                 except: Vec::new(),
             }]),
         };
@@ -441,12 +444,32 @@ mod tests {
             selectors: Some(vec![LogSelector {
                 device: device(),
                 keys: Vec::new(),
-                except: vec![LogKey::Source(Source::Journal)],
+                name: None,
+                except: vec![
+                    LogKey::Source(Source::Journal).into(),
+                    LogMatch {
+                        key: LogKey::Source(Source::Docker),
+                        name: Some("jellyfin".to_owned()),
+                    },
+                ],
             }]),
         };
         assert_eq!(
             logsql(&filter),
-            r#"_time:<2026-12-05T00:00:00Z (({device="01900000-0000-7000-8000-000000000001"} -source:="journal"))"#
+            r#"_time:<2026-12-05T00:00:00Z (({device="01900000-0000-7000-8000-000000000001"} -source:="journal" -(source:="docker" name:="jellyfin")))"#
+        );
+        let app = LogFilter {
+            before: Some(before),
+            selectors: Some(vec![LogSelector {
+                device: device(),
+                keys: vec![LogKey::Source(Source::Docker)],
+                name: Some("jellyfin".to_owned()),
+                except: Vec::new(),
+            }]),
+        };
+        assert_eq!(
+            logsql(&app),
+            r#"_time:<2026-12-05T00:00:00Z (({device="01900000-0000-7000-8000-000000000001"} (source:="docker") name:="jellyfin"))"#
         );
         assert_eq!(
             logsql(&LogFilter {

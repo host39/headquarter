@@ -13,6 +13,9 @@ out
 # the local hub's device listener key (DEVICE_KEY_FILE)
 data/
 
+# the hub's apps file, created by deploy/setup.sh
+deploy/apps/
+
 # Bruno
 .run/
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Creates `deploy/.env` from `env.sample` (mode 0600) and fills every empty secret: the database
+# Creates `deploy/.env` from `env.sample` (mode 0600) and `deploy/apps/apps.yaml` from
+# `apps.sample.yaml`, and fills every empty secret: the database
 # password, the RSAuth keys and the setup token of the first administrator. Builds the image first,
 # since `server opaque-setup` generates AUTH_OPAQUE_SETUP. Running it again changes nothing that
 # is set: never rotate an installation's keys this way.
@@ -9,6 +10,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 [[ -e .env ]] || cp env.sample .env
 chmod 600 .env
+# The apps file (docs/apps.md): readable by the server's user in the container, never replaced.
+mkdir -p apps
+chmod 755 apps
+[[ -e apps/apps.yaml ]] || install -m 0644 apps.sample.yaml apps/apps.yaml
 
 random() {
   head -c 32 /dev/urandom | base64 | tr -d "\n=" | tr "+/" "-_"
