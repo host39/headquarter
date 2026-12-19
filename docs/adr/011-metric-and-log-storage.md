@@ -4,6 +4,8 @@
 
 Accepted (recommended default from the #22 research; the owner may still change it). Two points are marked **Awaiting the owner** below.
 
+Revisited on 2026-12-19 after the owner said a separate time-series database is allowed when it performs better (see [Time-Series Engines Revisited](#time-series-engines-revisited)). Metrics stay on PostgreSQL. For logs, the revisit recommends VictoriaLogs instead of PostgreSQL tables; this is **Awaiting the owner**, and the Logs section below describes the PostgreSQL design until the owner decides.
+
 ## Context
 
 The hub must show each device's current facts at a glance, keep history only where it is useful (RAM, CPU, disk, battery, not addresses), and store device and app logs with day-based retention and a total size cap. Issue #22 asks for the schema approach, retention, downsampling and a load estimate that a Raspberry Pi class hub can handle.
@@ -109,6 +111,100 @@ Measured on PostgreSQL 16.15 with default settings (128 MB shared buffers, synch
 
 The stress case needs about 1.7 reports per second against 1,900 measured, a margin of about 1,000 times. A Raspberry Pi on an SD card was not measured; even if it is 100 times slower on fsync-bound inserts, the stress case keeps a tenfold margin. Storage, not write rate, is the constraint on small hubs, which is why raw samples are kept 48 hours and logs are capped.
 
+## Time-Series Engines Revisited
+
+The first pass leaned on the shared guidance that every service uses PostgreSQL. The owner clarified on 2026-12-19 that Headquarter may run a separate time-series database when it is the better tool. This section compares the options on the same data and against the same requirements, and says where each one wins.
+
+### What Was Measured
+
+All engines ran side by side in Docker on one 4 core x86 container with 16 GB of RAM, not on a Raspberry Pi. Versions were PostgreSQL 18.1 (the compose image), TimescaleDB 2.32.3 on PostgreSQL 18, VictoriaMetrics v1.131.0, VictoriaLogs v1.56.0 and QuestDB 10.4.0, each with default settings.
+
+- **Metrics:** the stress scenario above (100 devices, 25 numeric series each, one sample a minute) for three days, 10.8 million samples. Values are random walks shaped like the catalog (CPU percent with one decimal, memory and disk in 4 KiB steps, load with two decimals, temperatures, network rates), and sample times carry up to 900 ms of jitter as agent samples do. PostgreSQL and TimescaleDB used the shipped `telemetry_samples` schema from #7 (`uuid` device, `text` field and instance, `received_at` and its index).
+- **Logs:** one million journal-like lines over one day from 100 devices and 8 sources (sshd, nginx access, Docker, kernel firewall, cron, resolved, an app and dnsmasq), 105 byte average message, half with a PID. PostgreSQL used the table this ADR describes (day partition, index on device, source and time, extra fields as `jsonb`).
+
+The data is synthetic. Random identifiers in the log lines make them compress worse than typical journals, so the log ratios are conservative.
+
+### Metrics
+
+| Engine | Bytes per sample | 24 h chart, one series | Delete one field of one device | Notes |
+| --- | --- | --- | --- | --- |
+| PostgreSQL, shipped schema | 200 (heap 86, primary key 106, `received_at` index 8) | 2 ms | 65 ms | ADR estimate was 94 with integer keys |
+| PostgreSQL, hourly rollup row | 178 per row | Not measured | Not measured | One row per series and hour |
+| TimescaleDB, row store | 206 | Not measured | Not measured | Same as PostgreSQL before compression |
+| TimescaleDB, columnstore (segment by device, field, instance) | 9.9 | 3 ms | 2 ms | Delete removed whole compressed segments |
+| VictoriaMetrics single node | 1.6 (after a forced merge) | 1 to 4 ms | 2 ms, disk freed only by a later merge | Whole series only |
+| QuestDB, native partitions | 71 | 3 ms | Not possible | No `DELETE` in SQL |
+| QuestDB, partition converted to Parquet | 4.3 | Not measured | Not possible | Not measured |
+
+Projected for the stress scenario, with the retention this ADR sets (raw 48 hours, hourly rollups 90 days, every series):
+
+| Engine | Storage |
+| --- | --- |
+| PostgreSQL as shipped | 1.4 GB raw plus 0.96 GB rollups, about 2.4 GB (the ADR table estimated 1.3 GB with integer keys) |
+| TimescaleDB columnstore | About 3.2 GB for 90 days of every raw sample, or under 0.2 GB keeping this ADR's raw window and rollups |
+| VictoriaMetrics | About 0.5 GB for 90 days of every raw sample, no rollups needed |
+| QuestDB | About 23 GB native, 1.4 GB as Parquet |
+
+The typical lab (20 devices, 15 minute reports) stores about 19 MB of raw samples and under 200 MB of rollups on PostgreSQL as shipped; every engine handles it with room to spare, and the write rate was never the constraint (see the load estimate above).
+
+### Logs
+
+| Engine | Bytes per line | Lines in the 1 GiB default cap | Search "failed password" over 1M lines | Delete one source of one device |
+| --- | --- | --- | --- | --- |
+| PostgreSQL (this ADR's table) | 300 | About 3.6 million | 280 ms (sequential scan, no trigram index) | Keyed `DELETE` |
+| TimescaleDB columnstore (segment by device, source) | 40 | About 27 million | Not measured | `DELETE` on compressed chunks |
+| VictoriaLogs (streams by device and source) | 29 | About 37 million | 65 ms | Delete task by LogsQL filter, finished within 5 s |
+
+### Footprint and Operations
+
+| Engine | Idle memory | After the load above | Image | Architectures | License |
+| --- | --- | --- | --- | --- | --- |
+| PostgreSQL | 24 MiB | 155 MiB (shared buffers) | `postgres` (already required) | All | PostgreSQL |
+| TimescaleDB | 40 MiB | 296 MiB (tuned to 1 GB) | Replaces the stock `postgres` image | amd64, arm64, armv7, armv6 | Apache 2.0 core; compression and continuous aggregates under the Timescale License |
+| VictoriaMetrics | 10 MiB | 57 to 250 MiB (caches, capped by `-memory.allowedBytes`) | 51 MB, one static binary | amd64, arm64, armv7 | Apache 2.0 |
+| VictoriaLogs | 3 MiB | 160 to 175 MiB (caches, same flag) | 46 MB, one static binary | amd64, arm64, armv7 | Apache 2.0 |
+| QuestDB | 440 MiB (JVM) | 500 to 700 MiB | 469 MB | amd64, arm64 only | Apache 2.0 |
+
+PostgreSQL is required in every option, because accounts (RSAuth), devices, sharing settings, commands and the Activity log are relational. Every other engine is an addition, except TimescaleDB, which replaces the image.
+
+### Fit With Headquarter's Requirements
+
+| Requirement | PostgreSQL | TimescaleDB | VictoriaMetrics | VictoriaLogs | QuestDB |
+| --- | --- | --- | --- | --- | --- |
+| Per-field history (Latest Only, 7, 30, 90 days) | Daily keyed `DELETE` on rollups | Same, on compressed data | One retention per process; retention filters and downsampling are Enterprise only (absent from the open source binary) | Not applicable | Drop whole day partitions only |
+| Turning a field or source off deletes its history (ADR-010) | One transaction | One transaction | `delete_series` hides at once, disk freed by background merges | Delete task by filter (`-delete.enable`) | Not possible without rewriting the table |
+| Log size cap, oldest first (#46) | Hub job drops day partitions, then deletes lines | Same with chunks | Not applicable | Built in: `-retention.maxDiskSpaceUsageBytes` drops the oldest days | Not applicable |
+| Per-source and per-app log retention (#46) | Daily `DELETE` | Daily `DELETE` | Not applicable | One global retention; shorter ones need a daily delete task per source | Not applicable |
+| Device deletion | `ON DELETE CASCADE` | `ON DELETE CASCADE` | Separate delete call | Separate delete task | Not applicable |
+| One backup and consistent restore | Yes | Yes (with the Timescale restore steps) | Second backup (`vmbackup` or snapshots) | Second backup (snapshots) | Second backup |
+| Stock image, no extension upgrades | Yes | No: Timescale image, `ALTER EXTENSION` on upgrades | Yes | Yes | Yes |
+
+### Corrections to the First Pass
+
+- The Timescale License allows free internal use, and each operator self-hosting Headquarter is using it internally. The open question is narrower than the first pass said, but still one to review before depending on it.
+- Official TimescaleDB images for arm64 and armv7 exist (checked on Docker Hub on 2026-12-19).
+- The shipped schema from #7 stores about 200 bytes per raw sample, twice the 94 bytes this ADR measured with integer keys, because the primary key carries a `uuid` and two `text` columns. The storage table above is therefore about 1.8 times too low for the shipped code.
+
+### Recommendation
+
+**Metrics stay on PostgreSQL.** At the volumes Headquarter targets the write rate has a thousandfold margin and charts read a few hundred points from an index. The things a time-series engine does better (density, full-resolution history) are not requirements, while the things Headquarter requires (per-field history lengths, immediate and complete consent deletion, device deletion by cascade, one backup) are what the open source time-series engines do worst. VictoriaMetrics is 100 times denser but cannot keep 7 and 30 day fields beside 90 day ones without Enterprise retention filters or one process per retention. QuestDB cannot delete rows, needs about 0.5 GiB for its JVM, and has no armv7 image, so it is ruled out for Raspberry Pi hubs.
+
+If raw history ever must be kept for the full retention, or storage on small hubs becomes the complaint, **TimescaleDB is the upgrade path**: the same SQL and repository, a measured 20 times smaller storage, and deletes on compressed data in milliseconds. The cost is a non-stock image and the Timescale License review. A cheaper first step is to key raw samples by small integers (a per-hub series id) instead of `uuid` and `text`, which this ADR measured at 94 bytes and would halve the shipped storage. Neither change is proposed now.
+
+**Logs: VictoriaLogs instead of PostgreSQL tables (Awaiting the owner).** Logs are where storage is the real limit on a small hub, and VictoriaLogs stores about ten times more lines in the same cap (29 against 300 bytes per line), searches about four times faster without an extra index, and implements the owner's rule of a total size cap that drops the oldest days first as one flag. It is a 46 MB Apache 2.0 binary with arm64 and armv7 images and a few MiB of idle memory. Logs are not built yet (#36, #44, #45, #46), so the switch costs no rework. What the hub would still own:
+
+- A daily delete task per source or app whose retention is shorter than the longest one in use, and the size cap set from the Settings value (the flag needs a restart, so the hub would instead run its own check against the disk usage that VictoriaLogs reports, or the cap becomes an operator setting).
+- Consent deletion and device deletion as delete tasks, retried until they finish, since they cannot share a transaction with PostgreSQL.
+- A second service in the compose file, its volume, a memory cap (`-memory.allowedBytes`) for Raspberry Pi hubs, and a second backup step.
+
+If the owner prefers one database, the logs design above stays as written; TimescaleDB with a columnstore would then be the way to get most of the density (40 bytes per line) without a second service.
+
+### Not Measured
+
+- Raspberry Pi hardware and SD cards for any engine.
+- VictoriaLogs and VictoriaMetrics memory under `-memory.allowedBytes` on a 1 GB board.
+- Real journals instead of synthetic lines.
+
 ## Consequences
 
 ### Positive
@@ -142,9 +238,11 @@ The stress case needs about 1.7 reports per second against 1,900 measured, a mar
 
 | Alternative | Why rejected |
 | --- | --- |
-| TimescaleDB hypertables, compression and continuous aggregates | Not in the stock `postgres` image; compression and continuous aggregates are under the Timescale License, whose terms for software distributed to others need legal review; official arm64 images for Raspberry Pi were not confirmed; the needed features are a few jobs of plain SQL |
+| TimescaleDB hypertables, compression and continuous aggregates | Not in the stock `postgres` image; compression and continuous aggregates are under the Timescale License; the needed features are a few jobs of plain SQL. Measured 20 times smaller on 2026-12-19 and kept as the upgrade path (see Time-Series Engines Revisited) |
+| VictoriaMetrics for metrics | One retention per process and no downsampling in the open source edition, so per-field history needs Enterprise or several processes; consent and device deletion leave the PostgreSQL transaction (see Time-Series Engines Revisited) |
+| QuestDB | No row deletes for consent, a JVM of about 0.5 GiB, no armv7 image |
 | pg_partman | An extension for what two SQL statements a day do; not in the stock image |
-| Embedded time-series store (for example a Prometheus TSDB or a Rust TSDB crate) beside PostgreSQL | A second storage engine to back up and keep consistent with consent deletion |
+| Embedded time-series store (for example a Rust TSDB crate) inside the hub | A storage engine to build and maintain in the hub itself |
 | SQLite as an option | Doubles every repository and migration; no partitions for cheap retention; see SQLite above |
 | One wide row per report with a column per field | An estimated ten times smaller, but consent deletion becomes an update of every row, and per-mount and per-interface fields do not fit fixed columns |
 | JSON document per report | Same deletion problem as wide rows, and charts must parse JSON per point |
@@ -160,3 +258,5 @@ The stress case needs about 1.7 reports per second against 1,900 measured, a mar
 - [Product requirements](../product/requirements.md)
 - [PostgreSQL table partitioning](https://www.postgresql.org/docs/current/ddl-partitioning.html)
 - [Timescale License](https://github.com/timescale/timescaledb/blob/main/tsl/LICENSE-TIMESCALE)
+- [VictoriaMetrics](https://github.com/VictoriaMetrics/VictoriaMetrics) and [VictoriaLogs](https://github.com/VictoriaMetrics/VictoriaLogs), retention and delete flags as listed by `-help` in v1.131.0 and v1.56.0
+- [QuestDB data retention](https://questdb.com/docs/operations/data-retention/) and [modifying data](https://questdb.com/docs/operations/modifying-data/)
