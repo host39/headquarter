@@ -811,10 +811,15 @@ impl DeviceRepository for SqlxDeviceRepository {
     async fn bump_settings(&self, audit: &Audit) -> DomainResult<()> {
         const KEY: &str = "database.devices.bump-settings.failed";
         let mut tx = self.begin(KEY).await?;
-        sqlx::query("UPDATE devices SET settings_version = settings_version + 1")
-            .execute(&mut *tx)
-            .await
-            .map_err(failed(KEY))?;
+        // Rows are locked in id order, so two runs at once (two hub key changes) wait for each
+        // other instead of deadlocking.
+        sqlx::query(
+            "UPDATE devices SET settings_version = settings_version + 1 \
+             WHERE id IN (SELECT id FROM devices ORDER BY id FOR UPDATE)",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(failed(KEY))?;
         record(&mut tx, std::slice::from_ref(audit), KEY).await?;
         commit(tx, KEY).await
     }
