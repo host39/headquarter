@@ -36,7 +36,7 @@ A homelab grows fast. Services end up scattered across ports, hosts, and bookmar
 - One grid of apps with their real icons, pinned apps first; no groups or categories.
 - Live status badge on each tile (up, degraded, down).
 - Search across all registered apps.
-- Access levels per app (Public, Signed-In Users, Managers, Administrators) and a signed-out page with the Public apps.
+- Apps defined in a config file, each with an access level (Public, Signed-In Users, Managers, Administrators), and a signed-out page with the Public apps.
 
 ### 2. Docker Management
 
