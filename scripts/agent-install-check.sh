@@ -65,6 +65,8 @@ Restart=no
 ExecStart=
 ExecStart=/usr/bin/headquarter-agent sample
 StandardOutput=truncate:$inside
+# Warnings (an engine socket the agent may not open) stay out of the JSON.
+StandardError=journal
 CONF
 systemctl daemon-reload
 systemctl start "$unit"
