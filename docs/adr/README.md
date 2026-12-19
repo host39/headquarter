@@ -19,3 +19,4 @@ To add a new ADR:
 - [007 - Agent Language and Router Footprint](./007-agent-language-and-footprint.md)
 - [008 - Agent Transport and Wire Protocol](./008-agent-transport-and-wire-protocol.md)
 - [009 - Device Enrollment, Identity, and Trust](./009-device-enrollment-identity-and-trust.md)
+- [010 - Consent and Permission Model](./010-consent-and-permission-model.md)
