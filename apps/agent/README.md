@@ -125,7 +125,7 @@ Release binaries follow ADR-007 and ADR-012. `scripts/agent-build.sh <target>` b
 | `scripts/agent-release.sh <version> <binaries> <output>` | One tarball per ISA (binary and LICENSE), `release.json` with each file's SHA-256 and size, `SHA256SUMS` |
 | `scripts/agent-sign.sh <output>` | Signs `release.json` with minisign and checks the signature against `apps/agent/release.pub` |
 
-Locally they need rustup, `cargo install --locked cargo-zigbuild cargo-auditable`, Zig (`pip install ziglang` works), and for the smoke test `openssl`, `python3` and `qemu-user-static`.
+Locally they need rustup, `cargo install --locked cargo-zigbuild cargo-auditable`, Zig (`pip install ziglang` works), and for the smoke test `openssl`, `python3` and `qemu-user`.
 
 **Pull requests.** The `Agent <target>` jobs of the code quality workflow build, size-check and smoke-test every target when the agent, the protocol crate, the workspace manifests or these scripts change. A binary over its budget fails the pull request. Raise a budget in `scripts/agent-size.sh` only on purpose, in the pull request that needs it, and say why.
 
