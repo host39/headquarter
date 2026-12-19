@@ -34,12 +34,43 @@ impl StoredLine {
     }
 }
 
-/// Lines of one device: `keys` only, or all of them while `keys` is empty, less `except`.
+/// Lines of one device: `keys` only, or all of them while `keys` is empty, of `name` only when it
+/// is set, less `except`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct LogSelector {
     pub device: Uuid,
     pub keys: Vec<LogKey>,
-    pub except: Vec<LogKey>,
+    /// One container, unit or file: an app's lines (#46).
+    pub name: Option<String>,
+    pub except: Vec<LogMatch>,
+}
+
+/// The lines of one source, or of one container, unit or file in it.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct LogMatch {
+    pub key: LogKey,
+    pub name: Option<String>,
+}
+
+impl LogMatch {
+    pub fn matches(&self, line: &StoredLine) -> bool {
+        line.key() == self.key && self.name.as_ref().is_none_or(|name| *name == line.name)
+    }
+}
+
+/// How long an app's lines stay (#46): its `keep_days` from the apps file, which overrides its
+/// device's retention for those lines.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AppRetention {
+    pub device: Uuid,
+    pub lines: LogMatch,
+    pub days: u16,
+}
+
+impl From<LogKey> for LogMatch {
+    fn from(key: LogKey) -> Self {
+        Self { key, name: None }
+    }
 }
 
 /// Which lines a deletion removes.

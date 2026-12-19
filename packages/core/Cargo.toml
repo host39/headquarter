@@ -17,10 +17,13 @@ chrono = { workspace = true }
 # Enrollment token ids and secrets.
 getrandom = { workspace = true }
 headquarter-protocol = { workspace = true }
+serde = { workspace = true }
+serde-saphyr = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
 thiserror = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v7"] }
 
 [dev-dependencies]

@@ -10,6 +10,7 @@ use headquarter_protocol::limits::DEFAULT_INTERVAL;
 use headquarter_protocol::{DevicePolicy, FieldId, KeyHash, Platform, Policy, TokenId};
 use uuid::Uuid;
 
+use crate::domains::apps::AppRepository;
 use crate::domains::commands::{Command, CommandRepository, CommandState};
 use crate::domains::devices::{
     ActivityQuery, Announcement, Audit, Device, DeviceQuery, DeviceRepository, DeviceState,
@@ -21,7 +22,7 @@ use crate::domains::telemetry::{Bucket, Point, Reading, Series, Stored, Telemetr
 use crate::ports::clock::Clock;
 use crate::ports::hub_keys::{HubKeys, Pins};
 use crate::shared::errors::{BoxError, DomainResult};
-use crate::shared::types::{PaginatedResult, PaginationOptions};
+use crate::shared::types::{Level, PaginatedResult, PaginationOptions};
 
 /// An active device of `platform` with agent 0.1.0, no owner and default policies.
 pub fn device(platform: Platform) -> Device {
@@ -277,7 +278,8 @@ pub fn selects(filter: &LogFilter, line: &StoredLine) -> bool {
             selectors.iter().any(|selector| {
                 selector.device == line.device
                     && (selector.keys.is_empty() || selector.keys.contains(&line.key()))
-                    && !selector.except.contains(&line.key())
+                    && selector.name.as_ref().is_none_or(|name| *name == line.name)
+                    && !selector.except.iter().any(|except| except.matches(line))
             })
         })
 }
@@ -914,6 +916,67 @@ impl HubKeys for MemoryHubKeys {
 
     fn cancel(&self) -> Result<(), BoxError> {
         self.lock().next = None;
+        Ok(())
+    }
+}
+
+/// Access levels and pins in memory.
+#[derive(Default)]
+pub struct MemoryApps {
+    state: Mutex<AppsState>,
+}
+
+#[derive(Default)]
+struct AppsState {
+    levels: BTreeMap<String, Level>,
+    audits: Vec<Audit>,
+    pins: BTreeSet<(Uuid, String)>,
+}
+
+impl MemoryApps {
+    fn state(&self) -> std::sync::MutexGuard<'_, AppsState> {
+        self.state.lock().expect("apps state")
+    }
+
+    pub fn audits(&self) -> Vec<Audit> {
+        self.state().audits.clone()
+    }
+}
+
+#[async_trait]
+impl AppRepository for MemoryApps {
+    async fn levels(&self) -> DomainResult<BTreeMap<String, Level>> {
+        Ok(self.state().levels.clone())
+    }
+
+    async fn save_levels(
+        &self,
+        levels: &BTreeMap<String, Level>,
+        audits: &[Audit],
+    ) -> DomainResult<()> {
+        let mut state = self.state();
+        state.levels = levels.clone();
+        state.audits.extend_from_slice(audits);
+        Ok(())
+    }
+
+    async fn pins(&self, account: Uuid) -> DomainResult<BTreeSet<String>> {
+        Ok(self
+            .state()
+            .pins
+            .iter()
+            .filter(|(owner, _)| *owner == account)
+            .map(|(_, app)| app.clone())
+            .collect())
+    }
+
+    async fn pin(&self, account: Uuid, app: &str, _: DateTime<Utc>) -> DomainResult<()> {
+        self.state().pins.insert((account, app.to_owned()));
+        Ok(())
+    }
+
+    async fn unpin(&self, account: Uuid, app: &str) -> DomainResult<()> {
+        self.state().pins.remove(&(account, app.to_owned()));
         Ok(())
     }
 }

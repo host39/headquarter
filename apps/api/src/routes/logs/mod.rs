@@ -5,6 +5,7 @@
 //! | `GET /api/v1/devices/{deviceId}/logs` | The owner and administrators |
 //! | `POST /api/v1/devices/{deviceId}/log-paths` | Administrators |
 //! | `DELETE /api/v1/devices/{deviceId}/log-paths` | Administrators and the owner |
+//! | `GET /api/v1/settings/logs` | Administrators |
 //!
 //! Every route sits behind the User level; the service checks ownership and the administrator
 //! role. Lines come only from sources the owner shares now. A log path change wakes the device's
@@ -17,7 +18,7 @@ use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use headquarter_contracts::{
     AddLogPathRequest, DetailsResponse, DeviceLogsDto, ErrorResponse, LogLevel, LogLineDto,
-    LogsStatus, SharingDto,
+    LogStorageDto, LogsStatus, SharingDto,
 };
 use headquarter_core::{DeviceLogs, DomainError, Level, LogRequest, LogStatus};
 use headquarter_middleware::{HttpError, Identity, JsonBody, QueryParams, RsAuth, guard};
@@ -35,6 +36,41 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .routes(routes!(get_logs))
         .routes(routes!(add_log_path, remove_log_path))
         .layer(guard(auth, Level::User))
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(get_storage))
+                .layer(guard(auth, Level::Administrator)),
+        )
+}
+
+/// Bytes in a MiB.
+const MIB: u64 = 1024 * 1024;
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/settings/logs",
+    tag = "logs",
+    responses(
+        (status = OK, description = "Default Log Retention, the total size cap and the storage logs use now (#46); the hub's operator sets the first two (`LOGS_RETENTION_DAYS`, `LOGS_MAX_MB`)", body = DetailsResponse<LogStorageDto>),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "Not an administrator", body = ErrorResponse)
+    )
+)]
+pub async fn get_storage(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+) -> Result<Json<DetailsResponse<LogStorageDto>>, HttpError> {
+    let used = state.logs.used(&caller).await?;
+    let config = state.logs.config();
+    let mib = |bytes: u64| u32::try_from(bytes.div_ceil(MIB)).unwrap_or(u32::MAX);
+    Ok(Json(DetailsResponse {
+        data: LogStorageDto {
+            enabled: state.logs.enabled(),
+            default_days: config.days,
+            cap_mb: mib(config.cap),
+            used_mb: used.map(mib),
+        },
+    }))
 }
 
 #[derive(Debug, Default, Deserialize, IntoParams)]

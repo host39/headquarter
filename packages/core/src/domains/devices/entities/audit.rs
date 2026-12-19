@@ -58,10 +58,13 @@ pub enum AuditAction {
     LogPathAdded,
     /// A log file path was removed, and its stored lines with it.
     LogPathRemoved,
+    /// A reload of the apps file changed an app's access level; `details` has the app, `from`
+    /// and `to` (#35).
+    AppAccessChanged,
 }
 
 impl AuditAction {
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::TokenCreated,
         Self::TokenCancelled,
         Self::DeviceEnrolled,
@@ -94,6 +97,7 @@ impl AuditAction {
         Self::CommandCancelled,
         Self::LogPathAdded,
         Self::LogPathRemoved,
+        Self::AppAccessChanged,
     ];
 
     pub fn parse(id: &str) -> Option<Self> {
@@ -134,6 +138,7 @@ impl AuditAction {
             Self::CommandCancelled => "command.cancelled",
             Self::LogPathAdded => "device.log-path-added",
             Self::LogPathRemoved => "device.log-path-removed",
+            Self::AppAccessChanged => "app.access-changed",
         }
     }
 }

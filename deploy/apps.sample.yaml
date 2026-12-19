@@ -1,0 +1,3 @@
+# The hub's apps (docs/apps.md). `./setup.sh` copies this file to `apps/apps.yaml`; edit that
+# copy, and the server reloads it within 5 seconds.
+apps: {}

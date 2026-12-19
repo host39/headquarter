@@ -90,9 +90,9 @@ These requirements come from the design review and the design signed off on Dece
 
 | ID | Requirement | Covered by | Status |
 | --- | --- | --- | --- |
-| R46 | Four app access levels; new apps default to Signed-In Users | #35 | Later |
+| R46 | Four app access levels; new apps default to Signed-In Users | #35; backend built ([apps.md](../apps.md)) | Later |
 | R47 | Signed-out page shows Public apps and a Sign In button | #38 | Later |
-| R48 | Apps defined in a config file; read-only App Configuration for administrators | #39 | Later |
+| R48 | Apps defined in a config file; read-only App Configuration for administrators | #39; backend built ([apps.md](../apps.md)) | Later |
 | R49 | Read-only App Details pop-up; icon key names a built-in icon or a file path | #40 | Later |
 | R50 | Apps page with real icons, pinned first, no filters or groups | #41 | Later |
 | R51 | Network rows lead with the IP address | #42 | Later |
@@ -100,11 +100,11 @@ These requirements come from the design review and the design signed off on Dece
 | R53 | Agents collect logs from journal, containers, logread and added paths | #36 | Planned |
 | R54 | Logs screen with volume chart, filters, Live and download | #44 | Later |
 | R55 | Device Logs tab | #45 | Later |
-| R56 | Apps collect their own logs, with per-app retention and a default | #46 | Later |
+| R56 | Apps collect their own logs, with per-app retention and a default | #46; backend built ([apps.md](../apps.md)) | Later |
 | R57 | Docker and Podman containers reported by the agent | #37 | Later |
 | R58 | No per-person or per-group app visibility; four levels only (the signed-off design lists it as open again) | #35, #41 | Decision |
 | R59 | Tile click opens app details for everyone who sees the tile | #35, #41 | Decision |
-| R60 | Log storage has a configurable total cap; oldest lines deleted first | #46, #22 | Planned |
+| R60 | Log storage has a configurable total cap; oldest lines deleted first | #46, #22; backend built ([apps.md](../apps.md)) | Planned |
 | R61 | Signed-out guests see only Public tiles | #35, #38 | Decision |
 | R62 | Logs carry a consent field per source | #21 ([ADR-010](../adr/010-consent-and-permission-model.md)), #51 | Decision |
 | R63 | Device log buffers have a size cap for small routers | #52 (filed as a gap, see below) | Planned |

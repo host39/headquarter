@@ -1,3 +1,4 @@
+mod sqlx_app_repository;
 mod sqlx_command_repository;
 mod sqlx_device_repository;
 mod sqlx_log_repository;

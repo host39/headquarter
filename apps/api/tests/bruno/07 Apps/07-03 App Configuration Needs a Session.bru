@@ -1,0 +1,27 @@
+meta {
+  name: 07-03 App Configuration Needs a Session
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/api/v1/app-configuration
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-app-configuration
+}
+
+assert {
+  res.status: eq 401
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-app-configuration
+}
+
+docs {
+  **Endpoint:** `GET /api/v1/app-configuration`
+
+  **This test verifies:** App Configuration is for administrators; a signed-out guest gets `401`.
+}
