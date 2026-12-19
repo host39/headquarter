@@ -6,8 +6,8 @@ use std::fmt::Debug;
 use headquarter_protocol::limits::MAX_RESULTS;
 use headquarter_protocol::{
     Action, Capabilities, CapabilityId, Command, CommandResult, DevicePolicy, DnsServers, Enroll,
-    Enrolled, FieldId, HostChange, Invalid, KeyHash, Outcome, Policy, Poll, PollAnswer, Refusal, Report,
-    Results, Rotate, RouteChange, Sample, Secret, Settings, State, TokenId, Update, Value,
+    Enrolled, FieldId, HostChange, Invalid, KeyHash, Outcome, Policy, Poll, PollAnswer, Refusal,
+    Report, Results, Rotate, RouteChange, Sample, Secret, Settings, State, TokenId, Update, Value,
     VersionMismatch,
 };
 use serde::Serialize;

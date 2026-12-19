@@ -63,6 +63,15 @@ impl<K: Copy + Eq + Hash> Buckets<K> {
     }
 }
 
+/// The key an address's budget is kept under: the address itself for IPv4, its /64 for IPv6,
+/// since one host commonly holds a whole /64.
+pub fn source(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(address) => IpAddr::V6((address.to_bits() & !u128::from(u64::MAX)).into()),
+        v4 => v4,
+    }
+}
+
 /// An address range in CIDR notation, such as `10.0.0.0/8` or `fc00::/7`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Network {
@@ -145,6 +154,15 @@ mod tests {
             .take(1, start + Duration::from_secs(15))
             .expect_err("empty");
         assert_eq!(wait, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn ipv6_addresses_share_their_64() {
+        assert_eq!(source(ip("fd12:1:2:3:aaaa::1")), ip("fd12:1:2:3::"));
+        assert_eq!(source(ip("fd12:1:2:3:bbbb::2")), ip("fd12:1:2:3::"));
+        assert_ne!(source(ip("fd12:1:2:4::1")), ip("fd12:1:2:3::"));
+        assert_eq!(source(ip("192.168.1.20")), ip("192.168.1.20"));
+        assert_eq!(source(ip("::ffff:192.168.1.20")), ip("192.168.1.20"));
     }
 
     #[test]

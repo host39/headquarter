@@ -5,8 +5,9 @@
 //! - Every connection must present a client certificate with an Ed25519 key. The handshake proves
 //!   possession; the certificate's names and dates are ignored. Handlers get the key's pin and the
 //!   peer address as a [`Peer`] extension and authorize each request against the database.
-//! - Connections from outside the configured networks are closed before the handshake, and each
-//!   address may start a limited number of handshakes.
+//! - Connections from outside the configured networks are closed before the handshake, each
+//!   address (an IPv6 /64) may start a limited number of handshakes, and at most [`CONNECTIONS`]
+//!   are open at once; the listener stops accepting while that many are.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -29,15 +30,18 @@ use rustls::{
     SignatureScheme,
 };
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tokio_rustls::TlsAcceptor;
 use tower::Service;
 
 use crate::helpers::certificate::pin;
-use crate::helpers::limits::{Buckets, Network};
+use crate::helpers::limits::{Buckets, Network, source};
 
 /// Handshakes an address may start at once, and how often it gets one more.
 const HANDSHAKES: u32 = 30;
 const HANDSHAKE_EVERY: Duration = Duration::from_secs(2);
+/// Connections open at once, across every peer.
+const CONNECTIONS: usize = 1024;
 /// Time a peer gets to finish the TLS handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Time a peer gets to send a request's headers; an idle keep-alive connection closes after it.
@@ -78,7 +82,11 @@ pub async fn serve(
 ) {
     let acceptor = TlsAcceptor::from(config);
     let handshakes = Buckets::new(HANDSHAKES, HANDSHAKE_EVERY);
+    let open = Arc::new(Semaphore::new(CONNECTIONS));
     loop {
+        let Ok(permit) = open.clone().acquire_owned().await else {
+            return;
+        };
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
             Err(error) => {
@@ -97,6 +105,7 @@ pub async fn serve(
             if let Err(error) = connection(stream, address, acceptor, router).await {
                 tracing::debug!(%address, error = %error, "api.device-listener.connection.closed");
             }
+            drop(permit);
         });
     }
 }
@@ -106,7 +115,7 @@ fn admit(networks: &[Network], handshakes: &Buckets<IpAddr>, address: IpAddr) ->
     if !networks.iter().any(|network| network.contains(address)) {
         tracing::debug!(%address, "api.device-listener.address.refused");
         false
-    } else if handshakes.take(address, Instant::now()).is_err() {
+    } else if handshakes.take(source(address), Instant::now()).is_err() {
         tracing::debug!(%address, "api.device-listener.handshake.limited");
         false
     } else {
