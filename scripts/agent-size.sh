@@ -10,12 +10,14 @@ target=${1-}
 binary=${2-}
 case "$target" in
   # Raised for #31 (signed updates): minisign-verify brings its own Ed25519, BLAKE2b and SLH-DSA,
-  # plus the updater; +120 to +190 KiB stripped, +50 to +75 KiB xz. About 5% over the new sizes.
-  x86_64-unknown-linux-musl) budget_kib=2250 ;; # 2135 KiB on 2026-12-19 (#31)
-  aarch64-unknown-linux-musl) budget_kib=1790 ;; # 1702 KiB
-  armv7-unknown-linux-musleabihf) budget_kib=1490 ;; # 1415 KiB
-  mipsel-unknown-linux-musl) budget_kib=2250 ;; # 2138 KiB
-  mips-unknown-linux-musl) budget_kib=2250 ;; # 2136 KiB
+  # plus the updater; +120 to +190 KiB stripped, +50 to +75 KiB xz. Raised again for #36 (log
+  # sources: journal, logread, container logs, files, the log buffer): +74 to +112 KiB stripped,
+  # +30 KiB xz over main on 2026-12-19. About 5% over the new sizes.
+  x86_64-unknown-linux-musl) budget_kib=2380 ;; # 2264 KiB on 2026-12-19 (#36)
+  aarch64-unknown-linux-musl) budget_kib=1900 ;; # 1805 KiB
+  armv7-unknown-linux-musleabihf) budget_kib=1605 ;; # 1528 KiB
+  mipsel-unknown-linux-musl) budget_kib=2410 ;; # 2296 KiB
+  mips-unknown-linux-musl) budget_kib=2410 ;; # 2294 KiB
   *)
     echo "Usage: $0 <target> <binary>; no budget for target '$target'" >&2
     exit 2
