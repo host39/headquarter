@@ -79,9 +79,9 @@ The repository has no device, portal or agent code yet, so no requirement is ver
 | R39 | System component needs no AI; central data and actions exposed through MCP | #9 | Planned |
 | R40 | Footprint near 8 or 16 MB flash and 128 MB RAM alongside WireGuard | #18, #14, #29 | Planned |
 | R41 | Lightest appropriate implementation; Rust not mandatory on routers | #18 | Open |
-| R42 | Shared device component resolved before either project starts | #5 | Open |
+| R42 | Shared device component resolved before either project starts | #5, [ADR-006](../adr/006-shared-device-component-with-ztnet.md) | Decided |
 | R43 | Small routers keep their main job while Headquarter and a VPN run | #14, #18, #29 | Planned |
-| R44 | Decide with ZTNET whether one install serves users who need both | #5 | Open |
+| R44 | Decide with ZTNET whether one install serves users who need both | #5, [ADR-006](../adr/006-shared-device-component-with-ztnet.md) | Decided |
 | R45 | First demonstration: phone shares battery but not location, Linux host shows history, OpenWrt change is visible | #11, #13, #30 (acceptance run, no issue of its own) | Planned |
 
 ## UI Design Review (December 16, 2026)
@@ -123,7 +123,6 @@ These stay open until their issues settle them. They are listed so they are not 
 - R16: one role-aware Android app or two APKs (#11).
 - R34: push versus central polling (#19).
 - R41: the agent language and whether routers get a separate build (#18).
-- R42 and R44: the shared device component, decided with ZTNET (#5).
 
 ## Scope Notes
 
