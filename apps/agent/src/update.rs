@@ -14,7 +14,7 @@
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -30,8 +30,12 @@ use uuid::Uuid;
 use crate::VERSION;
 use crate::process;
 
-/// `O_NOFOLLOW`, which `std` does not name.
-const NOFOLLOW: i32 = rustix::fs::OFlags::NOFOLLOW.bits() as i32;
+/// `O_NOFOLLOW | O_NONBLOCK`, which `std` does not name: a link is not followed and a FIFO does
+/// not block the open.
+const NOFOLLOW: i32 =
+    (rustix::fs::OFlags::NOFOLLOW.bits() | rustix::fs::OFlags::NONBLOCK.bits()) as i32;
+/// Largest request or health marker the updater reads from the spool.
+const SMALL_BYTES: usize = 64 * 1024;
 
 /// How long the updater waits for the new agent's first successful poll.
 pub const HEALTH: Duration = Duration::from_secs(10 * 60);
@@ -309,7 +313,7 @@ impl Updater<'_> {
         if fs::symlink_metadata(&self.paths.spool).is_ok_and(|meta| !meta.is_dir()) {
             return Err(io::Error::other("the spool is not a directory"));
         }
-        let request = match fs::read(self.paths.spool.join(REQUEST)) {
+        let request = match bounded(&self.paths.spool.join(REQUEST), SMALL_BYTES) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
@@ -383,8 +387,8 @@ impl Updater<'_> {
         }
         let deadline = Instant::now() + self.health;
         loop {
-            let marker = fs::read_to_string(self.paths.spool.join(HEALTHY)).unwrap_or_default();
-            if marker.trim() == version {
+            let marker = bounded(&self.paths.spool.join(HEALTHY), SMALL_BYTES).unwrap_or_default();
+            if String::from_utf8_lossy(&marker).trim() == version {
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -455,18 +459,24 @@ fn check(artifact: &Artifact, bytes: &[u8]) -> Result<(), String> {
 
 /// Reads a regular file of at most [`ARTIFACT_BYTES`], without following a symbolic link.
 fn read(path: &Path) -> Result<Vec<u8>, String> {
-    let failed = |error: io::Error| format!("{} is unreadable: {error}", path.display());
+    bounded(path, ARTIFACT_BYTES)
+        .map_err(|error| format!("{} is unreadable: {error}", path.display()))
+}
+
+/// Reads a regular file of at most `limit` bytes; a link, a FIFO, a device or a larger file is
+/// an error.
+fn bounded(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(NOFOLLOW)
-        .open(path)
-        .map_err(failed)?;
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
     let mut bytes = Vec::new();
-    file.take(ARTIFACT_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(failed)?;
-    if bytes.len() > ARTIFACT_BYTES {
-        return Err(format!("{} is too large", path.display()));
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::other("too large"));
     }
     Ok(bytes)
 }
@@ -521,12 +531,25 @@ fn replace(source: &Path, binary: &Path) -> io::Result<()> {
     fs::rename(&beside, binary)
 }
 
-/// Creates `directory` with `mode` if it is missing.
+/// Creates `directory` with `mode` if it is missing, and makes sure no one else controls it: a
+/// real directory, owned by this process's user, writable by no other. On OpenWrt the spool and
+/// the updater's directory are in `/tmp`, where another local user could create them first.
 fn open(directory: &Path, mode: u32) -> io::Result<()> {
     DirBuilder::new()
         .recursive(true)
         .mode(mode)
-        .create(directory)
+        .create(directory)?;
+    let meta = fs::symlink_metadata(directory)?;
+    if !meta.is_dir()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.mode() & 0o022 != 0
+    {
+        return Err(io::Error::other(format!(
+            "{} is not a private directory of this user",
+            directory.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Writes a new file: an existing file or link at `path` is removed first and never followed.
@@ -914,5 +937,41 @@ mod tests {
         let reason = failed(setup.apply(setup.file(), &mut fake));
         assert!(reason.contains("is not newer"), "{reason}");
         assert!(fake.installed.is_empty());
+    }
+
+    #[test]
+    fn directories_and_files_from_others_are_refused() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let directory = std::env::temp_dir().join(format!("hq-open-{}", Uuid::now_v7()));
+        let own = directory.join("own");
+        open(&own, 0o700).expect("created");
+        open(&own, 0o700).expect("still ours");
+        // Another user's directory in /tmp would be writable by them; a writable one is refused.
+        let shared = directory.join("shared");
+        fs::create_dir(&shared).expect("created");
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).expect("mode");
+        assert!(open(&shared, 0o700).is_err());
+        let link = directory.join("link");
+        symlink(&own, &link).expect("link");
+        assert!(open(&link, 0o700).is_err());
+
+        // A FIFO, a link or an oversized file is not read, and never blocks.
+        let fifo = own.join("request.json");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo");
+        assert!(made.success());
+        assert!(bounded(&fifo, SMALL_BYTES).is_err());
+        let large = own.join("large");
+        fs::write(&large, vec![b'x'; SMALL_BYTES + 1]).expect("write");
+        assert!(bounded(&large, SMALL_BYTES).is_err());
+        let file_link = own.join("linked");
+        symlink(&large, &file_link).expect("link");
+        assert!(bounded(&file_link, ARTIFACT_BYTES).is_err());
+        fs::write(&large, b"0.1.0").expect("write");
+        assert_eq!(bounded(&large, SMALL_BYTES).expect("read"), b"0.1.0");
+        let _ = fs::remove_dir_all(&directory);
     }
 }
