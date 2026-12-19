@@ -168,6 +168,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | Path | Package | Responsibility |
 | --- | --- | --- |
 | `apps/api` | `headquarter-api` | axum HTTP server, composition root, OpenAPI routes and manual migration command |
+| `apps/agent` | `headquarter-agent` | The device agent ([README](./apps/agent/README.md)): enrollment, identity, the hub connection, scheduling, the consent filter, capability modules behind Cargo features |
 | `packages/core` | `headquarter-core` | Domain entities, services, ports, shared errors and types |
 | `packages/database` | `headquarter-database` | Postgres pool, env, migrations, seed, sqlx repositories |
 | `packages/middleware` | `headquarter-middleware` | CORS, the RSAuth adapter (access-level guards and the `Identity` caller, [ADR-005](./docs/adr/005-authentication-with-rsauth.md)), error handler, request id, request logger |

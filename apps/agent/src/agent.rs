@@ -1,0 +1,784 @@
+//! The agent's loop ([ADR-008], "Transport"): one thread and one kept-alive connection. Each turn
+//! fetches settings when the hub says they changed, announces the capabilities once per run,
+//! collects a sample when one is due, sends results and buffered samples, and then long polls.
+//! The poll's wait ends when the next report is due, so the process sleeps in a socket read
+//! between reports and commands and has no timer of its own.
+//!
+//! The consent filter ([ADR-010], "Enforcement") lives here: the agent collects only fields in
+//! the intersection of its device policy and the owner policy it last received (nothing before it
+//! has one), and refuses commands outside it, checked again when each command runs.
+//!
+//! [ADR-008]: https://github.com/host39/headquarter/blob/main/docs/adr/008-agent-transport-and-wire-protocol.md
+//! [ADR-010]: https://github.com/host39/headquarter/blob/main/docs/adr/010-consent-and-permission-model.md
+
+use std::collections::VecDeque;
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use headquarter_protocol::limits::{BODY_BYTES, POLL_COMMANDS, TEXT_BYTES};
+use headquarter_protocol::{
+    Action, Capabilities, Command, CommandResult, DevicePolicy, Outcome, Platform, Poll,
+    PollAnswer, Refusal, Report, Results, Rotate, Sample, Settings, State, paths,
+};
+use serde::de::DeserializeOwned;
+use uuid::Uuid;
+
+use crate::buffer::Buffer;
+use crate::config::Config;
+use crate::error::Failure;
+use crate::http::{Connection, Route, encode};
+use crate::identity::Identity;
+use crate::modules::Modules;
+use crate::store::{KEY, NEXT_KEY, Saved, Store};
+use crate::system::{now, platform, random};
+use crate::tls;
+use crate::{VERSION, backoff::Backoff};
+
+/// Time the hub gets to answer a request other than a poll.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Time a poll answer may take beyond its wait.
+const POLL_SLACK: Duration = Duration::from_secs(30);
+/// Raw JSON of one report batch; well inside the hub's body limits even before gzip.
+const BATCH_BYTES: usize = BODY_BYTES - 4 * 1024;
+/// Command ids remembered since start, so a repeated id is ignored.
+const SEEN: usize = 1024;
+/// Results kept while the hub is unreachable.
+const RESULTS: usize = 256;
+/// A refusal by the hub is logged at most this often.
+const QUIET: Duration = Duration::from_secs(60 * 60);
+
+/// Delays of the loop. Tests shorten them.
+#[derive(Clone, Copy, Debug)]
+pub struct Timing {
+    /// The first backoff after a failure; it doubles with each further failure.
+    pub backoff: Duration,
+    /// Longest backoff after a network or server failure.
+    pub network: Duration,
+    /// Longest backoff after the hub refused the device or its protocol version.
+    pub refused: Duration,
+    /// Longest spread of the first report after start, so routers that boot together do not
+    /// report together. It never exceeds a tenth of the interval.
+    pub spread: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            backoff: Duration::from_secs(5),
+            network: Duration::from_secs(5 * 60),
+            refused: Duration::from_secs(60 * 60),
+            spread: Duration::from_secs(60 * 60),
+        }
+    }
+}
+
+/// The open connection and whether it uses the next key of a rotation.
+struct Open {
+    http: Connection,
+    next: bool,
+}
+
+pub struct Agent {
+    config: Config,
+    platform: Platform,
+    store: Store,
+    modules: Modules,
+    policy: DevicePolicy,
+    saved: Saved,
+    key: Identity,
+    /// The next key while a rotation runs.
+    next: Option<Identity>,
+    connection: Option<Open>,
+    /// The device state from the last poll answer; unknown until the first.
+    state: Option<State>,
+    settings_due: bool,
+    announced: bool,
+    report_at: Option<Instant>,
+    buffer: Buffer,
+    results: Vec<CommandResult>,
+    seen: VecDeque<Uuid>,
+    backoff: Backoff,
+    timing: Timing,
+    quiet_until: Option<Instant>,
+}
+
+impl Agent {
+    /// Loads the enrollment from the state directory.
+    pub fn start(config: Config, modules: Modules, timing: Timing) -> Result<Self, Failure> {
+        let platform = platform();
+        let store = Store::open(&config.state).map_err(Failure::State)?;
+        let saved = store
+            .load()
+            .map_err(Failure::State)?
+            .ok_or(Failure::NotEnrolled)?;
+        let key = Identity::load(
+            store
+                .read(KEY)
+                .map_err(Failure::State)?
+                .ok_or(Failure::NotEnrolled)?,
+        )?;
+        // A next key that does not load is useless: the hub learns of a new one on request.
+        let next = store
+            .read(NEXT_KEY)
+            .map_err(Failure::State)?
+            .and_then(|pkcs8| Identity::load(pkcs8).ok());
+        let policy = modules.policy(&config, platform);
+        policy.validate(platform)?;
+        Ok(Self {
+            buffer: Buffer::new(config.buffer(platform)),
+            config,
+            platform,
+            store,
+            modules,
+            policy,
+            saved,
+            key,
+            next,
+            connection: None,
+            state: None,
+            settings_due: false,
+            announced: false,
+            report_at: None,
+            results: Vec::new(),
+            seen: VecDeque::new(),
+            backoff: Backoff::new(timing.backoff),
+            timing,
+            quiet_until: None,
+        })
+    }
+
+    /// The device id.
+    pub fn device(&self) -> Uuid {
+        self.saved.device
+    }
+
+    /// Runs until `stop` is set. Failures close the connection and back off; nothing ends the
+    /// loop but `stop`.
+    pub fn run(&mut self, stop: &AtomicBool) {
+        tracing::info!(
+            device = %self.saved.device,
+            fingerprint = %self.key.key.fingerprint(),
+            platform = %self.platform,
+            "agent.started"
+        );
+        while !stop.load(Ordering::Relaxed) {
+            let pause = match self.turn() {
+                Ok(pause) => {
+                    self.backoff.reset();
+                    pause
+                }
+                Err(failure) => {
+                    self.connection = None;
+                    self.delay(&failure)
+                }
+            };
+            if !pause.is_zero() {
+                thread::sleep(pause);
+            }
+        }
+    }
+
+    /// One turn of the loop; returns how long to sleep before the next.
+    fn turn(&mut self) -> Result<Duration, Failure> {
+        if self.connection.is_none() {
+            self.connect()?;
+        }
+        if self.settings_due {
+            self.fetch_settings()?;
+        }
+        if self.state == Some(State::Active) {
+            if !self.announced {
+                self.announce()?;
+            }
+            self.collect();
+            self.send_results()?;
+            self.send_reports()?;
+        }
+        self.poll()
+    }
+
+    fn connect(&mut self) -> Result<(), Failure> {
+        // During a rotation the next key goes first; the hub refuses it until it knows it.
+        let (identity, next) = match &self.next {
+            Some(identity) => (identity, true),
+            None => (&self.key, false),
+        };
+        let config = tls::client(identity, &self.saved.pins).map_err(io::Error::other)?;
+        let http = Connection::open(route(&self.config), config)?;
+        tracing::debug!(next, "agent.hub.connected");
+        self.connection = Some(Open { http, next });
+        Ok(())
+    }
+
+    /// Sends a message and returns the answer's body.
+    fn request(
+        &mut self,
+        path: &str,
+        (body, gzip): (Vec<u8>, bool),
+        timeout: Duration,
+    ) -> Result<Vec<u8>, Failure> {
+        let open = self.connection.as_mut().ok_or(Failure::Closed)?;
+        let next = open.next;
+        let response = open.http.post(path, &body, gzip, timeout)?;
+        if response.close {
+            self.connection = None;
+        }
+        if next && response.status == 401 {
+            // The hub never recorded the next key: go back to the current one.
+            tracing::info!("agent.key.next-refused");
+            self.next = None;
+            self.store.remove(NEXT_KEY).map_err(Failure::State)?;
+            return Err(Failure::Closed);
+        }
+        let body = response.into_body()?;
+        if next {
+            self.promote()?;
+        }
+        Ok(body)
+    }
+
+    fn call<T: DeserializeOwned>(
+        &mut self,
+        path: &str,
+        body: (Vec<u8>, bool),
+        timeout: Duration,
+    ) -> Result<T, Failure> {
+        let body = self.request(path, body, timeout)?;
+        serde_json::from_slice(&body).map_err(|error| Failure::Answer(error.to_string()))
+    }
+
+    /// The hub answered a request made with the next key, so that key is now the device key.
+    fn promote(&mut self) -> Result<(), Failure> {
+        if let Some(next) = self.next.take() {
+            self.store.rename(NEXT_KEY, KEY).map_err(Failure::State)?;
+            tracing::info!(fingerprint = %next.key.fingerprint(), "agent.key.rotated");
+            self.key = next;
+        }
+        if let Some(open) = &mut self.connection {
+            open.next = false;
+        }
+        Ok(())
+    }
+
+    fn fetch_settings(&mut self) -> Result<(), Failure> {
+        let settings: Settings =
+            self.call(paths::SETTINGS, (Vec::new(), false), REQUEST_TIMEOUT)?;
+        settings
+            .validate()
+            .map_err(|error| Failure::Answer(error.to_string()))?;
+        self.settings_due = false;
+        if settings == self.saved.settings {
+            return Ok(());
+        }
+        let saved = Saved {
+            device: self.saved.device,
+            pins: settings.pins.clone(),
+            settings,
+        };
+        // Kept so that after a reboot without the hub the agent collects what was last agreed.
+        self.store.save(&saved).map_err(Failure::State)?;
+        self.saved = saved;
+        tracing::info!(
+            version = self.saved.settings.version,
+            "agent.settings.updated"
+        );
+        let latest = Instant::now() + self.interval();
+        if self.report_at.is_some_and(|at| at > latest) {
+            self.report_at = Some(latest);
+        }
+        Ok(())
+    }
+
+    fn announce(&mut self) -> Result<(), Failure> {
+        let message = Capabilities {
+            agent: VERSION.to_owned(),
+            supported: self.modules.capabilities(self.platform),
+            policy: self.policy.clone(),
+            sent: now(),
+        };
+        self.request(paths::CAPABILITIES, encode(&message), REQUEST_TIMEOUT)?;
+        self.announced = true;
+        Ok(())
+    }
+
+    /// The report interval: the owner's, unless the config sets a longer minimum.
+    fn interval(&self) -> Duration {
+        let seconds = self
+            .saved
+            .settings
+            .interval
+            .max(self.config.interval.unwrap_or(0));
+        Duration::from_secs(u64::from(seconds))
+    }
+
+    /// Collects a sample when one is due, only of the fields both policies allow.
+    fn collect(&mut self) {
+        let now_at = Instant::now();
+        let interval = self.interval();
+        let Some(at) = self.report_at else {
+            let spread = self.timing.spread.min(interval / 10);
+            self.report_at = Some(now_at + jitter(spread));
+            return;
+        };
+        if at > now_at {
+            return;
+        }
+        self.report_at = Some(now_at + interval + jitter(interval / 10));
+        let effective = self.policy.effective(&self.saved.settings.policy);
+        if effective.fields.is_empty() {
+            return;
+        }
+        let values = self.modules.collect(&effective.fields);
+        if values.is_empty() {
+            return;
+        }
+        let dropped = self.buffer.push(Sample {
+            time: now(),
+            values,
+        });
+        if dropped > 0 {
+            tracing::warn!(dropped, "agent.buffer.full");
+        }
+    }
+
+    fn send_reports(&mut self) -> Result<(), Failure> {
+        while !self.buffer.is_empty() {
+            let samples = self.buffer.batch(BATCH_BYTES);
+            let count = samples.len();
+            let report = Report {
+                samples,
+                sent: now(),
+            };
+            match self.request(paths::REPORTS, encode(&report), REQUEST_TIMEOUT) {
+                Ok(_) => self.buffer.remove(count),
+                // The hub will never take these samples (a field it refuses, too large).
+                Err(failure) if matches!(failure.status(), Some(400 | 413)) => {
+                    tracing::warn!(count, error = %failure, "agent.report.rejected");
+                    self.buffer.remove(count);
+                }
+                Err(failure) => return Err(failure),
+            }
+        }
+        Ok(())
+    }
+
+    fn send_results(&mut self) -> Result<(), Failure> {
+        if self.results.is_empty() {
+            return Ok(());
+        }
+        let message = Results {
+            results: self.results.clone(),
+            sent: now(),
+        };
+        match self.request(paths::RESULTS, encode(&message), REQUEST_TIMEOUT) {
+            Ok(_) => {}
+            Err(failure) if failure.status() == Some(400) => {
+                tracing::warn!(error = %failure, "agent.results.rejected");
+            }
+            Err(failure) => return Err(failure),
+        }
+        self.results.clear();
+        Ok(())
+    }
+
+    /// The long poll, held until the hub's wait or the next report, whichever comes first.
+    fn poll(&mut self) -> Result<Duration, Failure> {
+        let hub_wait = self.saved.settings.wait;
+        let until_report = self
+            .report_at
+            .map(|at| at.saturating_duration_since(Instant::now()));
+        let own = until_report
+            .map(|until| u32::try_from(until.as_secs() + 1).unwrap_or(u32::MAX))
+            .filter(|own| *own < hub_wait);
+        let message = Poll {
+            settings: self.saved.settings.version,
+            wait: own,
+            sent: now(),
+        };
+        let timeout = Duration::from_secs(u64::from(own.unwrap_or(hub_wait))) + POLL_SLACK;
+        let answer: PollAnswer = self.call(paths::POLL, encode(&message), timeout)?;
+        if self.state != Some(answer.state) {
+            tracing::info!(state = ?answer.state, "agent.state.changed");
+        }
+        self.state = Some(answer.state);
+        self.settings_due = answer.settings != self.saved.settings.version;
+        for command in answer.commands.iter().take(POLL_COMMANDS) {
+            if let Some(result) = self.command(command) {
+                if self.results.len() == RESULTS {
+                    self.results.remove(0);
+                }
+                self.results.push(result);
+            }
+        }
+        if answer.rotate {
+            self.rotate()?;
+        }
+        // A wait of 0 is plain periodic polling: sleep until the next report unless work waits.
+        if hub_wait == 0 && !self.settings_due && self.results.is_empty() && !answer.rotate {
+            return Ok(until_report.unwrap_or_else(|| self.interval()));
+        }
+        Ok(Duration::ZERO)
+    }
+
+    /// Generates the next key (unless one waits from an earlier attempt), tells the hub its hash
+    /// on the current connection, and reconnects with it ([ADR-009], "Device Key Rotation").
+    ///
+    /// [ADR-009]: https://github.com/host39/headquarter/blob/main/docs/adr/009-device-enrollment-identity-and-trust.md
+    fn rotate(&mut self) -> Result<(), Failure> {
+        let key = match &self.next {
+            Some(next) => next.key,
+            None => {
+                let next = Identity::generate()?;
+                self.store
+                    .write(NEXT_KEY, next.pkcs8())
+                    .map_err(Failure::State)?;
+                let key = next.key;
+                self.next = Some(next);
+                key
+            }
+        };
+        let message = Rotate { key, sent: now() };
+        self.request(paths::ROTATE, encode(&message), REQUEST_TIMEOUT)?;
+        tracing::info!(fingerprint = %key.fingerprint(), "agent.key.rotating");
+        self.connection = None;
+        Ok(())
+    }
+
+    /// Runs one command and returns its result, or `None` for an id it already ran.
+    fn command(&mut self, command: &Command) -> Option<CommandResult> {
+        if self.seen.contains(&command.id) {
+            return None;
+        }
+        if self.seen.len() == SEEN {
+            self.seen.pop_front();
+        }
+        self.seen.push_back(command.id);
+        let outcome = match self.permit(command) {
+            Err(reason) => Outcome::Refused { reason },
+            Ok(action) => match self.modules.actuator(action.capability()) {
+                None => Outcome::Refused {
+                    reason: Refusal::Unsupported,
+                },
+                Some(actuator) => match actuator.apply(&action) {
+                    Ok(()) => Outcome::Applied,
+                    Err(reason) => Outcome::Failed {
+                        reason: clean(&reason),
+                    },
+                },
+            },
+        };
+        tracing::info!(
+            command = %command.id,
+            capability = %command.capability,
+            outcome = ?outcome,
+            "agent.command.finished"
+        );
+        Some(CommandResult {
+            id: command.id,
+            outcome,
+        })
+    }
+
+    /// The typed action, if this build can run it and both policies allow it now.
+    fn permit(&self, command: &Command) -> Result<Action, Refusal> {
+        let action = command.action(self.platform)?;
+        self.policy
+            .permit(&self.saved.settings.policy, action.capability())?;
+        Ok(action)
+    }
+
+    /// How long to wait after a failure.
+    fn delay(&mut self, failure: &Failure) -> Duration {
+        match failure {
+            // A kept-alive connection was closed; a new one may work at once.
+            Failure::Closed => Duration::ZERO,
+            Failure::Status {
+                status: 429 | 503,
+                retry_after: Some(after),
+                ..
+            } => (*after).min(self.timing.refused),
+            Failure::Status {
+                status: status @ (401 | 403 | 426),
+                ..
+            } => {
+                let now_at = Instant::now();
+                if self.quiet_until.is_none_or(|until| now_at >= until) {
+                    let key = if *status == 426 {
+                        "agent.protocol.outdated"
+                    } else {
+                        "agent.hub.refused"
+                    };
+                    tracing::warn!(error = %failure, "{key}");
+                    self.quiet_until = Some(now_at + QUIET);
+                }
+                self.backoff.next(self.timing.refused)
+            }
+            _ => {
+                tracing::warn!(error = %failure, "agent.hub.failed");
+                self.backoff.next(self.timing.network)
+            }
+        }
+    }
+}
+
+/// How the config says to reach the hub.
+pub(crate) fn route(config: &Config) -> Route<'_> {
+    Route {
+        hub: config.address(),
+        source: config.source,
+        interface: config.interface.as_deref(),
+    }
+}
+
+/// A random delay up to `most`.
+fn jitter(most: Duration) -> Duration {
+    Duration::from_millis(random(u64::try_from(most.as_millis()).unwrap_or(u64::MAX)))
+}
+
+/// A failure reason as message text: one line, at most [`TEXT_BYTES`] bytes, never empty.
+fn clean(reason: &str) -> String {
+    let line: String = reason
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    let mut line = line.trim().to_owned();
+    while line.len() > TEXT_BYTES {
+        line.pop();
+    }
+    if line.is_empty() {
+        "failed".to_owned()
+    } else {
+        line
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::PathBuf;
+
+    use headquarter_protocol::{CapabilityId, FieldId, KeyHash, Policy, Update, Value};
+    use serde_json::json;
+
+    use super::*;
+    use crate::modules::{Actuator, Collector};
+
+    struct Updater {
+        result: Result<(), String>,
+    }
+
+    impl Actuator for Updater {
+        fn capability(&self) -> CapabilityId {
+            CapabilityId::AgentUpdate
+        }
+
+        fn apply(&mut self, _action: &Action) -> Result<(), String> {
+            self.result.clone()
+        }
+    }
+
+    struct Health;
+
+    impl Collector for Health {
+        fn fields(&self, _platform: Platform) -> Vec<FieldId> {
+            vec![FieldId::Cpu, FieldId::Memory]
+        }
+
+        fn collect(&mut self, wanted: &BTreeSet<FieldId>, values: &mut BTreeMap<FieldId, Value>) {
+            for field in wanted {
+                values.insert(*field, Value::Number(10.0));
+            }
+        }
+    }
+
+    /// An enrolled agent with `config` (JSON fields besides the hub and state), the owner
+    /// policy `owner`, and an updater that answers `result`.
+    fn enrolled(config: serde_json::Value, owner: Policy, result: Result<(), String>) -> Agent {
+        let state = std::env::temp_dir().join(format!("hq-agent-loop-{}", Uuid::now_v7()));
+        let store = Store::open(&state).expect("store");
+        let settings = Settings {
+            version: 1,
+            interval: 60,
+            wait: 45,
+            policy: owner,
+            pins: vec![KeyHash([1; 32])],
+        };
+        store
+            .save(&Saved {
+                device: Uuid::from_u128(1),
+                pins: settings.pins.clone(),
+                settings,
+            })
+            .expect("save");
+        let identity = Identity::generate().expect("key");
+        store.write(KEY, identity.pkcs8()).expect("key");
+        let mut config = config;
+        config["hub"] = json!("127.0.0.1:1");
+        config["state"] = json!(state);
+        let config: Config = serde_json::from_value(config).expect("config");
+        let modules = Modules {
+            collectors: vec![Box::new(Health)],
+            actuators: vec![Box::new(Updater { result })],
+        };
+        Agent::start(config, modules, Timing::default()).expect("start")
+    }
+
+    fn owner(fields: &[FieldId], capabilities: &[CapabilityId]) -> Policy {
+        Policy {
+            fields: fields.iter().copied().collect(),
+            capabilities: capabilities.iter().copied().collect(),
+        }
+    }
+
+    fn update(id: u128) -> Command {
+        Command::new(
+            Uuid::from_u128(id),
+            &Action::AgentUpdate(Update {
+                version: "0.2.0".to_owned(),
+            }),
+        )
+    }
+
+    fn outcome(agent: &mut Agent, command: &Command) -> Option<Outcome> {
+        agent.command(command).map(|result| result.outcome)
+    }
+
+    fn state(agent: &Agent) -> PathBuf {
+        agent.config.state.clone()
+    }
+
+    #[test]
+    fn runs_permitted_commands_once() {
+        let allowed = json!({ "capabilities": ["agent.update"] });
+        let mut agent = enrolled(
+            allowed.clone(),
+            owner(&[], &[CapabilityId::AgentUpdate]),
+            Ok(()),
+        );
+        assert_eq!(outcome(&mut agent, &update(1)), Some(Outcome::Applied));
+        assert_eq!(outcome(&mut agent, &update(1)), None);
+
+        let unknown = Command {
+            id: Uuid::from_u128(2),
+            capability: "lights.off".to_owned(),
+            arguments: json!({}),
+        };
+        let invalid = Command {
+            id: Uuid::from_u128(3),
+            capability: "agent.update".to_owned(),
+            arguments: json!({ "version": "not a version!" }),
+        };
+        assert_eq!(
+            outcome(&mut agent, &unknown),
+            Some(Outcome::Refused {
+                reason: Refusal::Unsupported
+            })
+        );
+        assert_eq!(
+            outcome(&mut agent, &invalid),
+            Some(Outcome::Refused {
+                reason: Refusal::Invalid
+            })
+        );
+        fs_cleanup(&state(&agent));
+
+        let mut failing = agent_with_failure(allowed);
+        assert_eq!(
+            outcome(&mut failing, &update(4)),
+            Some(Outcome::Failed {
+                reason: "signature check failed".to_owned()
+            })
+        );
+        fs_cleanup(&state(&failing));
+    }
+
+    fn agent_with_failure(config: serde_json::Value) -> Agent {
+        enrolled(
+            config,
+            owner(&[], &[CapabilityId::AgentUpdate]),
+            Err("signature check\nfailed".to_owned()),
+        )
+    }
+
+    #[test]
+    fn refuses_what_either_policy_forbids() {
+        let cases = [
+            (
+                json!({}),
+                &[CapabilityId::AgentUpdate][..],
+                Refusal::DeviceOff,
+            ),
+            (
+                json!({ "capabilities": ["agent.update"] }),
+                &[][..],
+                Refusal::OwnerOff,
+            ),
+            (
+                json!({ "capabilities": ["agent.update"], "read_only": true }),
+                &[CapabilityId::AgentUpdate][..],
+                Refusal::ReadOnly,
+            ),
+        ];
+        for (config, capabilities, reason) in cases {
+            let mut agent = enrolled(config, owner(&[], capabilities), Ok(()));
+            assert_eq!(
+                outcome(&mut agent, &update(1)),
+                Some(Outcome::Refused { reason })
+            );
+            fs_cleanup(&state(&agent));
+        }
+    }
+
+    #[test]
+    fn collects_only_what_both_policies_share() {
+        // The device allows both fields, the owner shares one.
+        let mut agent = enrolled(json!({}), owner(&[FieldId::Cpu], &[]), Ok(()));
+        agent.report_at = Some(Instant::now());
+        agent.collect();
+        let samples = agent.buffer.batch(usize::MAX);
+        assert_eq!(samples.len(), 1);
+        assert_eq!(
+            samples[0].values.keys().copied().collect::<Vec<_>>(),
+            [FieldId::Cpu]
+        );
+        assert!(agent.report_at.is_some_and(|at| at > Instant::now()));
+        fs_cleanup(&state(&agent));
+
+        // The config narrows the device policy below what the owner shares.
+        let mut agent = enrolled(
+            json!({ "fields": ["health.memory"] }),
+            owner(&[FieldId::Cpu], &[]),
+            Ok(()),
+        );
+        agent.report_at = Some(Instant::now());
+        agent.collect();
+        assert!(agent.buffer.is_empty());
+        fs_cleanup(&state(&agent));
+    }
+
+    #[test]
+    fn the_config_can_lengthen_the_interval() {
+        let agent = enrolled(json!({ "interval": 600 }), Policy::default(), Ok(()));
+        assert_eq!(agent.interval(), Duration::from_secs(600));
+        fs_cleanup(&state(&agent));
+    }
+
+    fn fs_cleanup(state: &std::path::Path) {
+        std::fs::remove_dir_all(state).expect("cleanup");
+    }
+
+    #[test]
+    fn cleans_failure_reasons() {
+        assert_eq!(clean("  no such\nroute "), "no such route");
+        assert_eq!(clean(""), "failed");
+        assert_eq!(clean(&"é".repeat(200)).len(), 256);
+    }
+}

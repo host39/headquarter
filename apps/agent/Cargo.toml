@@ -1,0 +1,43 @@
+[package]
+name = "headquarter-agent"
+description = "The Headquarter device agent: enrollment, identity, the hub connection, scheduling and the consent filter, with capability modules behind features."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "headquarter-agent"
+path = "src/main.rs"
+
+# Built for servers and routers alike, MIPS musl included (ADR-007): one blocking thread, no async
+# runtime, no HTTP client crate. `make boundaries` keeps runtimes, HTTP and database crates out.
+[dependencies]
+aws-lc-rs = { workspace = true }
+flate2 = { workspace = true }
+headquarter-protocol = { workspace = true }
+rustls = { workspace = true }
+rustls-webpki = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+socket2 = { workspace = true, features = ["all"] }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true, features = ["serde"] }
+
+[features]
+default = ["device"]
+# Collector of the device fields: hostname, kernel, uptime.
+device = []
+
+[dev-dependencies]
+headquarter-api = { workspace = true }
+headquarter-core = { workspace = true, features = ["testing"] }
+chrono = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true, features = ["v7"] }
+
+[lints]
+workspace = true

@@ -5,6 +5,7 @@
 //! - [`command`]: typed command arguments and their validation.
 //! - [`policy`]: the device and owner policies and their intersection.
 //! - [`token`]: the enrollment token, key hashes and fingerprints ([ADR-009]).
+//! - [`certificate`]: the self-signed Ed25519 certificates both sides present ([ADR-009]).
 //!
 //! The crate does no IO and reads no clock: times and random bytes come from the caller.
 //!
@@ -13,6 +14,7 @@
 //! [ADR-010]: https://github.com/host39/headquarter/blob/main/docs/adr/010-consent-and-permission-model.md
 
 pub mod catalog;
+pub mod certificate;
 pub mod command;
 pub mod error;
 mod ids;

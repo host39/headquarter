@@ -78,9 +78,16 @@ fn enrolled() {
 fn poll() {
     let json = round_trip(&Poll {
         settings: 7,
+        wait: None,
         sent: 5,
     });
     assert_eq!(json, json!({ "settings": 7, "sent": 5 }));
+    let json = round_trip(&Poll {
+        settings: 7,
+        wait: Some(12),
+        sent: 5,
+    });
+    assert_eq!(json, json!({ "settings": 7, "wait": 12, "sent": 5 }));
 }
 
 #[test]

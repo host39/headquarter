@@ -66,6 +66,10 @@ pub enum State {
 pub struct Poll {
     /// The settings version the agent holds.
     pub settings: u64,
+    /// The longest the agent wants to wait, in seconds, when its next report is due before the
+    /// hub's wait ends. The hub holds the poll for the shorter of the two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<u32>,
     pub sent: u64,
 }
 

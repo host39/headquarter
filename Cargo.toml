@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/api", "packages/*"]
+members = ["apps/agent", "apps/api", "packages/*"]
 # The Tauri apps and `packages/native` are their own workspace (`packages/native/README.md`).
 exclude = ["apps/apk", "apps/dap", "apps/ios", "packages/native"]
 
@@ -19,6 +19,7 @@ headquarter-database = { path = "packages/database" }
 headquarter-logger = { path = "packages/logger" }
 headquarter-middleware = { path = "packages/middleware" }
 headquarter-protocol = { path = "packages/protocol" }
+headquarter-api = { path = "apps/api" }
 
 # Authentication (https://github.com/atb00ker/rsauth): pinned to a commit until the first release.
 # Members enable only the features they use.
@@ -26,11 +27,13 @@ rsauth = { git = "https://github.com/atb00ker/rsauth", rev = "bc19bc333160d3c285
 
 # External crates
 async-trait = "0.1.92"
+# The agent's keys, randomness and hashes (ADR-007, ADR-009); already in the tree through rustls.
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 axum = "0.8.9"
 base64 = "0.22.1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
-# gzip request bodies in the device listener tests.
-flate2 = "1.1.11"
+# gzip request bodies of the agent and the device listener tests (ADR-008).
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 getrandom = "0.4.3"
 http-body-util = "0.1.3"
 # The device listener (ADR-009): HTTP/1.1 over its own TLS accept loop.
@@ -42,6 +45,8 @@ ring = "0.17.14"
 # provider is passed to the server config explicitly, never installed process-wide.
 rustls = { version = "0.23.46", default-features = false, features = ["std", "aws_lc_rs", "prefer-post-quantum"] }
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["std"] }
+# The agent's outbound socket: source address and interface binding before connect.
+socket2 = "0.6.5"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 sha2 = "0.11.3"
@@ -52,7 +57,7 @@ tokio-rustls = { version = "0.26.4", default-features = false }
 tokio = { version = "1.48.0", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
 tower = "0.5.2"
 tower-http = "0.7.1"
-tracing = "0.1.41"
+tracing = { version = "0.1.41", default-features = false, features = ["std"] }
 tracing-subscriber = "0.3.20"
 ts-rs = "12.0.1"
 utoipa = "6.0.0"

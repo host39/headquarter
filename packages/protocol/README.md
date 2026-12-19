@@ -11,7 +11,7 @@ Every route is a `POST` under `/agent/v1` on the device listener, with a JSON bo
 | Route | Request | Answer |
 | --- | --- | --- |
 | `/agent/v1/enroll` | `Enroll`: token id and secret, platform, hostname, agent version, supported capabilities, device policy | `Enrolled`: device id, state, settings |
-| `/agent/v1/poll` | `Poll`: settings version held | `PollAnswer`: state, current settings version, up to 16 commands |
+| `/agent/v1/poll` | `Poll`: settings version held, and optionally a shorter `wait` when the agent's next report is due first | `PollAnswer`: state, current settings version, up to 16 commands |
 | `/agent/v1/settings` | none | `Settings`: version, report interval, wait, owner policy, hub key pins |
 | `/agent/v1/capabilities` | `Capabilities`: agent version, supported capabilities, device policy | 204 |
 | `/agent/v1/reports` | `Report`: samples, each a time and values by field id | 204 |
@@ -66,7 +66,7 @@ The hub builds a `Command` from an `Action`. The agent calls `Command::action` f
 
 ## Tokens and Keys
 
-`Token` parses and prints `hq1.<id>.<secret>.<hub-pin>` (9, 16 and 32 bytes in unpadded base64url). `Debug` never prints the secret. `KeyHash` is the SHA-256 of a public key's Subject Public Key Info; `KeyHash::fingerprint` gives the first 100 bits in base32 as five groups of four characters (`ABCD-EFGH-IJKL-MNOP-QRST`), the string the agent prints and the portal shows for approval.
+`Token` parses and prints `hq1.<id>.<secret>.<hub-pin>` (9, 16 and 32 bytes in unpadded base64url). `Debug` never prints the secret. `certificate` builds the self-signed Ed25519 certificate both sides present (fixed dates, signed by the caller's crypto library) and gives the Subject Public Key Info whose SHA-256 is the `KeyHash`. `KeyHash` is the SHA-256 of a public key's Subject Public Key Info; `KeyHash::fingerprint` gives the first 100 bits in base32 as five groups of four characters (`ABCD-EFGH-IJKL-MNOP-QRST`), the string the agent prints and the portal shows for approval.
 
 ## Tests
 
