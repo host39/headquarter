@@ -30,7 +30,11 @@ cd "$work"
 control() {
   local method=$1
   shift
-  timeout 180 adb shell content call --uri content://com.host39.headquarter.control --method "$method" "$@" 2>&1
+  # adb shell hands one command line to the device's shell: single-quote each argument for it.
+  local quoted=() arg
+  for arg in "$@"; do quoted+=("'${arg//\'/\'\\\'\'}'"); done
+  timeout 180 adb shell content call --uri content://com.host39.headquarter.control \
+    --method "$method" "${quoted[@]}" 2>&1
 }
 
 fail() {

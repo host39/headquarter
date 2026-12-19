@@ -42,7 +42,7 @@ Every control call answers JSON in the bundle's `result`:
 | `enroll` | `--arg <host:port> --extra token:s:<token>` | Writes the hub address, redeems the token, schedules the job |
 | `status` | none | Device id, key fingerprint, hub, settings version, report interval |
 | `policy-get` | none | The device policy: `fields`, `read_only`, `interval`, and what it allows on this phone |
-| `policy-set` | `--arg '{"fields": ["device.uptime"], "read_only": true}'` | Narrows the device policy; `null` sets a key back to its default |
+| `policy-set` | `--arg "'{\"fields\": [\"device.uptime\"], \"read_only\": true}'"` (adb hands the line to the phone's shell, so quote it twice) | Narrows the device policy; `null` sets a key back to its default |
 | `report-now` | none | One cycle now |
 
 The provider is exported but every call needs `android.permission.DUMP`, which only the adb shell holds.
