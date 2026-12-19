@@ -1,0 +1,169 @@
+//! The field catalog, capabilities and the two policy layers.
+
+use std::collections::BTreeSet;
+
+use headquarter_protocol::{
+    CapabilityId, Class, DevicePolicy, FieldId, Invalid, Kind, Platform, Policy, Refusal, Value,
+};
+
+#[test]
+fn ids_are_unique_dotted_and_parse_back() {
+    let fields = FieldId::ALL.iter().map(|field| field.id());
+    let capabilities = CapabilityId::ALL.iter().map(|capability| capability.id());
+    let ids: Vec<&str> = fields.chain(capabilities).collect();
+    let unique: BTreeSet<&str> = ids.iter().copied().collect();
+    assert_eq!(unique.len(), ids.len());
+    for id in ids {
+        let (group, name) = id.split_once('.').expect("dotted id");
+        assert!(!group.is_empty() && !name.is_empty(), "{id}");
+        assert!(
+            id.bytes().all(|byte| byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || byte == b'.'
+                || byte == b'_'),
+            "{id}"
+        );
+    }
+    for field in FieldId::ALL {
+        assert_eq!(FieldId::parse(field.id()), Some(*field));
+        assert_eq!(field.field().id, *field);
+    }
+    for capability in CapabilityId::ALL {
+        assert_eq!(CapabilityId::parse(capability.id()), Some(*capability));
+    }
+}
+
+#[test]
+fn history_only_for_numeric_fields() {
+    for field in FieldId::ALL.iter().map(|id| id.field()) {
+        if field.history {
+            assert!(
+                matches!(field.kind, Kind::Number(_) | Kind::Gauges(_)),
+                "{}",
+                field.id
+            );
+        }
+    }
+}
+
+#[test]
+fn personal_fields_start_shared_only_for_the_token_owner() {
+    assert!(Class::Standard.shared_by_default(false));
+    assert!(Class::Personal.shared_by_default(true));
+    assert!(!Class::Personal.shared_by_default(false));
+    assert_eq!(FieldId::Leases.field().class, Class::Personal);
+    assert_eq!(FieldId::Dns.field().class, Class::Standard);
+}
+
+#[test]
+fn router_fields_and_writes_are_openwrt_only() {
+    assert!(FieldId::Routes.field().supports(Platform::OpenWrt));
+    assert!(!FieldId::Routes.field().supports(Platform::Linux));
+    assert!(!FieldId::Containers.field().supports(Platform::OpenWrt));
+    assert!(CapabilityId::AgentUpdate.supports(Platform::Linux));
+    assert!(!CapabilityId::DnsServers.supports(Platform::Linux));
+}
+
+#[test]
+fn values_are_checked_against_the_catalog() {
+    assert_eq!(Value::Number(100.0).check(FieldId::Cpu), Ok(()));
+    assert_eq!(
+        Value::Number(100.5).check(FieldId::Cpu),
+        Err(Invalid::Range("health.cpu"))
+    );
+    assert_eq!(
+        Value::Number(f64::NAN).check(FieldId::Load),
+        Err(Invalid::Range("health.load"))
+    );
+    assert_eq!(
+        Value::Number(-1.0).check(FieldId::Uptime),
+        Err(Invalid::Range("device.uptime"))
+    );
+    assert_eq!(
+        Value::Number(1.0).check(FieldId::Hostname),
+        Err(Invalid::Kind(FieldId::Hostname))
+    );
+    assert_eq!(
+        Value::Text(String::new()).check(FieldId::Os),
+        Err(Invalid::Text("device.os"))
+    );
+    assert_eq!(
+        Value::Text("a\nb".to_owned()).check(FieldId::Os),
+        Err(Invalid::Text("device.os"))
+    );
+    assert_eq!(Value::List(Vec::new()).check(FieldId::Leases), Ok(()));
+    assert_eq!(
+        Value::List(vec!["x".to_owned(); 513]).check(FieldId::Dns),
+        Err(Invalid::TooMany("net.dns"))
+    );
+    let row = [("password".to_owned(), "x".to_owned())]
+        .into_iter()
+        .collect();
+    assert_eq!(
+        Value::Records(vec![row]).check(FieldId::Hosts),
+        Err(Invalid::Column {
+            field: FieldId::Hosts,
+            column: "password".to_owned()
+        })
+    );
+}
+
+#[test]
+fn the_effective_policy_is_the_intersection() {
+    let device = DevicePolicy {
+        read_only: false,
+        fields: BTreeSet::from([FieldId::Cpu, FieldId::Leases]),
+        capabilities: BTreeSet::from([CapabilityId::DnsServers, CapabilityId::HostsEntries]),
+    };
+    let owner = Policy {
+        fields: BTreeSet::from([FieldId::Cpu, FieldId::Dns]),
+        capabilities: BTreeSet::from([CapabilityId::DnsServers, CapabilityId::RoutesStatic]),
+    };
+    let effective = device.effective(&owner);
+    assert_eq!(effective.fields, BTreeSet::from([FieldId::Cpu]));
+    assert_eq!(
+        effective.capabilities,
+        BTreeSet::from([CapabilityId::DnsServers])
+    );
+
+    assert_eq!(device.permit(&owner, CapabilityId::DnsServers), Ok(()));
+    assert_eq!(
+        device.permit(&owner, CapabilityId::RoutesStatic),
+        Err(Refusal::DeviceOff)
+    );
+    assert_eq!(
+        device.permit(&owner, CapabilityId::HostsEntries),
+        Err(Refusal::OwnerOff)
+    );
+
+    let read_only = DevicePolicy {
+        read_only: true,
+        capabilities: BTreeSet::new(),
+        ..device
+    };
+    assert!(read_only.effective(&owner).capabilities.is_empty());
+    assert_eq!(
+        read_only.permit(&owner, CapabilityId::DnsServers),
+        Err(Refusal::ReadOnly)
+    );
+}
+
+#[test]
+fn a_device_policy_must_fit_its_platform() {
+    let policy = DevicePolicy {
+        read_only: false,
+        fields: BTreeSet::from([FieldId::Leases]),
+        capabilities: BTreeSet::new(),
+    };
+    assert_eq!(policy.validate(Platform::OpenWrt), Ok(()));
+    assert_eq!(
+        policy.validate(Platform::Linux),
+        Err(Invalid::FieldPlatform(FieldId::Leases, Platform::Linux))
+    );
+    let read_only = DevicePolicy {
+        read_only: true,
+        fields: BTreeSet::new(),
+        capabilities: BTreeSet::from([CapabilityId::AgentUpdate]),
+    };
+    assert_eq!(read_only.validate(Platform::Linux), Err(Invalid::ReadOnly));
+}

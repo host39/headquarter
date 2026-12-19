@@ -18,6 +18,7 @@ headquarter-core = { path = "packages/core" }
 headquarter-database = { path = "packages/database" }
 headquarter-logger = { path = "packages/logger" }
 headquarter-middleware = { path = "packages/middleware" }
+headquarter-protocol = { path = "packages/protocol" }
 
 # Authentication (https://github.com/atb00ker/rsauth): pinned to a commit until the first release.
 # Members enable only the features they use.
