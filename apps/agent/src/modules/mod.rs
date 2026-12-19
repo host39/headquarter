@@ -1,7 +1,8 @@
-//! Capability modules: collectors read catalog fields, actuators carry out write capabilities.
-//! Each module sits behind a Cargo feature, so a router build carries only what it needs. The
-//! agent core calls a collector only for fields in the effective policy and an actuator only for
-//! a command the policy permits; modules never see anything else.
+//! Capability modules: collectors read catalog fields, tails read new log lines, actuators carry
+//! out write capabilities. Each module sits behind a Cargo feature, so a router build carries
+//! only what it needs. The agent core calls a collector only for fields in the effective policy,
+//! a tail only with the effective policy, and an actuator only for a command the policy permits;
+//! whatever a module returns outside the policy is dropped.
 
 #[cfg(feature = "apps")]
 pub mod apps;
@@ -11,8 +12,14 @@ pub mod changes;
 pub mod containers;
 #[cfg(feature = "device")]
 pub mod device;
+#[cfg(feature = "logs")]
+pub mod files;
 #[cfg(feature = "health")]
 pub mod health;
+#[cfg(feature = "logs")]
+pub mod journal;
+#[cfg(feature = "logs")]
+pub mod logread;
 #[cfg(feature = "network")]
 pub mod network;
 #[cfg(feature = "router")]
@@ -20,8 +27,11 @@ pub mod router;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(feature = "logs")]
+use headquarter_protocol::Level;
 use headquarter_protocol::{
-    Action, CapabilityId, DevicePolicy, FieldId, Outcome, Platform, Refusal, Value,
+    Action, CapabilityId, DevicePolicy, FieldId, Line, Outcome, Platform, Policy, Refusal, Value,
+    logs,
 };
 
 use crate::agent::clean;
@@ -43,6 +53,45 @@ pub trait Collector {
     fn collect(&mut self, wanted: &BTreeSet<FieldId>, values: &mut BTreeMap<FieldId, Value>);
 }
 
+/// Reads new log lines (#36).
+pub trait Tail {
+    /// Log fields this module reads on `platform`.
+    fn fields(&self, platform: Platform) -> Vec<FieldId>;
+
+    /// Fields of [`Self::fields`] this machine has no source for, checked once at start.
+    fn unavailable(&self, _platform: Platform) -> Vec<FieldId> {
+        Vec::new()
+    }
+
+    /// Whether it reads files at the paths of the policy.
+    fn files(&self) -> bool {
+        false
+    }
+
+    /// Adds the lines written since the last call by the sources `policy` (the effective policy)
+    /// shares, at or above each source's minimum level. A source starts at its end when it is
+    /// first shared, or shared again, so nothing written before is sent.
+    fn read(&mut self, policy: &Policy, lines: &mut Vec<Line>);
+}
+
+/// The level a line names near its start (`ERROR`, `warn`, `[debug]`), for sources without
+/// their own: `None` when it names none.
+#[cfg(feature = "logs")]
+pub fn level(message: &str) -> Option<Level> {
+    let start = message.get(..message.len().min(80)).unwrap_or(message);
+    start
+        .split(|character: char| !character.is_ascii_alphabetic())
+        .find_map(|word| match word.to_ascii_uppercase().as_str() {
+            "FATAL" | "PANIC" | "CRIT" | "CRITICAL" | "ERR" | "ERROR" | "EMERG" | "ALERT" => {
+                Some(Level::Error)
+            }
+            "WARN" | "WARNING" => Some(Level::Warning),
+            "INFO" | "NOTICE" => Some(Level::Info),
+            "DEBUG" | "TRACE" => Some(Level::Debug),
+            _ => None,
+        })
+}
+
 /// Carries out one write capability.
 pub trait Actuator {
     fn capability(&self) -> CapabilityId;
@@ -56,16 +105,17 @@ pub trait Actuator {
 #[derive(Default)]
 pub struct Modules {
     pub collectors: Vec<Box<dyn Collector>>,
+    pub tails: Vec<Box<dyn Tail>>,
     pub actuators: Vec<Box<dyn Actuator>>,
 }
 
 impl Modules {
     /// The modules of the enabled features, reading the machine under `/`.
     #[cfg_attr(
-        not(feature = "containers"),
+        not(any(feature = "containers", feature = "logs")),
         expect(
             unused_variables,
-            reason = "only the containers collector reads the config"
+            reason = "only the containers collector and the log files read the config"
         )
     )]
     pub fn builtin(config: &Config) -> Self {
@@ -77,7 +127,8 @@ impl Modules {
                 feature = "network",
                 feature = "apps",
                 feature = "containers",
-                feature = "router"
+                feature = "router",
+                feature = "logs"
             )),
             expect(unused_mut)
         )]
@@ -118,6 +169,28 @@ impl Modules {
                 "/",
                 crate::wireguard::peers,
             )));
+        #[cfg(feature = "logs")]
+        {
+            let root = std::path::Path::new("/");
+            modules
+                .tails
+                .push(Box::new(crate::modules::journal::Journal::find(root)));
+            modules
+                .tails
+                .push(Box::new(crate::modules::logread::Logread::find(root)));
+            modules
+                .tails
+                .push(Box::new(crate::modules::files::Files::new(
+                    config.paths.clone(),
+                )));
+        }
+        #[cfg(all(feature = "logs", feature = "containers"))]
+        modules
+            .tails
+            .push(Box::new(crate::modules::containers::ContainerLogs::new(
+                std::path::Path::new("/"),
+                config.containers.as_deref(),
+            )));
         #[cfg(feature = "router")]
         for changes in crate::modules::changes::Changes::builtin() {
             modules.actuators.push(Box::new(changes));
@@ -130,8 +203,29 @@ impl Modules {
         self.collectors
             .iter()
             .flat_map(|collector| collector.fields(platform))
+            .chain(self.tails.iter().flat_map(|tail| tail.fields(platform)))
             .filter(|field| field.field().supports(platform))
             .collect()
+    }
+
+    /// New log lines of the sources `policy` (the effective policy) shares, at or above their
+    /// minimum levels; nothing else, whatever a tail adds.
+    pub fn read(&mut self, policy: &Policy) -> Vec<Line> {
+        let mut lines = Vec::new();
+        for tail in &mut self.tails {
+            tail.read(policy, &mut lines);
+        }
+        lines.retain(|line| {
+            let minimum = match (line.source.field(), &line.path) {
+                (Some(field), None) if policy.fields.contains(&field) => Some(policy.level(field)),
+                (None, Some(path)) if logs::matches(path, &line.name) => {
+                    policy.paths.get(path).copied()
+                }
+                _ => None,
+            };
+            minimum.is_some_and(|minimum| line.level >= minimum)
+        });
+        lines
     }
 
     /// Capabilities some module carries out on `platform`, and `agent.update` when the build has
@@ -185,6 +279,11 @@ impl Modules {
             .collectors
             .iter()
             .flat_map(|collector| collector.unavailable(platform))
+            .chain(
+                self.tails
+                    .iter()
+                    .flat_map(|tail| tail.unavailable(platform)),
+            )
             .collect();
         let (unavailable, fields): (BTreeSet<FieldId>, BTreeSet<FieldId>) = config
             .allowed(platform)
@@ -204,11 +303,18 @@ impl Modules {
                 .copied()
                 .collect()
         };
+        // Phones have no log files the agent may read (ADR-013).
+        let paths = if platform != Platform::Android && self.tails.iter().any(|tail| tail.files()) {
+            config.paths.clone()
+        } else {
+            BTreeSet::new()
+        };
         DevicePolicy {
             read_only: config.read_only,
             fields,
             unavailable,
             capabilities,
+            paths,
         }
     }
 }
@@ -275,6 +381,7 @@ mod tests {
     fn modules() -> Modules {
         Modules {
             collectors: vec![Box::new(Fixed)],
+            tails: Vec::new(),
             actuators: vec![Box::new(Dns)],
         }
     }
@@ -313,6 +420,7 @@ mod tests {
 
         let mains = Modules {
             collectors: vec![Box::new(Fixed), Box::new(Mains)],
+            tails: Vec::new(),
             actuators: Vec::new(),
         };
         let laptop = mains.policy(&config(r#"{ "hub": "h:1" }"#), Platform::Linux);

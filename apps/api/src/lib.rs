@@ -13,7 +13,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::middleware::from_fn;
 use headquarter_core::{
-    AgentService, CommandService, DeviceService, ReleaseService, TelemetryService,
+    AgentService, CommandService, DeviceService, LogService, ReleaseService, TelemetryService,
 };
 use headquarter_database::DbPool;
 use headquarter_middleware::{
@@ -30,6 +30,7 @@ pub struct AppDependencies {
     pub auth: RsAuth,
     pub devices: DeviceService,
     pub telemetry: TelemetryService,
+    pub logs: LogService,
     pub commands: CommandService,
     pub releases: ReleaseService,
     pub polls: Arc<Polls>,
@@ -42,6 +43,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         auth,
         devices,
         telemetry,
+        logs,
         commands,
         releases,
         polls,
@@ -56,6 +58,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         db,
         devices,
         telemetry,
+        logs,
         commands,
         releases,
         polls,
@@ -81,7 +84,10 @@ pub fn create_device_app(
     devices: DeviceService,
     telemetry: TelemetryService,
     releases: ReleaseService,
+    logs: LogService,
     polls: Arc<Polls>,
 ) -> Router {
-    routes::agent::router(AgentState::new(agent, devices, telemetry, releases, polls))
+    routes::agent::router(AgentState::new(
+        agent, devices, telemetry, releases, logs, polls,
+    ))
 }

@@ -14,6 +14,9 @@ Type=exec
 ExecStart=/usr/bin/headquarter-agent run
 User=headquarter-agent
 Group=headquarter-agent
+# Reads the system journal for `logs.journal` (#36), only while its owner shares it. Without the
+# group, journalctl shows the agent's own entries only.
+SupplementaryGroups=systemd-journal
 Restart=on-failure
 RestartSec=10s
 UMask=0077

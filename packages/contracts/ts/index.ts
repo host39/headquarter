@@ -3,6 +3,7 @@
 // satisfy its generated type, so drift fails `make type-check`.
 
 import type { ActivityDto } from "@contracts/generated/ActivityDto";
+import type { AddLogPathRequest } from "@contracts/generated/AddLogPathRequest";
 import type { BackgroundDto } from "@contracts/generated/BackgroundDto";
 import type { CommandDto } from "@contracts/generated/CommandDto";
 import type { CommandState } from "@contracts/generated/CommandState";
@@ -11,6 +12,7 @@ import type { CreatedEnrollmentTokenDto } from "@contracts/generated/CreatedEnro
 import type { CreateEnrollmentTokenRequest } from "@contracts/generated/CreateEnrollmentTokenRequest";
 import type { DeviceDetailsDto } from "@contracts/generated/DeviceDetailsDto";
 import type { DeviceDto } from "@contracts/generated/DeviceDto";
+import type { DeviceLogsDto } from "@contracts/generated/DeviceLogsDto";
 import type { DevicePlatform } from "@contracts/generated/DevicePlatform";
 import type { DeviceState } from "@contracts/generated/DeviceState";
 import type { EnrollmentTokenDto } from "@contracts/generated/EnrollmentTokenDto";
@@ -24,6 +26,10 @@ import type { HistoryPointDto } from "@contracts/generated/HistoryPointDto";
 import type { HistoryRange } from "@contracts/generated/HistoryRange";
 import type { HistorySeriesDto } from "@contracts/generated/HistorySeriesDto";
 import type { HubKeyDto } from "@contracts/generated/HubKeyDto";
+import type { LogLevel } from "@contracts/generated/LogLevel";
+import type { LogLineDto } from "@contracts/generated/LogLineDto";
+import type { LogSettingsDto } from "@contracts/generated/LogSettingsDto";
+import type { LogsStatus } from "@contracts/generated/LogsStatus";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { ReleaseArtifactDto } from "@contracts/generated/ReleaseArtifactDto";
 import type { ReleaseDto } from "@contracts/generated/ReleaseDto";
@@ -33,6 +39,8 @@ import type { SharingCapabilityDto } from "@contracts/generated/SharingCapabilit
 import type { SharingDto } from "@contracts/generated/SharingDto";
 import type { SharingFieldChange } from "@contracts/generated/SharingFieldChange";
 import type { SharingFieldDto } from "@contracts/generated/SharingFieldDto";
+import type { SharingLogPathChange } from "@contracts/generated/SharingLogPathChange";
+import type { SharingLogPathDto } from "@contracts/generated/SharingLogPathDto";
 import type { StandbyBucket } from "@contracts/generated/StandbyBucket";
 import type { TelemetryDto } from "@contracts/generated/TelemetryDto";
 import type { TelemetryFieldDto } from "@contracts/generated/TelemetryFieldDto";
@@ -44,16 +52,17 @@ import type { UpdateSharingRequest } from "@contracts/generated/UpdateSharingReq
 import { z } from "zod";
 
 export type { ActivityDto } from "@contracts/generated/ActivityDto";
+export type { AddLogPathRequest } from "@contracts/generated/AddLogPathRequest";
 export type { BackgroundDto } from "@contracts/generated/BackgroundDto";
 export type { CommandDto } from "@contracts/generated/CommandDto";
 export type { CommandState } from "@contracts/generated/CommandState";
 export type { CreateCommandRequest } from "@contracts/generated/CreateCommandRequest";
 export type { CreatedEnrollmentTokenDto } from "@contracts/generated/CreatedEnrollmentTokenDto";
 export type { CreateEnrollmentTokenRequest } from "@contracts/generated/CreateEnrollmentTokenRequest";
-
 export type { DetailsResponse } from "@contracts/generated/DetailsResponse";
 export type { DeviceDetailsDto } from "@contracts/generated/DeviceDetailsDto";
 export type { DeviceDto } from "@contracts/generated/DeviceDto";
+export type { DeviceLogsDto } from "@contracts/generated/DeviceLogsDto";
 export type { DevicePlatform } from "@contracts/generated/DevicePlatform";
 export type { DeviceState } from "@contracts/generated/DeviceState";
 export type { EnrollmentTokenDto } from "@contracts/generated/EnrollmentTokenDto";
@@ -68,6 +77,10 @@ export type { HistoryRange } from "@contracts/generated/HistoryRange";
 export type { HistorySeriesDto } from "@contracts/generated/HistorySeriesDto";
 export type { HubKeyDto } from "@contracts/generated/HubKeyDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
+export type { LogLevel } from "@contracts/generated/LogLevel";
+export type { LogLineDto } from "@contracts/generated/LogLineDto";
+export type { LogSettingsDto } from "@contracts/generated/LogSettingsDto";
+export type { LogsStatus } from "@contracts/generated/LogsStatus";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { ReleaseArtifactDto } from "@contracts/generated/ReleaseArtifactDto";
 export type { ReleaseDto } from "@contracts/generated/ReleaseDto";
@@ -77,6 +90,8 @@ export type { SharingCapabilityDto } from "@contracts/generated/SharingCapabilit
 export type { SharingDto } from "@contracts/generated/SharingDto";
 export type { SharingFieldChange } from "@contracts/generated/SharingFieldChange";
 export type { SharingFieldDto } from "@contracts/generated/SharingFieldDto";
+export type { SharingLogPathChange } from "@contracts/generated/SharingLogPathChange";
+export type { SharingLogPathDto } from "@contracts/generated/SharingLogPathDto";
 export type { StandbyBucket } from "@contracts/generated/StandbyBucket";
 export type { TelemetryDto } from "@contracts/generated/TelemetryDto";
 export type { TelemetryFieldDto } from "@contracts/generated/TelemetryFieldDto";
@@ -252,6 +267,7 @@ export const fieldCategorySchema = z.enum([
   "apps",
   "containers",
   "router",
+  "logs",
 ]) satisfies z.ZodType<FieldCategory>;
 
 export const fieldClassSchema = z.enum(["standard", "personal"]) satisfies z.ZodType<FieldClass>;
@@ -322,6 +338,18 @@ export const telemetryHistorySchema = z.object({
   series: z.array(historySeriesSchema),
 }) satisfies z.ZodType<TelemetryHistoryDto>;
 
+export const logLevelSchema = z.enum([
+  "debug",
+  "info",
+  "warning",
+  "error",
+]) satisfies z.ZodType<LogLevel>;
+
+export const logSettingsSchema = z.object({
+  minimum: logLevelSchema,
+  keepDays: z.number().int().min(1).max(90),
+}) satisfies z.ZodType<LogSettingsDto>;
+
 export const sharingFieldSchema = z.object({
   id: z.string(),
   category: fieldCategorySchema,
@@ -332,7 +360,15 @@ export const sharingFieldSchema = z.object({
   shared: z.boolean(),
   keepsHistory: z.boolean(),
   history: historyChoiceSchema,
+  log: logSettingsSchema.nullable(),
 }) satisfies z.ZodType<SharingFieldDto>;
+
+export const sharingLogPathSchema = z.object({
+  pattern: z.string().startsWith("/"),
+  allowedOnDevice: z.boolean(),
+  shared: z.boolean(),
+  log: logSettingsSchema,
+}) satisfies z.ZodType<SharingLogPathDto>;
 
 export const sharingCapabilitySchema = z.object({
   id: z.string(),
@@ -349,19 +385,56 @@ export const sharingSchema = z.object({
   fields: z.array(sharingFieldSchema),
   capabilities: z.array(sharingCapabilitySchema),
   askBeforeChange: z.boolean(),
+  logsEnabled: z.boolean(),
+  logPaths: z.array(sharingLogPathSchema),
 }) satisfies z.ZodType<SharingDto>;
 
 export const sharingFieldChangeSchema = z.strictObject({
   shared: z.boolean().optional(),
   history: historyChoiceSchema.optional(),
+  minimum: logLevelSchema.optional(),
+  keepDays: z.number().int().min(1).max(90).optional(),
 }) satisfies z.ZodType<SharingFieldChange>;
+
+export const sharingLogPathChangeSchema = z.strictObject({
+  shared: z.boolean().optional(),
+  minimum: logLevelSchema.optional(),
+  keepDays: z.number().int().min(1).max(90).optional(),
+}) satisfies z.ZodType<SharingLogPathChange>;
 
 export const updateSharingRequestSchema = z.strictObject({
   interval: z.number().int().min(60).max(86400).optional(),
   fields: z.record(z.string(), sharingFieldChangeSchema).optional(),
   capabilities: z.record(z.string(), z.boolean()).optional(),
   askBeforeChange: z.boolean().optional(),
+  logPaths: z.record(z.string(), sharingLogPathChangeSchema).optional(),
 }) satisfies z.ZodType<UpdateSharingRequest>;
+
+export const logsStatusSchema = z.enum([
+  "off",
+  "notShared",
+  "collecting",
+]) satisfies z.ZodType<LogsStatus>;
+
+export const logLineSchema = z.object({
+  time: z.iso.datetime({ offset: true }),
+  level: logLevelSchema,
+  source: z.string(),
+  name: z.string(),
+  path: z.string().nullable(),
+  message: z.string(),
+  extra: z.record(z.string(), z.string()),
+}) satisfies z.ZodType<LogLineDto>;
+
+export const deviceLogsSchema = z.object({
+  deviceId: z.uuid(),
+  status: logsStatusSchema,
+  lines: z.array(logLineSchema),
+}) satisfies z.ZodType<DeviceLogsDto>;
+
+export const addLogPathRequestSchema = z.strictObject({
+  pattern: z.string().startsWith("/").max(256),
+}) satisfies z.ZodType<AddLogPathRequest>;
 
 export const commandStateSchema = z.enum([
   "awaitingOwner",

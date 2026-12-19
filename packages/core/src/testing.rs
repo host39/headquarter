@@ -13,8 +13,9 @@ use uuid::Uuid;
 use crate::domains::commands::{Command, CommandRepository, CommandState};
 use crate::domains::devices::{
     ActivityQuery, Announcement, Audit, Device, DeviceQuery, DeviceRepository, DeviceState,
-    Enrollment, EnrollmentToken, Forget,
+    Enrollment, EnrollmentToken, Forget, LogSettings,
 };
+use crate::domains::logs::{Deletion, LogFilter, LogQuery, LogRepository, LogStore, StoredLine};
 use crate::domains::releases::{Release, ReleaseRepository};
 use crate::domains::telemetry::{Bucket, Point, Reading, Series, Stored, TelemetryRepository};
 use crate::ports::clock::Clock;
@@ -44,6 +45,7 @@ pub fn device(platform: Platform) -> Device {
         ask: false,
         interval: DEFAULT_INTERVAL,
         history: BTreeMap::new(),
+        logs: LogSettings::default(),
         settings: 1,
         settings_seen: 0,
         next_key: None,
@@ -98,6 +100,7 @@ struct Store {
     points: Vec<(Uuid, Point)>,
     commands: HashMap<Uuid, Command>,
     releases: HashMap<String, (Release, HashMap<String, Vec<u8>>)>,
+    deletions: Vec<Deletion>,
 }
 
 /// [`DeviceRepository`], [`CommandRepository`], [`ReleaseRepository`] and [`TelemetryRepository`] in memory, with the same transaction and
@@ -185,12 +188,152 @@ impl Store {
     }
 
     fn forget(&mut self, id: Uuid, forget: &Forget) {
+        if !forget.logs.is_empty() {
+            self.deletions.push(Deletion {
+                id: Uuid::now_v7(),
+                device: id,
+                keys: forget.logs.iter().cloned().collect(),
+                task: None,
+            });
+        }
         self.readings
             .retain(|(device, field), _| *device != id || !forget.fields.contains(field));
         self.points.retain(|(device, point)| {
             *device != id
                 || !(forget.fields.contains(&point.field) || forget.history.contains(&point.field))
         });
+    }
+}
+
+#[async_trait]
+impl LogRepository for MemoryDevices {
+    async fn pending(&self) -> DomainResult<Vec<Deletion>> {
+        Ok(self.store().deletions.clone())
+    }
+
+    async fn started(&self, id: Uuid, task: &str) -> DomainResult<()> {
+        if let Some(deletion) = self
+            .store()
+            .deletions
+            .iter_mut()
+            .find(|deletion| deletion.id == id)
+        {
+            deletion.task = Some(task.to_owned());
+        }
+        Ok(())
+    }
+
+    async fn finished(&self, id: Uuid) -> DomainResult<()> {
+        self.store().deletions.retain(|deletion| deletion.id != id);
+        Ok(())
+    }
+}
+
+/// [`LogStore`] in memory. Deletions run when [`MemoryLogs::finish`] is called, so tests see the
+/// task running first; `size` is set by the test.
+#[derive(Default)]
+pub struct MemoryLogs(Mutex<LogsState>);
+
+#[derive(Default)]
+struct LogsState {
+    lines: Vec<StoredLine>,
+    tasks: Vec<(String, LogFilter)>,
+    started: Vec<LogFilter>,
+    size: u64,
+}
+
+impl MemoryLogs {
+    fn state(&self) -> std::sync::MutexGuard<'_, LogsState> {
+        self.0.lock().expect("memory logs")
+    }
+
+    pub fn lines(&self) -> Vec<StoredLine> {
+        self.state().lines.clone()
+    }
+
+    /// Every deletion started so far, oldest first.
+    pub fn deletions(&self) -> Vec<LogFilter> {
+        self.state().started.clone()
+    }
+
+    pub fn set_size(&self, size: u64) {
+        self.state().size = size;
+    }
+
+    /// Runs every running deletion.
+    pub fn finish(&self) {
+        let mut state = self.state();
+        let tasks = std::mem::take(&mut state.tasks);
+        for (_, filter) in tasks {
+            state.lines.retain(|line| !selects(&filter, line));
+        }
+    }
+}
+
+/// Whether a deletion `filter` removes `line`.
+pub fn selects(filter: &LogFilter, line: &StoredLine) -> bool {
+    filter.before.is_none_or(|before| line.time < before)
+        && filter.selectors.as_ref().is_none_or(|selectors| {
+            selectors.iter().any(|selector| {
+                selector.device == line.device
+                    && (selector.keys.is_empty() || selector.keys.contains(&line.key()))
+                    && !selector.except.contains(&line.key())
+            })
+        })
+}
+
+#[async_trait]
+impl LogStore for MemoryLogs {
+    async fn insert(&self, lines: &[StoredLine]) -> DomainResult<()> {
+        self.state().lines.extend_from_slice(lines);
+        Ok(())
+    }
+
+    async fn query(&self, query: &LogQuery) -> DomainResult<Vec<StoredLine>> {
+        let mut lines: Vec<StoredLine> = self
+            .state()
+            .lines
+            .iter()
+            .filter(|line| {
+                line.device == query.device
+                    && query.keys.contains(&line.key())
+                    && line.time >= query.from
+                    && line.time < query.to
+                    && line.level >= query.minimum
+                    && query.search.as_ref().is_none_or(|search| {
+                        line.message.to_lowercase().contains(&search.to_lowercase())
+                    })
+            })
+            .cloned()
+            .collect();
+        lines.sort_by_key(|line| std::cmp::Reverse(line.time));
+        lines.truncate(query.limit as usize);
+        Ok(lines)
+    }
+
+    async fn delete(&self, filter: &LogFilter) -> DomainResult<String> {
+        let mut state = self.state();
+        let task = Uuid::now_v7().to_string();
+        state.tasks.push((task.clone(), filter.clone()));
+        state.started.push(filter.clone());
+        Ok(task)
+    }
+
+    async fn running(&self) -> DomainResult<BTreeSet<String>> {
+        Ok(self
+            .state()
+            .tasks
+            .iter()
+            .map(|(task, _)| task.clone())
+            .collect())
+    }
+
+    async fn size(&self) -> DomainResult<u64> {
+        Ok(self.state().size)
+    }
+
+    async fn oldest(&self) -> DomainResult<Option<DateTime<Utc>>> {
+        Ok(self.state().lines.iter().map(|line| line.time).min())
     }
 }
 
@@ -352,6 +495,12 @@ impl DeviceRepository for MemoryDevices {
             .retain(|_, token| token.replaces != Some(device.id));
         store.retired.insert(device.key);
         store.retired.extend(device.next_key);
+        store.deletions.push(Deletion {
+            id: Uuid::now_v7(),
+            device: device.id,
+            keys: Vec::new(),
+            task: None,
+        });
         store.audit.push(audit.clone());
         Ok(true)
     }

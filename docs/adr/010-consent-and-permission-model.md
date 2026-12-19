@@ -83,6 +83,8 @@ The catalog lives in the shared protocol crate (#25), so the agent, the hub and 
 
 **Log sources.** A source the agent cannot find shows as Not Installed and cannot be switched on (#36). An administrator may propose a file path (wildcards allowed) on any device, but the path is collected only when it matches a path the device policy allows, after the agent resolves symlinks and `..`. The device policy allows no file paths by default. Container logs follow the container source's consent first; the app access level (#35) then decides who may read an app's logs on the hub.
 
+As built (#36, #51): the sources are the Personal fields `logs.journal`, `logs.docker`, `logs.podman` (Linux) and `logs.logread` (OpenWrt), each with an owner-chosen minimum level (default Info And Above) and retention. File paths are a separate list: the device policy's `paths` (the agent config's patterns) is the ceiling, an administrator adds a pattern on the hub, and it starts shared only when that administrator owns the device. The owner or an administrator removes a pattern, which deletes its lines. Without a log store the hub strips log sources from the settings it sends.
+
 ### Write Capabilities
 
 Each capability in the catalog has an id, the platforms that support it, an argument schema the agent validates, and whether Ask Me Before Each Change can apply.

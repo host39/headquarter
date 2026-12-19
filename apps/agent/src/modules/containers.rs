@@ -15,14 +15,22 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
+#[cfg(feature = "logs")]
+use headquarter_protocol::limits::LOG_LINES;
 use headquarter_protocol::limits::VALUE_ITEMS;
 use headquarter_protocol::{FieldId, Platform, Value};
+#[cfg(feature = "logs")]
+use headquarter_protocol::{Level, Line, Policy, Source};
 use serde::Deserialize;
 
 use crate::config::Endpoint;
 use crate::http::read_response;
 use crate::modules::Collector;
+#[cfg(feature = "logs")]
+use crate::modules::{Tail, level};
 use crate::system::clean;
+#[cfg(feature = "logs")]
+use crate::system::now;
 
 /// Sockets looked for under the root when the config names no endpoint: Docker's, then rootful
 /// Podman's (`podman.socket`).
@@ -84,7 +92,7 @@ impl Endpoint {
 trait Stream: Read + Write {}
 impl<T: Read + Write> Stream for T {}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Engine {
     Docker,
     Podman,
@@ -168,20 +176,7 @@ impl Containers {
         for (endpoint, engine) in &mut self.endpoints {
             let found = match *engine {
                 Some(found) => found,
-                None => {
-                    let version: Version = endpoint
-                        .get_json("/version")
-                        .map_err(|error| format!("{endpoint}: {error}"))?;
-                    let podman = version
-                        .components
-                        .iter()
-                        .any(|component| component.name.to_ascii_lowercase().contains("podman"));
-                    *engine.insert(if podman {
-                        Engine::Podman
-                    } else {
-                        Engine::Docker
-                    })
-                }
+                None => *engine.insert(detect(endpoint)?),
             };
             let listed: Vec<Listed> = endpoint
                 .get_json("/containers/json?all=1")
@@ -197,6 +192,22 @@ impl Containers {
         rows.truncate(VALUE_ITEMS);
         Ok(rows)
     }
+}
+
+/// Whether the endpoint is Docker or Podman, from its `/version` answer.
+fn detect(endpoint: &Endpoint) -> Result<Engine, String> {
+    let version: Version = endpoint
+        .get_json("/version")
+        .map_err(|error| format!("{endpoint}: {error}"))?;
+    let podman = version
+        .components
+        .iter()
+        .any(|component| component.name.to_ascii_lowercase().contains("podman"));
+    Ok(if podman {
+        Engine::Podman
+    } else {
+        Engine::Docker
+    })
 }
 
 /// A container as a record; a cell that is not valid message text is left out.
@@ -276,6 +287,273 @@ impl Collector for Containers {
     }
 }
 
+/// The logs of running containers (`logs.docker`, `logs.podman`, #36) through
+/// `GET /containers/{id}/logs` with timestamps, from the second each engine's logs were shared or
+/// after the newest line sent. Lines carry the container's name and, as `app`, the app it serves
+/// (#99). A line's level is the one it names (`ERROR`, `warn`), otherwise `info` from standard
+/// output and `warning` from standard error.
+#[cfg(feature = "logs")]
+pub struct ContainerLogs {
+    endpoints: Vec<(Endpoint, Option<Engine>)>,
+    /// For each engine whose logs are shared, the Unix second sharing began.
+    shared: BTreeMap<&'static str, u64>,
+    /// For each container id, the time of the newest line sent, in nanoseconds.
+    newest: BTreeMap<String, u128>,
+    failing: bool,
+}
+
+#[cfg(feature = "logs")]
+impl ContainerLogs {
+    /// The engines of `configured` endpoints, or of the default sockets under `root`, asked once
+    /// at start whether they are Docker or Podman.
+    pub fn new(root: &Path, configured: Option<&[Endpoint]>) -> Self {
+        let endpoints = Containers::new(root, configured)
+            .endpoints
+            .into_iter()
+            .map(|(endpoint, _)| {
+                let engine = detect(&endpoint).ok();
+                (endpoint, engine)
+            })
+            .collect();
+        Self::with(endpoints)
+    }
+
+    fn with(endpoints: Vec<(Endpoint, Option<Engine>)>) -> Self {
+        Self {
+            endpoints,
+            shared: BTreeMap::new(),
+            newest: BTreeMap::new(),
+            failing: false,
+        }
+    }
+
+    /// Reads the new lines of every running container of the shared engines.
+    fn follow(&mut self, policy: &Policy, lines: &mut Vec<Line>) -> Result<(), String> {
+        let mut running = BTreeSet::new();
+        for (endpoint, engine) in &mut self.endpoints {
+            let found = match *engine {
+                Some(found) => found,
+                None => *engine.insert(detect(endpoint)?),
+            };
+            let field = field(found);
+            let Some(since) = self.shared.get(found.name()).copied() else {
+                continue;
+            };
+            let minimum = policy.level(field);
+            let listed: Vec<Listed> = endpoint
+                .get_json("/containers/json")
+                .map_err(|error| format!("{endpoint}: {error}"))?;
+            for container in listed.into_iter().take(VALUE_ITEMS) {
+                if container.id.is_empty()
+                    || !container
+                        .id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric())
+                {
+                    continue;
+                }
+                running.insert(container.id.clone());
+                let after = self.newest.get(&container.id).copied();
+                let from = after.map_or(since, |nanos| {
+                    u64::try_from(nanos / 1_000_000_000).unwrap_or(since)
+                });
+                let path = format!(
+                    "/containers/{}/logs?stdout=1&stderr=1&timestamps=1&since={from}&tail={LOG_LINES}",
+                    container.id
+                );
+                // A container that stopped between the list and this request is skipped.
+                let Ok(body) = endpoint.get(&path) else {
+                    continue;
+                };
+                let name = container
+                    .names
+                    .first()
+                    .map(|name| name.trim_start_matches('/'))
+                    .and_then(clean)
+                    .unwrap_or_else(|| container.id.chars().take(12).collect());
+                let app = app(&container.labels.unwrap_or_default());
+                let mut newest = after;
+                for (stderr, text) in frames(&body) {
+                    let Some((stamp, message)) = text.split_once(' ') else {
+                        continue;
+                    };
+                    let Some(nanos) = timestamp(stamp) else {
+                        continue;
+                    };
+                    if after.is_some_and(|after| nanos <= after) {
+                        continue;
+                    }
+                    newest = newest.max(Some(nanos));
+                    let message = Line::clean(message);
+                    if message.is_empty() {
+                        continue;
+                    }
+                    let level = level(&message).unwrap_or(if stderr {
+                        Level::Warning
+                    } else {
+                        Level::Info
+                    });
+                    if level < minimum {
+                        continue;
+                    }
+                    let mut extra = BTreeMap::new();
+                    if let Some(app) = &app {
+                        extra.insert("app".to_owned(), app.clone());
+                    }
+                    lines.push(Line {
+                        time: u64::try_from(nanos / 1_000_000).unwrap_or(u64::MAX),
+                        level,
+                        source: match found {
+                            Engine::Docker => Source::Docker,
+                            Engine::Podman => Source::Podman,
+                        },
+                        name: name.clone(),
+                        path: None,
+                        message,
+                        extra,
+                    });
+                }
+                if let Some(newest) = newest {
+                    self.newest.insert(container.id, newest);
+                }
+            }
+        }
+        self.newest.retain(|id, _| running.contains(id));
+        Ok(())
+    }
+}
+
+#[cfg(feature = "logs")]
+const fn field(engine: Engine) -> FieldId {
+    match engine {
+        Engine::Docker => FieldId::DockerLogs,
+        Engine::Podman => FieldId::PodmanLogs,
+    }
+}
+
+/// The lines of a logs answer with whether each came from standard error. Without a terminal
+/// the engine frames its output: one byte for the stream, three zero bytes, a big-endian length.
+#[cfg(feature = "logs")]
+fn frames(body: &[u8]) -> Vec<(bool, String)> {
+    let framed = body.len() >= 8 && body[0] <= 2 && body[1..4] == [0, 0, 0];
+    let mut chunks: Vec<(bool, &[u8])> = Vec::new();
+    if framed {
+        let mut rest = body;
+        while rest.len() >= 8 {
+            let length = u32::from_be_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
+            let end = (8 + length).min(rest.len());
+            chunks.push((rest[0] == 2, &rest[8..end]));
+            rest = &rest[end..];
+        }
+    } else {
+        chunks.push((false, body));
+    }
+    chunks
+        .into_iter()
+        .flat_map(|(stderr, bytes)| {
+            String::from_utf8_lossy(bytes)
+                .lines()
+                .map(|line| (stderr, line.to_owned()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// An RFC 3339 time such as `2026-12-19T12:00:00.123456789Z` in nanoseconds since 1970.
+#[cfg(feature = "logs")]
+fn timestamp(text: &str) -> Option<u128> {
+    let number = |range: std::ops::Range<usize>| -> Option<i64> {
+        let part = text.get(range)?;
+        part.bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| part.parse().ok())?
+    };
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    if text.get(4..5) != Some("-") || text.get(10..11) != Some("T") || !(1..=12).contains(&month) {
+        return None;
+    }
+    let mut rest = text.get(19..)?;
+    let mut nanos: i64 = 0;
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        let padded = format!("{:0<9}", fraction.get(..digits.min(9))?);
+        nanos = padded.parse().ok()?;
+        rest = &fraction[digits..];
+    }
+    let offset = match rest {
+        "Z" | "z" => 0,
+        zone => {
+            let sign = match zone.get(..1)? {
+                "+" => 1,
+                "-" => -1,
+                _ => return None,
+            };
+            let hours: i64 = zone.get(1..3)?.parse().ok()?;
+            let minutes: i64 = zone.get(4..6)?.parse().ok()?;
+            sign * (hours * 3600 + minutes * 60)
+        }
+    };
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let of_era = year - era * 400;
+    let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let of_cycle = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
+    let days = era * 146_097 + of_cycle - 719_468;
+    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset;
+    u128::try_from(i128::from(seconds) * 1_000_000_000 + i128::from(nanos)).ok()
+}
+
+#[cfg(feature = "logs")]
+impl Tail for ContainerLogs {
+    fn fields(&self, _platform: Platform) -> Vec<FieldId> {
+        vec![FieldId::DockerLogs, FieldId::PodmanLogs]
+    }
+
+    /// An engine no endpoint serves; both while an endpoint did not answer at start.
+    fn unavailable(&self, _platform: Platform) -> Vec<FieldId> {
+        let known: Option<BTreeSet<Engine>> =
+            self.endpoints.iter().map(|(_, engine)| *engine).collect();
+        let Some(known) = known.filter(|_| !self.endpoints.is_empty()) else {
+            return if self.endpoints.is_empty() {
+                vec![FieldId::DockerLogs, FieldId::PodmanLogs]
+            } else {
+                Vec::new()
+            };
+        };
+        [Engine::Docker, Engine::Podman]
+            .into_iter()
+            .filter(|engine| !known.contains(engine))
+            .map(field)
+            .collect()
+    }
+
+    fn read(&mut self, policy: &Policy, lines: &mut Vec<Line>) {
+        let start = now() / 1000;
+        for engine in [Engine::Docker, Engine::Podman] {
+            if policy.fields.contains(&field(engine)) {
+                self.shared.entry(engine.name()).or_insert(start);
+            } else {
+                self.shared.remove(engine.name());
+            }
+        }
+        if self.shared.is_empty() || self.endpoints.is_empty() {
+            self.newest.clear();
+            return;
+        }
+        match self.follow(policy, lines) {
+            Ok(()) => self.failing = false,
+            Err(error) => {
+                if !self.failing {
+                    tracing::warn!(error = %error, "agent.logs.containers-unreadable");
+                }
+                self.failing = true;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -289,8 +567,8 @@ mod tests {
 
     use super::*;
 
-    /// A fake engine on a Unix socket under `root`: answers each request path from `answers`,
-    /// 404 otherwise, and records the request lines it saw.
+    /// A fake engine on a Unix socket under `root`: answers each request path from `answers` (an
+    /// answer without a query also answers that path with any query), 404 otherwise, and records the request lines it saw.
     struct Fake {
         requests: Arc<Mutex<Vec<String>>>,
     }
@@ -322,7 +600,9 @@ mod tests {
                     seen.lock().expect("lock").push(line.trim().to_owned());
                     let answer = answers
                         .iter()
-                        .find(|(answered, _)| *answered == path)
+                        .find(|(answered, _)| {
+                            path == *answered || path.starts_with(&format!("{answered}?"))
+                        })
                         .map(|(_, body)| body.clone());
                     let reply = match answer {
                         Some(body) => format!(
@@ -528,5 +808,95 @@ mod tests {
             None
         );
         assert_eq!(app(&labels(&[(APP_LABEL, " ")])), None);
+    }
+
+    #[cfg(feature = "logs")]
+    fn frame(stream: u8, text: &str) -> String {
+        let length = u8::try_from(text.len()).expect("short");
+        assert!(length < 0x80);
+        format!(
+            "{}\0\0\0\0\0\0{}{text}",
+            char::from(stream),
+            char::from(length)
+        )
+    }
+
+    #[cfg(feature = "logs")]
+    #[test]
+    fn reads_container_logs_after_the_newest_line() {
+        let root = root();
+        let list = r#"[{"Id":"aaa111","Names":["/web"],"Labels":{"headquarter.app":"Wiki"}}]"#;
+        let body = [
+            frame(1, "2026-12-19T12:00:00.5Z GET / 200\n"),
+            frame(2, "2026-12-19T12:00:01Z slow upstream\n"),
+            frame(1, "2026-12-19T12:00:02.25Z DEBUG cache\n"),
+        ]
+        .concat();
+        let fake = Fake::start(
+            &root.join("run/docker.sock"),
+            vec![
+                ("/version", DOCKER_VERSION.to_owned()),
+                ("/containers/json", list.to_owned()),
+                ("/containers/aaa111/logs", body),
+            ],
+        );
+        let mut logs = ContainerLogs::new(&root, None);
+        assert_eq!(logs.unavailable(Platform::Linux), [FieldId::PodmanLogs]);
+        let policy = Policy {
+            fields: [FieldId::DockerLogs].into(),
+            ..Policy::default()
+        };
+        let mut lines = Vec::new();
+        logs.read(&policy, &mut lines);
+        let found: Vec<(&str, Level, u64)> = lines
+            .iter()
+            .map(|line| (line.message.as_str(), line.level, line.time))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("GET / 200", Level::Info, 1_797_681_600_500),
+                ("slow upstream", Level::Warning, 1_797_681_601_000),
+            ]
+        );
+        assert_eq!(
+            (lines[0].name.as_str(), lines[0].source),
+            ("web", Source::Docker)
+        );
+        assert_eq!(lines[0].extra["app"], "Wiki");
+        // The same answer again: everything is at or before the newest line sent.
+        lines.clear();
+        logs.read(&policy, &mut lines);
+        assert!(lines.is_empty(), "{lines:?}");
+        let requests = fake.requests();
+        let last = requests.last().expect("request");
+        assert!(last.contains("since=1797681602&"), "{last}");
+        // Off: nothing is asked.
+        let count = fake.requests().len();
+        logs.read(&Policy::default(), &mut lines);
+        assert_eq!(fake.requests().len(), count);
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[cfg(feature = "logs")]
+    #[test]
+    fn parses_engine_times_and_unframed_output() {
+        assert_eq!(timestamp("1970-01-01T00:00:01Z"), Some(1_000_000_000));
+        assert_eq!(
+            timestamp("2026-12-19T12:00:00.123456789Z"),
+            Some(1_797_681_600_123_456_789)
+        );
+        assert_eq!(
+            timestamp("2026-12-19T13:30:00.1+01:30"),
+            Some(1_797_681_600_100_000_000)
+        );
+        assert_eq!(timestamp("yesterday"), None);
+        assert_eq!(
+            frames(b"2026-12-19T12:00:00Z a\n2026-12-19T12:00:01Z b\n"),
+            [
+                (false, "2026-12-19T12:00:00Z a".to_owned()),
+                (false, "2026-12-19T12:00:01Z b".to_owned()),
+            ]
+        );
     }
 }

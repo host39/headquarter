@@ -6,11 +6,13 @@ use chrono::{DateTime, TimeDelta, Utc};
 use headquarter_protocol::limits::DEFAULT_INTERVAL;
 use headquarter_protocol::{
     Background, CapabilityId, DevicePolicy, FieldId, KeyHash, Platform, Policy, Refusal, Settings,
-    State,
+    Source, State,
 };
 use uuid::Uuid;
 
-use crate::domains::devices::entities::sharing::{Forget, History, default_history};
+use crate::domains::devices::entities::sharing::{
+    Forget, History, LogKey, LogSettings, default_history,
+};
 use crate::shared::errors::{DomainError, DomainResult};
 use crate::shared::types::{Caller, Level};
 
@@ -80,6 +82,8 @@ pub struct Device {
     pub interval: u32,
     /// How long each field keeps history; a field left out keeps its latest value only.
     pub history: BTreeMap<FieldId, History>,
+    /// Log retention per source and the log file patterns administrators added (#36).
+    pub logs: LogSettings,
     /// The version of what [`Settings`] holds; changes with every change to it.
     pub settings: u64,
     /// The settings version the agent last said it holds.
@@ -160,11 +164,17 @@ impl Device {
     }
 
     /// What the hub wants from the agent. `pins` are the hub keys the agent should accept.
-    pub fn wire_settings(&self, pins: Vec<KeyHash>, wait: u32) -> Settings {
+    /// Without `logs` (no log store configured, ADR-011) the agent is asked for no log source.
+    pub fn wire_settings(&self, pins: Vec<KeyHash>, wait: u32, logs: bool) -> Settings {
         let wait = self.wait(wait);
         let mut policy = self.owner_policy.clone();
         if self.read_only {
             policy.capabilities.clear();
+        }
+        if !logs {
+            policy.fields.retain(|field| !field.is_log());
+            policy.levels.clear();
+            policy.paths.clear();
         }
         Settings {
             version: self.settings,
@@ -225,7 +235,26 @@ impl Device {
                         && next.history(*field) == History::Latest
                 })
                 .collect(),
+            logs: self
+                .owner_policy
+                .fields
+                .difference(&next.owner_policy.fields)
+                .filter_map(|field| Source::of(*field))
+                .map(LogKey::Source)
+                .chain(
+                    self.owner_policy
+                        .paths
+                        .keys()
+                        .filter(|path| !next.owner_policy.paths.contains_key(*path))
+                        .map(|path| LogKey::Path(path.clone())),
+                )
+                .collect(),
         }
+    }
+
+    /// Days the hub keeps a log source's lines: the owner's choice or `default`.
+    pub fn log_days(&self, key: &LogKey, default: u16) -> u16 {
+        self.logs.days.get(key).copied().unwrap_or(default)
     }
 
     /// The device with the catalog defaults for a new owner (ADR-010, "Changing the owner").
@@ -237,6 +266,10 @@ impl Device {
             ask: false,
             interval: DEFAULT_INTERVAL,
             history: default_history(self.platform),
+            logs: LogSettings {
+                paths: self.logs.paths,
+                ..LogSettings::default()
+            },
             ..self
         }
     }
@@ -353,6 +386,7 @@ pub(crate) fn default_policy(platform: Platform, owner_created_token: bool) -> P
             })
             .collect(),
         capabilities: BTreeSet::new(),
+        ..Default::default()
     }
 }
 
@@ -472,10 +506,12 @@ mod tests {
             unavailable: Default::default(),
             fields: BTreeSet::from([FieldId::Cpu, FieldId::Hosts]),
             capabilities: BTreeSet::from([CapabilityId::HostsEntries]),
+            ..Default::default()
         };
         subject.owner_policy = Policy {
             fields: BTreeSet::from([FieldId::Cpu]),
             capabilities: BTreeSet::from([CapabilityId::HostsEntries]),
+            ..Default::default()
         };
         assert_eq!(
             subject.effective().capabilities,
@@ -486,7 +522,7 @@ mod tests {
         assert!(subject.effective().capabilities.is_empty());
         assert!(
             subject
-                .wire_settings(vec![], 45)
+                .wire_settings(vec![], 45, true)
                 .policy
                 .capabilities
                 .is_empty()
@@ -528,14 +564,14 @@ mod tests {
             interval: 900,
             ..crate::testing::device(Platform::Android)
         };
-        assert_eq!(phone.wire_settings(vec![], 45).wait, 0);
+        assert_eq!(phone.wire_settings(vec![], 45, true).wait, 0);
         phone.last_seen_at = now - TimeDelta::seconds(1800);
         assert!(phone.online(now, 45));
         phone.last_seen_at = now - TimeDelta::seconds(1816);
         assert!(!phone.online(now, 45));
 
         let mut server = device(DeviceState::Active, None);
-        assert_eq!(server.wire_settings(vec![], 45).wait, 45);
+        assert_eq!(server.wire_settings(vec![], 45, true).wait, 45);
         server.last_seen_at = now - TimeDelta::seconds(105);
         assert!(server.online(now, 45));
         server.last_seen_at = now - TimeDelta::seconds(106);

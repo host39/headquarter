@@ -1,6 +1,6 @@
 # Container Deployment
 
-The hub is two containers: the [API image](../apps/api/Dockerfile) and PostgreSQL, started by [deploy/compose.yaml](../deploy/compose.yaml). That is the whole minimal hub: device state, metric history and charts live in PostgreSQL, so it runs on old or low-power machines ([ADR-011](./adr/011-metric-and-log-storage.md)). Log collection is not built yet; when it is (#36), it adds an optional VictoriaLogs service that a hub without room for it leaves out.
+The hub is two containers: the [API image](../apps/api/Dockerfile) and PostgreSQL, started by [deploy/compose.yaml](../deploy/compose.yaml). That is the whole minimal hub: device state, metric history and charts live in PostgreSQL, so it runs on old or low-power machines ([ADR-011](./adr/011-metric-and-log-storage.md)). Device logs need a third container, VictoriaLogs, which a hub without room for it leaves out (see [Device Logs](#device-logs)).
 
 The API image runs a static Rust server as UID and GID `10001` in a `scratch` image that holds only `/server` and a CA bundle. The same binary applies migrations (`server migrate`), generates `AUTH_OPAQUE_SETUP` (`server opaque-setup`), imports agent releases (`server release <dir>`) and runs the operator's account commands (`server admin`, `server session`). A reverse proxy on the host terminates HTTPS for the administration API; agents connect to the hub's own TLS listener.
 
@@ -73,6 +73,16 @@ curl --fail -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3000/api/v1/d
 
 For other devices, leave `requireApproval` out (it is on by default). After `enroll`, compare the fingerprint it printed with the device's `details.fingerprint` and approve it with `POST /api/v1/devices/{deviceId}/approve`.
 
+## Device Logs
+
+Logs are off until the hub has a log store. To turn them on, uncomment `VICTORIALOGS_URL=http://victorialogs:9428` (and, if wanted, `LOGS_RETENTION_DAYS` and `LOGS_MAX_MB`) in `deploy/.env`, then start the `logs` profile:
+
+```bash
+docker compose --profile logs up -d
+```
+
+VictoriaLogs keeps its data in the `logs` volume and is reachable only from the server on the private network. Plan for `LOGS_MAX_MB` of disk (1 GiB by default) and about a fifth of the machine's memory at most (`-memory.allowedPercent=20`). Agents then offer their log sources, which stay off until each device's owner shares them. Without the profile, leave `VICTORIALOGS_URL` unset: a URL nothing answers fails each log request and storage job.
+
 ## Reverse Proxy
 
 Terminate HTTPS for the administration API at a proxy on the hub and forward to `http://127.0.0.1:3000`, the only address the compose file publishes it on. With Caddy, for example:
@@ -136,7 +146,7 @@ cp .env headquarter.env
 
 One dump covers device state, metric history and the audit log, so they restore together. Add `--exclude-table-data='telemetry_samples*'` to leave out the raw samples of the last 48 hours; the hourly history stays. During a key rotation, also copy `/data/device-key.der.next`. `.env` holds `AUTH_OPAQUE_SETUP` and `AUTH_ENCRYPTION_KEY`: without them no password works and display names cannot be read.
 
-Data the hub deletes, such as history a device owner stops sharing, stays in older backups until they age out, so keep backups for 30 days or less. The hub does not promise secure erasure (ADR-011).
+Data the hub deletes, such as history a device owner stops sharing, stays in older backups until they age out, so keep backups for 30 days or less. The hub does not promise secure erasure (ADR-011). The `logs` volume is left out of backups: device logs are short-lived by design.
 
 To restore on a fresh machine, put `.env` back in `deploy/`, restore the key into the volume before the first start, then the database:
 
@@ -151,7 +161,7 @@ docker compose up -d
 
 ## Low-Power Hardware
 
-Idle on x86_64, the server used about 6 MiB of memory and PostgreSQL about 17 MiB (measured 2026-12-19 with the settings below; not yet measured on a Raspberry Pi). The server keeps at most 4 database connections. On a board with 1 GB of memory, give PostgreSQL smaller buffers in a `deploy/compose.override.yaml`, which Compose reads next to the compose file:
+Idle on x86_64, the server used about 6 MiB of memory and PostgreSQL about 17 MiB (measured 2026-12-19 with the settings below; not yet measured on a Raspberry Pi). The server keeps at most 4 database connections. Leave the `logs` profile off on a small board; nothing else depends on it. On a board with 1 GB of memory, give PostgreSQL smaller buffers in a `deploy/compose.override.yaml`, which Compose reads next to the compose file:
 
 ```yaml
 services:

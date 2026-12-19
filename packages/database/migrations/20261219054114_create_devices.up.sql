@@ -48,6 +48,9 @@ CREATE TABLE devices (
   owner_policy  jsonb       NOT NULL,
   -- Days of history kept per field id (7, 30 or 90); a field left out keeps its latest value only.
   field_history jsonb       NOT NULL,
+  -- Log retention in days per source (field id or file pattern) and the log file patterns
+  -- administrators added: {"days": {...}, "paths": [...]} (#36).
+  log_settings  jsonb       NOT NULL,
   CHECK (replaces IS NULL OR state = 'pending'),
   CHECK (background IS NULL OR platform = 'android'),
   CHECK (next_key_hash IS NULL OR rotation_requested_at IS NOT NULL),

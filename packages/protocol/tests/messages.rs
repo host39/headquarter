@@ -31,6 +31,7 @@ fn device_policy() -> DevicePolicy {
         unavailable: Default::default(),
         fields: BTreeSet::from([FieldId::Hostname, FieldId::Cpu, FieldId::Hosts]),
         capabilities: BTreeSet::from([CapabilityId::AgentUpdate, CapabilityId::HostsEntries]),
+        ..Default::default()
     }
 }
 
@@ -42,6 +43,7 @@ fn settings() -> Settings {
         policy: Policy {
             fields: BTreeSet::from([FieldId::Hostname, FieldId::Cpu]),
             capabilities: BTreeSet::from([CapabilityId::AgentUpdate]),
+            ..Default::default()
         },
         pins: vec![KeyHash([7; 32])],
     }
@@ -153,6 +155,7 @@ fn capabilities() {
             unavailable: Default::default(),
             fields: BTreeSet::from([FieldId::Hostname]),
             capabilities: BTreeSet::new(),
+            ..Default::default()
         },
         background: None,
         sent: 9,
@@ -177,6 +180,7 @@ fn background_limits_are_android_only() {
             unavailable: BTreeSet::from([FieldId::Lock]),
             fields: BTreeSet::from([FieldId::Hostname]),
             capabilities: BTreeSet::new(),
+            ..Default::default()
         },
         background: Some(Background {
             bucket: Bucket::Restricted,

@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use headquarter_protocol::{FieldId, Platform};
+use headquarter_protocol::{FieldId, Platform, Source};
 
 /// How long the hub keeps a field's history. Only numeric gauges keep any; every other field
 /// keeps its latest value only.
@@ -48,6 +48,45 @@ pub(crate) fn default_history(platform: Platform) -> BTreeMap<FieldId, History> 
         .collect()
 }
 
+/// Most days a log source keeps its lines: VictoriaLogs' own retention ([ADR-011]).
+pub const MAX_LOG_DAYS: u16 = 90;
+
+/// One log source of one device: a catalog source, or a file pattern an administrator added.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum LogKey {
+    Source(Source),
+    Path(String),
+}
+
+impl LogKey {
+    /// The key of a log field id (`logs.journal`) or a file pattern (starts with `/`).
+    pub fn parse(id: &str) -> Option<Self> {
+        if id.starts_with('/') {
+            Some(Self::Path(id.to_owned()))
+        } else {
+            FieldId::parse(id).and_then(Source::of).map(Self::Source)
+        }
+    }
+
+    /// The field id or the pattern.
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Source(source) => source.field().map_or("", FieldId::id),
+            Self::Path(path) => path,
+        }
+    }
+}
+
+/// What the hub keeps of a device's logs beyond the owner policy, which holds what is shared and
+/// each source's minimum level (#36).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct LogSettings {
+    /// Days each source keeps, 1 to [`MAX_LOG_DAYS`]; a source left out keeps the hub default.
+    pub days: BTreeMap<LogKey, u16>,
+    /// Log file patterns administrators added. The owner shares some of them in the owner policy.
+    pub paths: BTreeSet<String>,
+}
+
 /// Stored data a sharing change removes for good (ADR-010, "Revocation of Consent").
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Forget {
@@ -55,11 +94,14 @@ pub struct Forget {
     pub fields: BTreeSet<FieldId>,
     /// Fields still shared that now keep their latest value only: their history.
     pub history: BTreeSet<FieldId>,
+    /// Log sources no longer shared, or file patterns removed: their stored lines, through a
+    /// deletion the hub records with the change and retries until the log store finishes it.
+    pub logs: BTreeSet<LogKey>,
 }
 
 impl Forget {
     pub fn is_empty(&self) -> bool {
-        self.fields.is_empty() && self.history.is_empty()
+        self.fields.is_empty() && self.history.is_empty() && self.logs.is_empty()
     }
 }
 
@@ -73,6 +115,14 @@ mod tests {
             assert_eq!(History::parse(history.days()), Some(history));
         }
         assert_eq!(History::parse(14), None);
+    }
+
+    #[test]
+    fn log_keys_round_trip() {
+        for id in ["logs.journal", "logs.logread", "/var/log/nginx/*.log"] {
+            assert_eq!(LogKey::parse(id).expect("key").id(), id);
+        }
+        assert_eq!(LogKey::parse("health.cpu"), None);
     }
 
     #[test]

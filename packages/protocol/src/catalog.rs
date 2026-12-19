@@ -1,8 +1,10 @@
 //! The field catalog and the write capabilities of the first release ([ADR-010]).
 //!
 //! A value can travel only under a [`FieldId`], so anything without an id here (call logs,
-//! contacts, browsing history, file contents, location) cannot be sent. Log sources arrive with
-//! #36 and add their ids here.
+//! contacts, browsing history, location) cannot be sent. Log sources are fields too (`logs.*`):
+//! their lines travel in [`Logs`](crate::Logs) messages, never in reports. Log files an
+//! administrator adds have no field id; each path is its own switch in the policies
+//! ([`Policy::paths`](crate::Policy), [`DevicePolicy::paths`](crate::DevicePolicy)).
 //!
 //! [ADR-010]: https://github.com/host39/headquarter/blob/main/docs/adr/010-consent-and-permission-model.md
 
@@ -46,6 +48,7 @@ pub enum Category {
     Apps,
     Containers,
     Router,
+    Logs,
 }
 
 /// Sets a field's default in the owner policy at enrollment.
@@ -94,6 +97,8 @@ pub enum Kind {
     List,
     /// Rows of text keyed by these columns; a row may leave a column out.
     Records(&'static [&'static str]),
+    /// A log source: its lines travel in [`Logs`](crate::Logs), so a report holds no value for it.
+    Lines,
 }
 
 /// One catalog entry.
@@ -143,15 +148,30 @@ ids! {
         Leases => "router.leases",
         Peers => "router.peers",
         Firewall => "router.firewall",
+        /// The systemd journal.
+        Journal => "logs.journal",
+        /// Docker container logs.
+        DockerLogs => "logs.docker",
+        /// Podman container logs.
+        PodmanLogs => "logs.podman",
+        /// OpenWrt's system log (`logread`).
+        Logread => "logs.logread",
+    }
+}
+
+impl FieldId {
+    /// Whether this field is a log source.
+    pub const fn is_log(self) -> bool {
+        matches!(self.field().kind, Kind::Lines)
     }
 }
 
 impl FieldId {
     /// The catalog entry for this id.
     pub const fn field(self) -> Field {
-        use Category::{Apps, Containers, Device, Health, Network, Router};
+        use Category::{Apps, Containers, Device, Health, Logs, Network, Router};
         use Class::{Personal, Standard};
-        use Kind::{Gauges, List, Number, Records, Text};
+        use Kind::{Gauges, Lines, List, Number, Records, Text};
         use Unit::{Celsius, Load, Percent, Seconds};
 
         let (category, class, kind, history, platforms) = match self {
@@ -217,6 +237,10 @@ impl FieldId {
                 false,
                 OPENWRT,
             ),
+            Self::Journal | Self::DockerLogs | Self::PodmanLogs => {
+                (Logs, Personal, Lines, false, LINUX)
+            }
+            Self::Logread => (Logs, Personal, Lines, false, OPENWRT),
         };
         Field {
             id: self,

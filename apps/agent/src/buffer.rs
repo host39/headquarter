@@ -1,20 +1,21 @@
-//! The bounded offline buffer ([ADR-008], "Offline Buffer"): samples wait in memory until the
-//! hub takes them, oldest first; when the cap is reached the oldest are dropped. Not written to
-//! flash, so a reboot during an outage loses it.
+//! The bounded offline buffers ([ADR-008], "Offline Buffer"; #52 for log lines): samples and log
+//! lines wait in memory until the hub takes them, oldest first; when the cap is reached the
+//! oldest are dropped. Not written to flash, so a reboot during an outage loses them.
 //!
 //! [ADR-008]: https://github.com/host39/headquarter/blob/main/docs/adr/008-agent-transport-and-wire-protocol.md
 
 use std::collections::VecDeque;
 
-use headquarter_protocol::Sample;
+use serde::Serialize;
 
-pub struct Buffer {
-    samples: VecDeque<(Sample, usize)>,
+/// A ring of items capped by the size of their JSON: samples or log lines.
+pub struct Buffer<T> {
+    samples: VecDeque<(T, usize)>,
     bytes: usize,
     cap: usize,
 }
 
-impl Buffer {
+impl<T: Serialize + Clone> Buffer<T> {
     pub fn new(cap: usize) -> Self {
         Self {
             samples: VecDeque::new(),
@@ -23,8 +24,8 @@ impl Buffer {
         }
     }
 
-    /// Adds a sample and returns how many old samples were dropped to make room.
-    pub fn push(&mut self, sample: Sample) -> usize {
+    /// Adds an item and returns how many old items were dropped to make room.
+    pub fn push(&mut self, sample: T) -> usize {
         let size = serde_json::to_vec(&sample).map_or(0, |json| json.len());
         self.samples.push_back((sample, size));
         self.bytes += size;
@@ -38,13 +39,14 @@ impl Buffer {
         dropped
     }
 
-    /// The oldest samples whose JSON together stays within `bytes`; at least one when any wait.
-    pub fn batch(&self, bytes: usize) -> Vec<Sample> {
+    /// The oldest items, at most `count`, whose JSON together stays within `bytes`; at least one
+    /// when any wait.
+    pub fn batch(&self, bytes: usize, count: usize) -> Vec<T> {
         let mut total = 0;
         let mut batch = Vec::new();
         for (sample, size) in &self.samples {
             total += size + 1;
-            if total > bytes && !batch.is_empty() {
+            if (total > bytes || batch.len() == count) && !batch.is_empty() {
                 break;
             }
             batch.push(sample.clone());
@@ -52,7 +54,7 @@ impl Buffer {
         batch
     }
 
-    /// Removes the oldest `count` samples once the hub took them.
+    /// Removes the oldest `count` items once the hub took them.
     pub fn remove(&mut self, count: usize) {
         for (_, size) in self.samples.drain(..count.min(self.samples.len())) {
             self.bytes -= size;
@@ -68,7 +70,7 @@ impl Buffer {
 mod tests {
     use std::collections::BTreeMap;
 
-    use headquarter_protocol::{FieldId, Value};
+    use headquarter_protocol::{FieldId, Sample, Value};
 
     use super::*;
 
@@ -90,7 +92,11 @@ mod tests {
             assert_eq!(buffer.push(sample(time)), 0);
         }
         assert_eq!(buffer.push(sample(1003)), 1);
-        let times: Vec<u64> = buffer.batch(usize::MAX).iter().map(|s| s.time).collect();
+        let times: Vec<u64> = buffer
+            .batch(usize::MAX, usize::MAX)
+            .iter()
+            .map(|s| s.time)
+            .collect();
         assert_eq!(times, [1001, 1002, 1003]);
     }
 
@@ -100,17 +106,22 @@ mod tests {
         for time in 1000..1005 {
             buffer.push(sample(time));
         }
-        let batch = buffer.batch((size() + 1) * 2);
+        let batch = buffer.batch((size() + 1) * 2, usize::MAX);
         assert_eq!(
             batch.iter().map(|s| s.time).collect::<Vec<_>>(),
             [1000, 1001]
         );
         buffer.remove(batch.len());
         assert_eq!(
-            buffer.batch(1).iter().map(|s| s.time).collect::<Vec<_>>(),
+            buffer
+                .batch(1, usize::MAX)
+                .iter()
+                .map(|s| s.time)
+                .collect::<Vec<_>>(),
             [1002]
         );
+        assert_eq!(buffer.batch(usize::MAX, 2).len(), 2);
         buffer.remove(10);
-        assert!(buffer.is_empty() && buffer.batch(usize::MAX).is_empty());
+        assert!(buffer.is_empty() && buffer.batch(usize::MAX, usize::MAX).is_empty());
     }
 }

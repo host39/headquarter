@@ -1,0 +1,56 @@
+//! Device logs (#36): the lines a device shares, and the log file paths administrators add.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::telemetry::LogLevel;
+
+/// Why the list holds what it holds.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub enum LogsStatus {
+    /// The hub has no log store configured: Logs Storage Off.
+    Off,
+    /// The owner shares no log source of this device.
+    NotShared,
+    Collecting,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct LogLineDto {
+    pub time: String,
+    pub level: LogLevel,
+    /// `journal`, `docker`, `podman`, `logread` or `file`.
+    pub source: String,
+    /// The journal unit, container, program or file.
+    pub name: String,
+    /// For a file: the log path that admitted it.
+    pub path: Option<String>,
+    pub message: String,
+    /// Extra fields the source gives, such as `pid`.
+    pub extra: BTreeMap<String, String>,
+}
+
+/// `GET /api/v1/devices/{deviceId}/logs`: the newest lines first.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceLogsDto {
+    pub device_id: String,
+    pub status: LogsStatus,
+    pub lines: Vec<LogLineDto>,
+}
+
+/// `POST /api/v1/devices/{deviceId}/log-paths`: administrators only.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AddLogPathRequest {
+    /// An absolute path; `*` and `?` match within one folder, as in `/var/log/nginx/*.log`.
+    pub pattern: String,
+}

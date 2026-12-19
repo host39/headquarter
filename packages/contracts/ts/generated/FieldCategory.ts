@@ -3,4 +3,4 @@
 /**
  * The group a field is listed under.
  */
-export type FieldCategory = "device" | "health" | "network" | "apps" | "containers" | "router";
+export type FieldCategory = "device" | "health" | "network" | "apps" | "containers" | "router" | "logs";

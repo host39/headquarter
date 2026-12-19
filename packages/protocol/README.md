@@ -16,8 +16,9 @@ Every route is a `POST` under `/agent/v1` on the device listener, with a JSON bo
 | `/agent/v1/capabilities` | `Capabilities`: agent version, supported capabilities, device policy, and on Android the background limits (App Standby bucket, battery exemption) | 204 |
 | `/agent/v1/reports` | `Report`: samples, each a time and values by field id | 204 |
 | `/agent/v1/results` | `Results`: one `CommandResult` per command (Applied, Failed with a reason, Refused with a reason id) | 204 |
+| `/agent/v1/logs` | `Logs`: up to 2048 lines, oldest first, and `dropped`, the lines the agent's buffer lost since its last batch (#52) | 204 |
 
-A request for another protocol version gets 426 with `VersionMismatch { version }`. The log message (#36) is added by its issue.
+A request for another protocol version gets 426 with `VersionMismatch { version }`.
 
 `/agent/update` stays outside the versioned prefix, so an agent of any protocol version can fetch the release that speaks the hub's: `Download { version, file }` answers the bytes of `release.json`, `release.json.minisig` or an artifact of a release on the hub (up to `ARTIFACT_BYTES`).
 
@@ -60,8 +61,14 @@ Each `FieldId` has a category, a class, a kind with its unit, whether the hub ma
 | `router.leases` | Records: address, mac, hostname | Personal | No | OpenWrt |
 | `router.peers` | Records: interface, key, endpoint, handshake | Personal | No | OpenWrt |
 | `router.firewall` | Records: zone, input, output, forward | Personal | No | OpenWrt |
+| `logs.journal`, `logs.docker`, `logs.podman` | Lines (sent through `/agent/v1/logs`, never in a report) | Personal | No | Linux |
+| `logs.logread` | Lines | Personal | No | OpenWrt |
 
-Fields where a device lacks the hardware (battery, temperature) are simply not reported. Apps on Android cannot read a system-wide CPU or load source, so those fields are Not Supported there ([ADR-013](../../docs/adr/013-android-agent-without-ui.md)). Log sources (#36) add their ids when they are built. Anything without an id, such as location, call logs or file contents, cannot be sent; location would need an ADR change first (ADR-010).
+Fields where a device lacks the hardware (battery, temperature) are simply not reported. Apps on Android cannot read a system-wide CPU or load source, so those fields are Not Supported there ([ADR-013](../../docs/adr/013-android-agent-without-ui.md)). Anything without an id, such as location, call logs or file contents, cannot be sent; location would need an ADR change first (ADR-010).
+
+## Logs
+
+A `Line` has a time (agent clock, Unix milliseconds), a `Level` (`debug`, `info`, `warning`, `error`), a `Source` (`journal`, `docker`, `podman`, `logread` or `file`), a name (journal identifier, container, program or the file's resolved path), the message (at most `LINE_BYTES`, cut by `Line::clean`), up to `LINE_EXTRAS` extra fields such as `pid` or `app`, and for a file the `path` pattern that admitted it. The owner policy adds `levels` (a minimum per log field; left out means `info`) and `paths` (file patterns the owner shares, each with its minimum); the device policy adds `paths`, the patterns the agent's config allows. `effective` keeps the levels of effective fields and the paths both list. `logs::pattern` checks a pattern (absolute, no `.` or `..`, at most `MAX_PATHS` per device) and `logs::matches` matches a resolved path, `*` and `?` within one component. Android allows no paths.
 
 ## Capabilities and Commands
 

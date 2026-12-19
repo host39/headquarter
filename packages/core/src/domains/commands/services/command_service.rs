@@ -438,6 +438,7 @@ mod tests {
                             fields: BTreeSet::from([FieldId::Cpu]),
                             unavailable: BTreeSet::new(),
                             capabilities,
+                            ..Default::default()
                         },
                         sent: 0,
                     },

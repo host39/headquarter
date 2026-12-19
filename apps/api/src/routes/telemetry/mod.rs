@@ -11,7 +11,7 @@
 //! other people's devices, and users 404. A sharing change wakes the device's held poll so the
 //! agent fetches its new settings at once.
 
-mod serializer;
+pub(crate) mod serializer;
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -132,7 +132,7 @@ pub async fn get_sharing(
 ) -> Result<Json<DetailsResponse<SharingDto>>, HttpError> {
     let sharing = state.telemetry.sharing(&caller, parse(&device_id)?).await?;
     Ok(Json(DetailsResponse {
-        data: serializer::sharing(sharing),
+        data: serializer::sharing(sharing, state.logs.enabled(), state.logs.config().days),
     }))
 }
 
@@ -164,7 +164,7 @@ pub async fn update_sharing(
         .await?;
     state.polls.wake(id);
     Ok(Json(DetailsResponse {
-        data: serializer::sharing(sharing),
+        data: serializer::sharing(sharing, state.logs.enabled(), state.logs.config().days),
     }))
 }
 
@@ -242,6 +242,7 @@ mod tests {
                         unavailable: Default::default(),
                         fields: [FieldId::Cpu, FieldId::Disk, FieldId::Containers].into(),
                         capabilities: BTreeSet::new(),
+                        ..Default::default()
                     },
                     sent: 0,
                 },

@@ -1,0 +1,33 @@
+meta {
+  name: 06-02 Log Paths Need a Session
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/api/v1/devices/00000000-0000-0000-0000-000000000000/log-paths
+  body: json
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-log-paths
+}
+
+body:json {
+  {
+    "pattern": "/var/log/nginx/*.log"
+  }
+}
+
+assert {
+  res.status: eq 401
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-log-paths
+}
+
+docs {
+  **Endpoint:** `POST /api/v1/devices/{deviceId}/log-paths`
+
+  **This test verifies:** only a signed-in administrator can add a log path; a signed-out guest gets `401`.
+}

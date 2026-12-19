@@ -132,10 +132,12 @@ fn the_effective_policy_is_the_intersection() {
         unavailable: Default::default(),
         fields: BTreeSet::from([FieldId::Cpu, FieldId::Leases]),
         capabilities: BTreeSet::from([CapabilityId::DnsServers, CapabilityId::HostsEntries]),
+        ..Default::default()
     };
     let owner = Policy {
         fields: BTreeSet::from([FieldId::Cpu, FieldId::Dns]),
         capabilities: BTreeSet::from([CapabilityId::DnsServers, CapabilityId::RoutesStatic]),
+        ..Default::default()
     };
     let effective = device.effective(&owner);
     assert_eq!(effective.fields, BTreeSet::from([FieldId::Cpu]));
@@ -173,6 +175,7 @@ fn a_device_policy_must_fit_its_platform() {
         unavailable: Default::default(),
         fields: BTreeSet::from([FieldId::Leases]),
         capabilities: BTreeSet::new(),
+        ..Default::default()
     };
     assert_eq!(policy.validate(Platform::OpenWrt), Ok(()));
     assert_eq!(
@@ -184,6 +187,7 @@ fn a_device_policy_must_fit_its_platform() {
         unavailable: Default::default(),
         fields: BTreeSet::new(),
         capabilities: BTreeSet::from([CapabilityId::AgentUpdate]),
+        ..Default::default()
     };
     assert_eq!(read_only.validate(Platform::Linux), Err(Invalid::ReadOnly));
     let battery = DevicePolicy {
@@ -191,6 +195,7 @@ fn a_device_policy_must_fit_its_platform() {
         unavailable: BTreeSet::from([FieldId::Battery]),
         fields: BTreeSet::from([FieldId::Cpu]),
         capabilities: BTreeSet::new(),
+        ..Default::default()
     };
     assert_eq!(battery.validate(Platform::Linux), Ok(()));
     let both = DevicePolicy {

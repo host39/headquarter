@@ -15,8 +15,8 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-use headquarter_protocol::limits::{MAX_INTERVAL, MIN_INTERVAL};
-use headquarter_protocol::{CapabilityId, FieldId, Platform};
+use headquarter_protocol::limits::{MAX_INTERVAL, MAX_PATHS, MIN_INTERVAL};
+use headquarter_protocol::{CapabilityId, FieldId, Platform, logs};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -82,6 +82,16 @@ pub struct Config {
     /// Podman's sockets are used where they exist; empty reads none.
     #[serde(default)]
     pub containers: Option<Vec<Endpoint>>,
+    /// Log file patterns this device allows, such as `/var/log/nginx/*.log`: absolute, `*` and
+    /// `?` within one component. None by default; an administrator adds paths on the hub, and
+    /// the agent reads only files that match a pattern here too.
+    #[serde(default)]
+    pub paths: BTreeSet<String>,
+    /// Log line buffer cap in bytes (#52); 64 KiB on OpenWrt and 1 MiB elsewhere by default.
+    /// When the hub is out of reach and the buffer is full, the oldest lines are dropped and the
+    /// next batch says how many.
+    #[serde(default)]
+    pub log_buffer: Option<usize>,
 }
 
 /// Where a container engine answers the Docker Engine API.
@@ -223,6 +233,16 @@ impl Config {
         if self.buffer.is_some_and(|buffer| buffer < MIN_BUFFER) {
             return Err(ConfigError::Value("buffer must be at least 4096 bytes"));
         }
+        if self.log_buffer.is_some_and(|buffer| buffer < MIN_BUFFER) {
+            return Err(ConfigError::Value("log_buffer must be at least 4096 bytes"));
+        }
+        if self.paths.len() > MAX_PATHS
+            || self.paths.iter().any(|path| logs::pattern(path).is_err())
+        {
+            return Err(ConfigError::Value(
+                "paths must be at most 32 absolute paths without . or .. components",
+            ));
+        }
         if !self.state.is_absolute() {
             return Err(ConfigError::Value("state must be an absolute path"));
         }
@@ -255,11 +275,19 @@ impl Config {
             Platform::Linux => 1024 * 1024,
         })
     }
+
+    /// The log line buffer cap in bytes.
+    pub fn log_buffer(&self, platform: Platform) -> usize {
+        self.log_buffer.unwrap_or(match platform {
+            Platform::OpenWrt | Platform::Android => 64 * 1024,
+            Platform::Linux => 1024 * 1024,
+        })
+    }
 }
 
-/// The JSON form of a UCI config: its one `config agent` section, `list field` and
-/// `list capability` as the `fields` and `capabilities` arrays, `interval` and `buffer` as
-/// numbers and `read_only` as a boolean. Any other key passes through as text, so the struct
+/// The JSON form of a UCI config: its one `config agent` section, `list field`, `list capability`
+/// and `list path` as the `fields`, `capabilities` and `paths` arrays, `interval`, `buffer` and
+/// `log_buffer` as numbers and `read_only` as a boolean. Any other key passes through as text, so the struct
 /// refuses it like a JSON typo. Errors carry the line number (0 for a missing or second section).
 fn from_uci(text: &str) -> Result<serde_json::Value, usize> {
     use serde_json::Value;
@@ -274,7 +302,7 @@ fn from_uci(text: &str) -> Result<serde_json::Value, usize> {
     let mut object = serde_json::Map::new();
     for (key, value) in &section.options {
         let value = match key.as_str() {
-            "interval" | "buffer" => value
+            "interval" | "buffer" | "log_buffer" => value
                 .parse::<u64>()
                 .map_or_else(|_| Value::String(value.clone()), Value::from),
             "read_only" => Value::Bool(section.enabled(key).unwrap_or(false)),
@@ -286,6 +314,7 @@ fn from_uci(text: &str) -> Result<serde_json::Value, usize> {
         let key = match key.as_str() {
             "field" => "fields",
             "capability" => "capabilities",
+            "path" => "paths",
             other => other,
         };
         object.insert(key.to_owned(), Value::from(values.clone()));
@@ -317,6 +346,9 @@ mod tests {
         let linux = config.allowed(Platform::Linux);
         assert!(linux.contains(&FieldId::Containers) && !linux.contains(&FieldId::Leases));
         assert_eq!(config.containers, None);
+        assert!(config.paths.is_empty());
+        assert_eq!(config.log_buffer(Platform::OpenWrt), 64 * 1024);
+        assert_eq!(config.log_buffer(Platform::Linux), 1024 * 1024);
         let proxied = parse(
             r#"{ "hub": "hub:3443", "containers": ["/run/proxy/docker.sock", "127.0.0.1:2375"] }"#,
         )
@@ -360,6 +392,9 @@ mod tests {
             r#"{ "hub": "hub:3443", "state": "relative" }"#,
             r#"{ "hub": "hub:3443", "containers": ["192.168.1.5:2375"] }"#,
             r#"{ "hub": "hub:3443", "containers": ["docker.sock"] }"#,
+            r#"{ "hub": "hub:3443", "paths": ["var/log/*.log"] }"#,
+            r#"{ "hub": "hub:3443", "paths": ["/var/log/../shadow"] }"#,
+            r#"{ "hub": "hub:3443", "log_buffer": 10 }"#,
         ] {
             assert!(parse(json).is_err(), "{json}");
         }
@@ -384,6 +419,8 @@ config agent 'agent'
 \tlist field 'device.hostname'
 \tlist field 'router.leases'
 \tlist capability 'dns.servers'
+\tlist path '/var/log/app/*.log'
+\toption log_buffer '32768'
 ")
         .expect("valid");
         assert_eq!(config.address(), "192.168.1.10:3443");
@@ -397,6 +434,11 @@ config agent 'agent'
             config.capabilities,
             BTreeSet::from([CapabilityId::DnsServers])
         );
+        assert_eq!(
+            config.paths,
+            BTreeSet::from(["/var/log/app/*.log".to_owned()])
+        );
+        assert_eq!(config.log_buffer, Some(32 * 1024));
         let all = uci("config agent\n option hub 'hub:3443'\n").expect("valid");
         assert!(all.fields.is_none() && !all.read_only);
     }

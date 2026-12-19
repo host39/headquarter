@@ -1,5 +1,7 @@
 # The Headquarter hub: the server and PostgreSQL (docs/deployment-container.md). Run `./setup.sh`
-# once to create `.env`, then `docker compose up -d` from this folder.
+# once to create `.env`, then `docker compose up -d` from this folder. Device logs (#36) need the
+# optional VictoriaLogs service: set VICTORIALOGS_URL in `.env` and start with
+# `docker compose --profile logs up -d`.
 name: headquarter
 
 services:
@@ -51,9 +53,31 @@ services:
       - "${DEVICE_ADDRESS:-127.0.0.1}:3443:3443"
     networks: [hub]
 
+  # Device logs (ADR-011), only with `--profile logs`. Not published: only the server reaches it,
+  # on the private `hub` network. The server deletes lines past each source's retention and keeps
+  # the store under LOGS_MAX_MB; VictoriaLogs' own limits below are the backstop.
+  victorialogs:
+    image: victoriametrics/victoria-logs:v1.56.0
+    profiles: [logs]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command:
+      - -storageDataPath=/data
+      - -retentionPeriod=90d
+      - -retention.maxDiskSpaceUsageBytes=${LOGS_MAX_MB:-1024}MiB
+      - -memory.allowedPercent=20
+      # The server deletes stopped-sharing sources and expired lines through delete tasks.
+      - -delete.enable
+    volumes:
+      - logs:/data
+    networks: [hub]
+
 networks:
   hub:
 
 volumes:
   postgres:
   data:
+  logs:

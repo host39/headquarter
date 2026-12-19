@@ -16,6 +16,7 @@ headquarter-database = { workspace = true }
 headquarter-logger = { workspace = true }
 headquarter-middleware = { workspace = true }
 headquarter-protocol = { workspace = true }
+headquarter-victorialogs = { workspace = true }
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 ring = { workspace = true }

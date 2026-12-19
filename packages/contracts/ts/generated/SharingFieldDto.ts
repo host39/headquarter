@@ -2,6 +2,7 @@
 import type { FieldCategory } from "./FieldCategory";
 import type { FieldClass } from "./FieldClass";
 import type { HistoryChoice } from "./HistoryChoice";
+import type { LogSettingsDto } from "./LogSettingsDto";
 
 export type SharingFieldDto = { id: string, category: FieldCategory, class: FieldClass, 
 /**
@@ -19,4 +20,8 @@ allowedOnDevice: boolean, shared: boolean,
 /**
  * Whether the field can keep history; the others keep their latest value only.
  */
-keepsHistory: boolean, history: HistoryChoice, };
+keepsHistory: boolean, history: HistoryChoice, 
+/**
+ * Log sources only (`logs` category): the minimum level and the days lines are kept.
+ */
+log: LogSettingsDto | null, };

@@ -34,6 +34,10 @@ pub enum Invalid {
     Background(Platform),
     #[error("a read-only device allows no capability")]
     ReadOnly,
+    #[error("a log path must be absolute, without . or .. components, at most {max} bytes", max = crate::limits::PATH_BYTES)]
+    Path,
+    #[error("field {0} is not a log source")]
+    NotLog(FieldId),
     #[error("enrollment token is malformed")]
     Token,
 }

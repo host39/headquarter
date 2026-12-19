@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use headquarter_core::{
     ActivityQuery, Announcement, Audit, AuditAction, Device, DeviceQuery, DeviceRepository,
-    DeviceState, DomainError, DomainResult, Enrollment, EnrollmentToken, Forget, History,
-    PaginatedResult,
+    DeviceState, DomainError, DomainResult, Enrollment, EnrollmentToken, Forget, History, LogKey,
+    LogSettings, PaginatedResult,
 };
 use headquarter_protocol::{
     Background, CapabilityId, DevicePolicy, FieldId, KeyHash, Platform, Policy, TokenId,
@@ -23,7 +23,7 @@ const DEVICE_COLUMNS: &str = "created_at, updated_at, last_seen_at, approved_at,
      rotation_requested_at, key_conflict_at, settings_version, settings_seen, revision, id, \
      owner_id, replaces, read_only, ask_before_change, state, platform, name, hostname, agent_version, address, \
      key_hash, next_key_hash, supported, device_policy, background, owner_policy, \
-     report_interval, field_history";
+     report_interval, field_history, log_settings";
 
 const TOKEN_COLUMNS: &str = "created_at, expires_at, used_at, created_by, owner_id, replaces, \
      read_only, require_approval, id, platform, name, secret_hash";
@@ -79,6 +79,7 @@ struct DeviceRow {
     owner_policy: Json<Policy>,
     report_interval: i32,
     field_history: Json<BTreeMap<String, u16>>,
+    log_settings: Json<serde_json::Value>,
 }
 
 impl TryFrom<DeviceRow> for Device {
@@ -109,6 +110,7 @@ impl TryFrom<DeviceRow> for Device {
             interval: u32::try_from(row.report_interval)
                 .map_err(|_| invalid("devices.report-interval"))?,
             history: stored_history(row.field_history.0)?,
+            logs: stored_logs(row.log_settings.0)?,
             settings: version(row.settings_version, "devices.settings-version")?,
             settings_seen: version(row.settings_seen, "devices.settings-seen")?,
             next_key: row
@@ -186,6 +188,62 @@ fn stored_history(stored: BTreeMap<String, u16>) -> DomainResult<BTreeMap<FieldI
         }
     }
     Ok(history)
+}
+
+/// Log settings as stored: `{"days": {"logs.journal": 30, "/var/log/x.log": 7}, "paths": [...]}`.
+/// Keys of log sources this build does not know are skipped.
+fn stored_logs(stored: serde_json::Value) -> DomainResult<LogSettings> {
+    let bad = || invalid("devices.log-settings");
+    let mut logs = LogSettings::default();
+    if let Some(days) = stored.get("days") {
+        for (id, days) in days.as_object().ok_or_else(bad)? {
+            let days = days
+                .as_u64()
+                .and_then(|days| u16::try_from(days).ok())
+                .ok_or_else(bad)?;
+            if let Some(key) = LogKey::parse(id) {
+                logs.days.insert(key, days);
+            }
+        }
+    }
+    if let Some(paths) = stored.get("paths") {
+        for path in paths.as_array().ok_or_else(bad)? {
+            logs.paths.insert(path.as_str().ok_or_else(bad)?.to_owned());
+        }
+    }
+    Ok(logs)
+}
+
+/// The log settings as stored.
+fn logs(device: &Device) -> serde_json::Value {
+    let days: serde_json::Map<String, serde_json::Value> = device
+        .logs
+        .days
+        .iter()
+        .map(|(key, days)| (key.id().to_owned(), (*days).into()))
+        .collect();
+    serde_json::json!({ "days": days, "paths": device.logs.paths })
+}
+
+/// Records a deletion of `keys` (all of the device's lines when empty) for the log store.
+pub(crate) async fn delete_logs(
+    tx: &mut Transaction<'static, Postgres>,
+    device: Uuid,
+    keys: &BTreeSet<LogKey>,
+    at: DateTime<Utc>,
+    key: &'static str,
+) -> DomainResult<()> {
+    sqlx::query(
+        "INSERT INTO log_deletions (created_at, id, device_id, keys) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(at)
+    .bind(Uuid::now_v7())
+    .bind(device)
+    .bind(keys.iter().map(LogKey::id).collect::<Vec<_>>())
+    .execute(&mut **tx)
+    .await
+    .map_err(failed(key))?;
+    Ok(())
 }
 
 /// History days by field id, as stored.
@@ -463,9 +521,9 @@ impl DeviceRepository for SqlxDeviceRepository {
              archived_at, revision, id, owner_id, replaces, read_only, state, platform, name, \
              hostname, agent_version, address, key_hash, settings_version, settings_seen, \
              supported, device_policy, owner_policy, report_interval, field_history, \
-             ask_before_change) \
+             ask_before_change, log_settings) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
-             $18, $19, $20, $21, $22, $23, $24, $25) \
+             $18, $19, $20, $21, $22, $23, $24, $25, $26) \
              ON CONFLICT (key_hash) DO NOTHING",
         )
         .bind(device.created_at)
@@ -493,6 +551,7 @@ impl DeviceRepository for SqlxDeviceRepository {
         .bind(interval(device, KEY)?)
         .bind(Json(history(device)))
         .bind(device.ask)
+        .bind(Json(logs(device)))
         .execute(&mut *tx)
         .await
         .map_err(failed(KEY))?
@@ -570,16 +629,21 @@ impl DeviceRepository for SqlxDeviceRepository {
         }
         sqlx::query(
             "UPDATE devices SET owner_policy = $2, report_interval = $3, field_history = $4, \
-             ask_before_change = $5, settings_version = settings_version + 1 WHERE id = $1",
+             ask_before_change = $5, log_settings = $6, \
+             settings_version = settings_version + 1 WHERE id = $1",
         )
         .bind(device.id)
         .bind(Json(&device.owner_policy))
         .bind(interval(device, KEY)?)
         .bind(Json(history(device)))
         .bind(device.ask)
+        .bind(Json(logs(device)))
         .execute(&mut *tx)
         .await
         .map_err(failed(KEY))?;
+        if !forget.logs.is_empty() {
+            delete_logs(&mut tx, device.id, &forget.logs, device.updated_at, KEY).await?;
+        }
         if !forget.fields.is_empty() {
             sqlx::query("DELETE FROM telemetry_latest WHERE device_id = $1 AND field = ANY($2)")
                 .bind(device.id)
@@ -659,6 +723,7 @@ impl DeviceRepository for SqlxDeviceRepository {
         if let Some(next) = device.next_key {
             retire(&mut tx, &next.0, audit.at, KEY).await?;
         }
+        delete_logs(&mut tx, device.id, &BTreeSet::new(), audit.at, KEY).await?;
         record(&mut tx, std::slice::from_ref(audit), KEY).await?;
         commit(tx, KEY).await?;
         Ok(true)
@@ -925,6 +990,7 @@ mod tests {
                     unavailable: Default::default(),
                     fields: [FieldId::Cpu, FieldId::Containers].into(),
                     capabilities: [CapabilityId::AgentUpdate].into(),
+                    ..Default::default()
                 },
                 sent: 0,
             },
