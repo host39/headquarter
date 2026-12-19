@@ -1,9 +1,10 @@
 //! The Headquarter API over HTTPS with hyper and rustls (aws-lc-rs with the hybrid post-quantum
 //! key exchange X25519MLKEM768 first, Mozilla's root certificates).
 //!
-//! It talks only to the server in the profile. Plain HTTP is allowed for `localhost` and loopback
-//! addresses only, so a session token never crosses a network in the clear. Errors never carry
-//! the token.
+//! It talks only to the server in the profile (or, for `headquarter-mcp http`, the one the operator
+//! names). Plain HTTP is allowed for `localhost` and loopback addresses only, unless the operator
+//! of the HTTP transport allows a server on a private network, so a session token never crosses a
+//! public network in the clear. Errors never carry the token.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -72,7 +73,15 @@ impl Server {
     pub fn new(base: &str) -> McpResult<Self> {
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        Ok(Self::with_tls(parse(base)?, config(roots)?))
+        Ok(Self::with_tls(parse(base, false)?, config(roots)?))
+    }
+
+    /// A client that also accepts plain `http://` off loopback, for an API on the operator's
+    /// private network (`headquarter-mcp http --allow-http`).
+    pub fn internal(base: &str) -> McpResult<Self> {
+        let mut roots = RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        Ok(Self::with_tls(parse(base, true)?, config(roots)?))
     }
 
     fn with_tls(base: Url, tls: ClientConfig) -> Self {
@@ -103,6 +112,20 @@ impl Server {
         token: Option<&str>,
         body: Option<&Value>,
     ) -> McpResult<Answer> {
+        self.send_as(method, path, query, token, body, AGENT).await
+    }
+
+    /// [`Self::send`] with `agent` as the user agent, which a new session's entry in the
+    /// account's session list shows.
+    pub async fn send_as(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        token: Option<&str>,
+        body: Option<&Value>,
+        agent: &str,
+    ) -> McpResult<Answer> {
         let mut url = self
             .base
             .join(path.trim_start_matches('/'))
@@ -123,7 +146,7 @@ impl Server {
         let mut request = Request::builder()
             .method(method)
             .uri(uri)
-            .header(USER_AGENT, AGENT)
+            .header(USER_AGENT, agent)
             .header(ACCEPT, "application/json");
         if body.is_some() {
             request = request.header(CONTENT_TYPE, "application/json");
@@ -170,8 +193,9 @@ fn config(roots: RootCertStore) -> McpResult<ClientConfig> {
         .with_no_client_auth())
 }
 
-/// Reads a server address: `https`, or `http` for `localhost` and loopback addresses only.
-pub fn parse(base: &str) -> McpResult<Url> {
+/// Reads a server address: `https`, or `http` for `localhost` and loopback addresses only (any
+/// host when `plain`).
+pub fn parse(base: &str, plain: bool) -> McpResult<Url> {
     let mut url = Url::parse(base.trim())
         .map_err(|_| McpError::Usage(format!("'{base}' is not a server address.")))?;
     let loopback = match url.host() {
@@ -182,7 +206,7 @@ pub fn parse(base: &str) -> McpResult<Url> {
     };
     match url.scheme() {
         "https" => {}
-        "http" if loopback => {}
+        "http" if loopback || plain => {}
         _ => {
             return Err(McpError::Usage(
                 "The server address must start with https:// (http:// only for localhost).".into(),
@@ -225,20 +249,22 @@ mod tests {
 
     #[test]
     fn addresses_need_https_off_loopback() {
-        assert!(parse("https://hq.example.com").is_ok());
-        assert!(parse("http://localhost:3000").is_ok());
-        assert!(parse("http://127.0.0.1:3000").is_ok());
-        assert!(parse("http://[::1]:3000").is_ok());
-        assert!(parse("http://hq.example.com").is_err());
-        assert!(parse("http://192.168.1.10:3000").is_err());
-        assert!(parse("ftp://hq.example.com").is_err());
+        assert!(parse("https://hq.example.com", false).is_ok());
+        assert!(parse("http://localhost:3000", false).is_ok());
+        assert!(parse("http://127.0.0.1:3000", false).is_ok());
+        assert!(parse("http://[::1]:3000", false).is_ok());
+        assert!(parse("http://hq.example.com", false).is_err());
+        assert!(parse("http://192.168.1.10:3000", false).is_err());
+        assert!(parse("ftp://hq.example.com", false).is_err());
         let credentials = format!("https://{}@hq.example.com", "me:secret");
-        assert!(parse(&credentials).is_err());
+        assert!(parse(&credentials, false).is_err());
+        assert!(parse("http://192.168.1.10:3000", true).is_ok());
+        assert!(parse(&credentials, true).is_err());
     }
 
     #[test]
     fn paths_join_under_the_base() {
-        let url = parse("https://example.com/hq").expect("url");
+        let url = parse("https://example.com/hq", false).expect("url");
         assert_eq!(
             url.join("api/v1/devices").expect("join").as_str(),
             "https://example.com/hq/api/v1/devices"

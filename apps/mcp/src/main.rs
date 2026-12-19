@@ -3,7 +3,10 @@
 use std::process::ExitCode;
 
 use headquarter_mcp::commands::{self, Login, say};
-use headquarter_mcp::{Bridge, McpError, McpResult, Store};
+use headquarter_mcp::{Bridge, McpError, McpResult, Store, http};
+
+/// Where `headquarter-mcp http` listens unless told otherwise.
+const LISTEN: &str = "127.0.0.1:3100";
 
 const USAGE: &str = "\
 headquarter-mcp: Headquarter's device, telemetry and command tools for AI clients.
@@ -14,6 +17,7 @@ Usage:
   headquarter-mcp [--profile NAME] status
   headquarter-mcp [--profile NAME] config
   headquarter-mcp [--profile NAME] serve      (what the AI client runs; the default)
+  headquarter-mcp http --server URL --url URL [--listen ADDRESS] [--allow-http] [--origin ORIGIN]...
 
 login signs in with your Headquarter password (or a pasted session token with --token) and
 saves the session in a file only you can read. --read-only lets the AI client read and never
@@ -21,15 +25,28 @@ change anything. The tools see and do exactly what your account may.
 
 serve reads the profile from HEADQUARTER_MCP_SERVER and HEADQUARTER_MCP_TOKEN instead when both
 are set (HEADQUARTER_MCP_READ_ONLY=true for read only), for hosts that start it with environment
-variables only, such as Copilot's stdio tool servers.";
+variables only, such as Copilot's stdio tool servers.
+
+http serves MCP's Streamable HTTP transport with its own OAuth sign-in, for AI clients that
+connect by URL; each person signs in with their own Headquarter account. --server is the API,
+--url the https:// address clients reach this server at, --listen defaults to 127.0.0.1:3100.
+Each option also reads HEADQUARTER_MCP_SERVER, HEADQUARTER_MCP_URL, HEADQUARTER_MCP_LISTEN,
+HEADQUARTER_MCP_ALLOW_HTTP=true and HEADQUARTER_MCP_ORIGINS (comma-separated).";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // The hosted server logs its sign-ins; the terminal commands and stdio only problems.
+    let level = if args.iter().any(|arg| arg == "http") {
+        tracing::Level::INFO
+    } else {
+        tracing::Level::WARN
+    };
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
-        .with_max_level(tracing::Level::WARN)
+        .with_max_level(level)
         .init();
-    match run(std::env::args().skip(1).collect()).await {
+    match run(args).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             say(&error.to_string());
@@ -58,6 +75,8 @@ async fn run(args: Vec<String>) -> McpResult<()> {
     };
     let store = || Store::open(&profile);
     match command.as_str() {
+        // No profile: every connection brings its own session.
+        "http" => http::serve(hosting(&rest)?).await,
         "login" => {
             let server = value("--server")
                 .ok_or_else(|| McpError::Usage("login needs --server URL.".into()))?;
@@ -90,4 +109,52 @@ async fn run(args: Vec<String>) -> McpResult<()> {
             "Unknown command '{other}'.\n\n{USAGE}"
         ))),
     }
+}
+
+/// The options of `headquarter-mcp http`: flags first, then the environment.
+fn hosting(rest: &[String]) -> McpResult<http::Options> {
+    let value = |name: &str, variable: &str| {
+        rest.iter()
+            .position(|arg| arg == name)
+            .and_then(|index| rest.get(index + 1))
+            .cloned()
+            .or_else(|| std::env::var(variable).ok())
+            .filter(|value| !value.trim().is_empty())
+    };
+    let server = value("--server", "HEADQUARTER_MCP_SERVER").ok_or_else(|| {
+        McpError::Usage("http needs --server URL (or HEADQUARTER_MCP_SERVER).".into())
+    })?;
+    let url = value("--url", "HEADQUARTER_MCP_URL").ok_or_else(|| {
+        McpError::Usage(
+            "http needs --url with the address AI clients reach it at (or HEADQUARTER_MCP_URL)."
+                .into(),
+        )
+    })?;
+    let listen = value("--listen", "HEADQUARTER_MCP_LISTEN").unwrap_or_else(|| LISTEN.to_owned());
+    let listen = listen
+        .parse()
+        .map_err(|_| McpError::Usage(format!("'{listen}' is not an address and port.")))?;
+    let mut origins: Vec<String> = rest
+        .iter()
+        .zip(rest.iter().skip(1))
+        .filter(|(flag, _)| flag.as_str() == "--origin")
+        .map(|(_, origin)| origin.clone())
+        .collect();
+    origins.extend(
+        std::env::var("HEADQUARTER_MCP_ORIGINS")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|origin| !origin.is_empty())
+            .map(str::to_owned),
+    );
+    let plain = rest.iter().any(|arg| arg == "--allow-http")
+        || std::env::var("HEADQUARTER_MCP_ALLOW_HTTP").as_deref() == Ok("true");
+    Ok(http::Options {
+        listen,
+        server,
+        url,
+        plain,
+        origins,
+    })
 }

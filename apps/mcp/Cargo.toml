@@ -1,6 +1,6 @@
 [package]
 name = "headquarter-mcp"
-description = "The MCP server of Headquarter: device, telemetry and command tools for AI clients, on the API with the person's own session, over stdio."
+description = "The MCP server of Headquarter: device, telemetry and command tools for AI clients, on the API with the person's own session, over stdio or hosted over HTTP with its own OAuth sign-in."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,8 +12,10 @@ name = "headquarter-mcp"
 path = "src/main.rs"
 
 # A client of the API like any other (docs/mcp.md): no core, database or server crate, so it runs
-# on the person's own machine and never needs the hub's resources.
+# on the person's own machine or beside the hub and never needs the hub's resources.
 [dependencies]
+# The HTTP transport (`headquarter-mcp http`).
+axum = { workspace = true, features = ["form", "http1", "json", "query", "tokio"] }
 bytes = { workspace = true }
 dirs = { workspace = true }
 getrandom = { workspace = true }
@@ -24,13 +26,14 @@ hyper = { workspace = true, features = ["client", "http1"] }
 hyper-rustls = { workspace = true, features = ["http1", "tls12"] }
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
 rpassword = { workspace = true }
-# Only the OPAQUE client of `headquarter-mcp login`.
+# Only the OPAQUE client of `headquarter-mcp login` and the HTTP transport's sign-in page.
 rsauth = { workspace = true, features = ["opaque"] }
 rustls = { workspace = true, features = ["tls12"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["io-std", "io-util", "rt", "time"] }
+tokio = { workspace = true, features = ["io-std", "io-util", "net", "rt", "signal", "sync", "time"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 url = { workspace = true }
@@ -47,6 +50,7 @@ headquarter-middleware = { workspace = true }
 headquarter-protocol = { workspace = true }
 rsauth = { workspace = true, features = ["testing"] }
 tokio = { workspace = true }
+tower = { workspace = true, features = ["util"] }
 uuid = { workspace = true, features = ["v7"] }
 
 [lints]

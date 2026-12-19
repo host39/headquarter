@@ -46,7 +46,7 @@ impl Access {
     /// Why a tool that needs `need` is not available, in words the model can pass on.
     pub fn refusal(self, need: Need) -> &'static str {
         if self.read_only {
-            "This connection is read-only, so it cannot change anything. Run `headquarter-mcp login` without --read-only to allow changes."
+            "This connection is read-only, so it cannot change anything. Connect again without read only to allow changes."
         } else if need == Need::Administrator {
             "Only administrators can send changes to devices."
         } else {

@@ -1,6 +1,7 @@
-//! Password sign-in over OPAQUE (rsauth ADR-011) for `headquarter-mcp login`. The password never
-//! leaves this process: the API gets a blinded request and then a proof. The key stretching
-//! (Argon2id) runs on the blocking pool.
+//! Password sign-in over OPAQUE (rsauth ADR-011) for `headquarter-mcp login` and the sign-in page
+//! of the HTTP transport. The password never leaves this process: the API gets a blinded request
+//! and then a proof. The key stretching (Argon2id) runs on the blocking pool, so a sign-in never
+//! stalls the HTTP transport's other requests.
 
 use hyper::Method;
 use rsauth::base64url::{decode, encode};
@@ -11,22 +12,25 @@ use zeroize::Zeroizing;
 use crate::client::Server;
 use crate::error::{McpError, McpResult};
 
-/// Signs in with `username` and `password` and returns the session token.
+/// Signs in with `username` and `password` and returns the session token. `agent` is the user
+/// agent the account's session list shows for the new session.
 pub async fn password(
     server: &Server,
     username: &str,
     password: &str,
+    agent: &str,
 ) -> McpResult<Zeroizing<String>> {
     let secret = Zeroizing::new(password.to_owned());
     let (login, request) = stretch(move || Login::start(&secret)).await?;
     let body = json!({ "username": username, "credentialRequest": encode(&request) });
     let started = server
-        .send(
+        .send_as(
             Method::POST,
             "api/auth/opaque/login/start",
             &[],
             None,
             Some(&body),
+            agent,
         )
         .await?;
     if !started.ok() {
@@ -45,12 +49,13 @@ pub async fn password(
     let finished = stretch(move || login.finish(&secret, &response)).await?;
     let body = json!({ "login": state, "credentialFinalization": encode(&finished.finalization) });
     let answer = server
-        .send(
+        .send_as(
             Method::POST,
             "api/auth/opaque/login/finish",
             &[],
             None,
             Some(&body),
+            agent,
         )
         .await?;
     if answer.status == 202 {

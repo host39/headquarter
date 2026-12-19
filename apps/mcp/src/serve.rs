@@ -1,8 +1,9 @@
-//! The MCP server on stdin and stdout: one JSON-RPC message per line (MCP's stdio transport).
+//! The MCP server on stdin and stdout: one JSON-RPC message per line (MCP's stdio transport),
+//! and [`respond`], the answer to one message that the HTTP transport shares.
 //!
-//! Each tool call becomes one API request with the profile's session, so the API scopes every
+//! Each tool call becomes one API request with the account's session, so the API scopes every
 //! read to the caller and refuses what the caller may not do. Tools the connection may not run
-//! (changes on a read-only profile, `send_command` for anyone but administrators) are neither
+//! (changes on a read-only connection, `send_command` for anyone but administrators) are neither
 //! listed nor sent.
 
 use hyper::Method;
@@ -68,85 +69,19 @@ impl Bridge {
     }
 
     async fn message(&mut self, message: Value) -> Option<Value> {
-        let access = match rpc::method(&message) {
-            Some("tools/list") => self.access(true).await.unwrap_or_default(),
-            Some("tools/call") => {
-                let name = message["params"]["name"].as_str().unwrap_or_default();
-                let administrator = tools::tools()
-                    .iter()
-                    .any(|tool| tool.name == name && tool.need == Need::Administrator);
-                match self.access(administrator).await {
-                    Ok(access) => access,
-                    Err(error) => {
-                        let id = message.get("id").cloned()?;
-                        return Some(rpc::answer(id, Outcome::Refused(error.to_string())));
-                    }
-                }
-            }
-            _ => Access::default(),
+        let profile = match self.store.load() {
+            Ok(Some(profile)) => profile,
+            Ok(None) => return stranded(message, McpError::SignedOut),
+            Err(error) => return stranded(message, error),
         };
-        let call = match rpc::handle(message, access) {
-            Step::Silent => return None,
-            Step::Answer(answer) => return Some(answer),
-            Step::Call(call) => call,
+        let server = match self.server(&profile) {
+            Ok(server) => server,
+            Err(error) => return stranded(message, error),
         };
-        let outcome = match self.tool(&call).await {
-            Ok(data) => Outcome::Done(data),
-            Err(error) => Outcome::Refused(error.to_string()),
-        };
-        Some(rpc::answer(call.id, outcome))
-    }
-
-    /// What this connection may do: read-only from the profile, and, when `role` is set, whether
-    /// the account is an administrator (`GET /api/auth/me`). Without a profile everything but
-    /// the administrators' tools is listed, and every call answers that nobody is signed in.
-    async fn access(&mut self, role: bool) -> McpResult<Access> {
-        let Some(profile) = self.store.load()? else {
-            return Ok(Access::default());
-        };
-        let mut access = Access {
-            read_only: profile.read_only,
-            administrator: false,
-        };
-        if role && !profile.read_only {
-            let me = self
-                .server(&profile)?
-                .send(Method::GET, "api/auth/me", &[], Some(&profile.token), None)
-                .await?;
-            if !me.ok() {
-                return Err(me.error());
-            }
-            access.administrator = me.body["data"]["role"] == "administrator";
+        match respond(server, &profile.token, profile.read_only, message.clone()).await {
+            Ok(answer) => answer,
+            Err(error) => stranded(message, error),
         }
-        Ok(access)
-    }
-
-    /// Runs a tool for the signed-in account and returns the API's data.
-    async fn tool(&mut self, call: &rpc::Call) -> McpResult<Value> {
-        let profile = self.store.load()?.ok_or(McpError::SignedOut)?;
-        let request = tools::request(&call.name, &call.arguments)?
-            .ok_or_else(|| McpError::Usage(format!("Unknown tool: {}.", call.name)))?;
-        let answer = self
-            .server(&profile)?
-            .send(
-                request.method,
-                &request.path,
-                &request.query,
-                Some(&profile.token),
-                request.body.as_ref(),
-            )
-            .await?;
-        if !answer.ok() {
-            if answer.status >= 500 {
-                tracing::warn!(tool = %call.name, status = answer.status, "mcp.tool.failed");
-            }
-            return Err(answer.error());
-        }
-        let mut body = answer.body;
-        Ok(match body.get_mut("data") {
-            Some(data) => data.take(),
-            None => body,
-        })
     }
 
     /// The client of the profile's server.
@@ -162,4 +97,114 @@ impl Bridge {
             .as_ref()
             .ok_or_else(|| McpError::Internal("no server client".into()))
     }
+}
+
+/// Answers one JSON-RPC message (not a batch) for the account of the session `token`, with the
+/// API at `server`; `None` for notifications and responses. Tool calls run as one API request
+/// each. An expired or revoked session comes back as [`McpError::Expired`], for the transport to
+/// answer in its own way; every other failure becomes a tool result with `isError`.
+pub async fn respond(
+    server: &Server,
+    token: &str,
+    read_only: bool,
+    message: Value,
+) -> McpResult<Option<Value>> {
+    let access = match rpc::method(&message) {
+        Some("tools/list") => match access(server, token, read_only, true).await {
+            Err(McpError::Expired) => return Err(McpError::Expired),
+            other => other.unwrap_or(Access {
+                read_only,
+                administrator: false,
+            }),
+        },
+        Some("tools/call") => {
+            let name = message["params"]["name"].as_str().unwrap_or_default();
+            let administrator = tools::tools()
+                .iter()
+                .any(|tool| tool.name == name && tool.need == Need::Administrator);
+            match access(server, token, read_only, administrator).await {
+                Ok(access) => access,
+                Err(McpError::Expired) => return Err(McpError::Expired),
+                Err(error) => {
+                    let Some(id) = message.get("id").cloned() else {
+                        return Ok(None);
+                    };
+                    return Ok(Some(rpc::answer(id, Outcome::Refused(error.to_string()))));
+                }
+            }
+        }
+        _ => Access {
+            read_only,
+            administrator: false,
+        },
+    };
+    let call = match rpc::handle(message, access) {
+        Step::Silent => return Ok(None),
+        Step::Answer(answer) => return Ok(Some(answer)),
+        Step::Call(call) => call,
+    };
+    let outcome = match tool(server, token, &call).await {
+        Ok(data) => Outcome::Done(data),
+        Err(McpError::Expired) => return Err(McpError::Expired),
+        Err(error) => Outcome::Refused(error.to_string()),
+    };
+    Ok(Some(rpc::answer(call.id, outcome)))
+}
+
+/// The answer to a message when the account cannot be reached (`error`): a tool call is refused
+/// with the reason, and the rest is answered as for a connection that may only read.
+fn stranded(message: Value, error: McpError) -> Option<Value> {
+    if rpc::method(&message) == Some("tools/call") {
+        let id = message.get("id").cloned()?;
+        return Some(rpc::answer(id, Outcome::Refused(error.to_string())));
+    }
+    match rpc::handle(message, Access::default()) {
+        Step::Answer(answer) => Some(answer),
+        Step::Silent | Step::Call(_) => None,
+    }
+}
+
+/// What a connection may do: `read_only` as given, and, when `role` is set and changes are
+/// allowed, whether the account is an administrator (`GET /api/auth/me`).
+async fn access(server: &Server, token: &str, read_only: bool, role: bool) -> McpResult<Access> {
+    let mut access = Access {
+        read_only,
+        administrator: false,
+    };
+    if role && !read_only {
+        let me = server
+            .send(Method::GET, "api/auth/me", &[], Some(token), None)
+            .await?;
+        if !me.ok() {
+            return Err(me.error());
+        }
+        access.administrator = me.body["data"]["role"] == "administrator";
+    }
+    Ok(access)
+}
+
+/// Runs a tool for the account of `token` and returns the API's data.
+async fn tool(server: &Server, token: &str, call: &rpc::Call) -> McpResult<Value> {
+    let request = tools::request(&call.name, &call.arguments)?
+        .ok_or_else(|| McpError::Usage(format!("Unknown tool: {}.", call.name)))?;
+    let answer = server
+        .send(
+            request.method,
+            &request.path,
+            &request.query,
+            Some(token),
+            request.body.as_ref(),
+        )
+        .await?;
+    if !answer.ok() {
+        if answer.status >= 500 {
+            tracing::warn!(tool = %call.name, status = answer.status, "mcp.tool.failed");
+        }
+        return Err(answer.error());
+    }
+    let mut body = answer.body;
+    Ok(match body.get_mut("data") {
+        Some(data) => data.take(),
+        None => body,
+    })
 }

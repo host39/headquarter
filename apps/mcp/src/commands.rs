@@ -6,7 +6,7 @@ use std::io::{BufRead, Write};
 use hyper::Method;
 use zeroize::Zeroizing;
 
-use crate::client::Server;
+use crate::client::{AGENT, Server};
 use crate::error::{McpError, McpResult};
 use crate::profile::{Profile, Store};
 use crate::signin;
@@ -55,7 +55,7 @@ pub async fn login(store: &Store, name: &str, options: Login) -> McpResult<()> {
             None => ask("Username: ")?,
         };
         let password = secret("Password: ")?;
-        signin::password(&server, &username, &password).await?
+        signin::password(&server, &username, &password, AGENT).await?
     };
     let me = server
         .send(Method::GET, "api/auth/me", &[], Some(&token), None)

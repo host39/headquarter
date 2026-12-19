@@ -125,7 +125,7 @@ export default {
       name: "mcp-api-client",
       severity: "error",
       comment:
-        "apps/mcp is a client of the API like any other (docs/mcp.md): no workspace crate, no server, database or OpenAPI crate",
+        "apps/mcp is a client of the API like any other (docs/mcp.md): no workspace crate, no database or OpenAPI crate; axum only serves its own HTTP transport",
       from: "headquarter-mcp",
       to: [
         "headquarter-api",
@@ -135,7 +135,6 @@ export default {
         "headquarter-logger",
         "headquarter-middleware",
         "headquarter-protocol",
-        "axum",
         "sqlx",
         "tower-http",
         "utoipa",
