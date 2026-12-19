@@ -24,7 +24,7 @@ Constraints from earlier decisions and from the owner:
 ### Summary
 
 - **Metrics in plain PostgreSQL, no extension.** Native range partitioning by day for raw samples, B-tree indexes, and a hub job that creates and drops partitions. No TimescaleDB, no pg_partman.
-- **Logs in VictoriaLogs,** a second service beside PostgreSQL that the hub writes to and reads from over HTTP (decided 2026-12-19, see Time-Series Engines Revisited).
+- **Logs in VictoriaLogs, and optional.** A second service beside PostgreSQL that the hub writes to and reads from over HTTP (decided 2026-12-19, see Time-Series Engines Revisited). A hub without it runs with log collection off; metrics, charts and everything else work the same.
 - **Two kinds of metric data in PostgreSQL:** latest state per device and field, and numeric history (raw samples plus hourly rollups). The audit log from ADR-010 stays in PostgreSQL, append-only and outside the log cap.
 - **History only for numeric gauges.** Text and list fields (addresses, DNS servers, versions) keep their latest value only; when they change, the change is visible through last seen and the Activity log, not a chart.
 - **Raw samples for 48 hours, hourly rollups for the field's retention.** Charts of 24 hours read raw samples; 7, 30 and 90 day charts read hourly rollups.
@@ -51,7 +51,7 @@ A field set to Latest Only writes here and nowhere else.
 
 ### Logs
 
-Logs live in VictoriaLogs, not in PostgreSQL. The hub is the only client: agents keep sending lines to the hub (ADR-008), and the hub checks sharing (ADR-010) before it forwards them. VictoriaLogs listens only on the compose network and is never exposed.
+Logs live in VictoriaLogs, not in PostgreSQL. Logs are an optional feature: the hub enables them only when the operator configures a VictoriaLogs address, and otherwise reports log collection as unavailable, so agents are never asked for log sources and the Logs screen and device Logs tab show that logs are off (#36, #44, #45). The hub is the only client: agents keep sending lines to the hub (ADR-008), and the hub checks sharing (ADR-010) before it forwards them. VictoriaLogs listens only on the compose network and is never exposed.
 
 **Lines** are one entry each: the message, time and level, with `device` and `source` (journal unit, container, file or app) as stream fields, so every device and source is its own stream, and optional extra fields (such as the PID) as plain fields. The hub writes them with the JSON lines insert endpoint and reads them with LogsQL; the Logs screen's volume chart groups by hour within the selected range (#44).
 
@@ -66,6 +66,10 @@ Logs live in VictoriaLogs, not in PostgreSQL. The hub is the only client: agents
 Deleting whole days removes the oldest lines first, as decided; the cost is that the cap is met to within one day of logs. Settings shows the cap next to logs and history used separately.
 
 **Memory** is capped with `-memory.allowedBytes` (the deployment guide gives a value for 1 GB boards), since VictoriaLogs otherwise sizes its caches from the machine's total memory.
+
+### Old and Low-Power Hardware
+
+The owner's requirement (2026-12-19) is that RAM, CPU and similar gauges are always shown as graphs over time, that the hub performs well, and that heavier features are optional so the whole stack runs on old or low-power machines. The minimal hub is the server binary and PostgreSQL. It keeps latest state, raw samples and hourly rollups, so CPU, memory, load, disk, temperature and battery charts work with no other service; the load estimate above leaves about a thousandfold margin on writes. Logs add VictoriaLogs and its memory, and the operator turns them on only when the machine has room. Every scheduled job named here (partitions, rollups, retention, log cap) is light enough to run on the minimal hub, and the deployment guide (#32) gives a low-power example with logs off and the smallest PostgreSQL settings.
 
 ### Audit Log
 
