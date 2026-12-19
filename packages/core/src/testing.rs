@@ -350,6 +350,7 @@ impl DeviceRepository for MemoryDevices {
             .tokens
             .retain(|_, token| token.replaces != Some(device.id));
         store.retired.insert(device.key);
+        store.retired.extend(device.next_key);
         store.audit.push(audit.clone());
         Ok(true)
     }

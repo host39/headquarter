@@ -15,7 +15,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::domains::commands::{CommandService, withdraw};
-use crate::domains::devices::entities::{Audit, AuditAction, Device, DeviceState};
+use crate::domains::devices::entities::{Audit, AuditAction, Device, DeviceState, cloned};
 use crate::domains::devices::repositories::{Announcement, DeviceRepository};
 use crate::domains::devices::services::device_service::changed;
 use crate::ports::clock::Clock;
@@ -227,10 +227,25 @@ impl AgentService {
                 "ROTATION_NOT_REQUESTED",
             ));
         }
+        if device.key_conflict_at.is_some() {
+            return Err(cloned());
+        }
         if message.key == device.key {
             return Err(
                 DomainError::validation("The next key must be a new key.").with_field("key")
             );
+        }
+        // The first announcement stands until the agent uses it or an administrator asks again,
+        // so a second holder of the current key cannot replace it.
+        match device.next_key {
+            Some(next) if next == message.key => return Ok(()),
+            Some(_) => {
+                return Err(DomainError::business_rule(
+                    "This device already announced its next key.",
+                    "KEY_ANNOUNCED",
+                ));
+            }
+            None => {}
         }
         let now = self.clock.now();
         let device = Device {
@@ -679,6 +694,13 @@ mod tests {
             .await
             .expect("announced");
         let announced = setup.repository.device(device.id);
+        setup
+            .agent
+            .rotate(announced.clone(), rotate(2))
+            .await
+            .expect("the same key again");
+        let replaced = setup.agent.rotate(announced.clone(), rotate(4)).await;
+        assert_eq!(replaced.expect_err("announced").code(), "KEY_ANNOUNCED");
         assert!(
             !setup
                 .agent
@@ -726,6 +748,64 @@ mod tests {
             .filter(|action| *action == "device.key-conflict")
             .count();
         assert_eq!(conflicts, 1);
+    }
+
+    #[tokio::test]
+    async fn a_conflicting_key_cannot_rotate() {
+        let setup = setup();
+        let device = setup.device(1, true).await;
+        let device = setup
+            .admin_service
+            .rotate_key(&setup.admin, device.id)
+            .await
+            .expect("requested");
+        // A conflict marked after the request: no announcement is taken.
+        setup
+            .agent
+            .conflict(device.clone(), ["10.0.0.2", "10.0.0.3"])
+            .await
+            .expect("marked");
+        let marked = setup.repository.device(device.id);
+        let rotate = Rotate {
+            key: KeyHash([2; 32]),
+            sent: 0,
+        };
+        let refused = setup.agent.rotate(marked.clone(), rotate).await;
+        assert_eq!(refused.expect_err("conflict").code(), "KEY_CONFLICT");
+        let requested = setup
+            .admin_service
+            .rotate_key(&setup.admin, device.id)
+            .await;
+        assert_eq!(requested.expect_err("conflict").code(), "KEY_CONFLICT");
+    }
+
+    #[tokio::test]
+    async fn promotion_keeps_a_key_conflict() {
+        let setup = setup();
+        let device = setup.device(1, true).await;
+        let device = setup
+            .admin_service
+            .rotate_key(&setup.admin, device.id)
+            .await
+            .expect("requested");
+        let rotate = Rotate {
+            key: KeyHash([2; 32]),
+            sent: 0,
+        };
+        setup
+            .agent
+            .rotate(device.clone(), rotate)
+            .await
+            .expect("announced");
+        let announced = setup.repository.device(device.id);
+        setup
+            .agent
+            .conflict(announced, ["10.0.0.2", "10.0.0.3"])
+            .await
+            .expect("marked");
+        let switched = setup.login(2).await.expect("new key").expect("known");
+        assert_eq!(switched.key, KeyHash([2; 32]));
+        assert!(switched.key_conflict_at.is_some());
     }
 
     #[tokio::test]

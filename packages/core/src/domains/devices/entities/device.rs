@@ -283,6 +283,9 @@ impl Device {
             DeviceState::Active,
             "Only an active device can rotate its key.",
         )?;
+        if self.key_conflict_at.is_some() {
+            return Err(cloned());
+        }
         Ok(Self {
             rotation_requested_at: Some(now),
             next_key: None,
@@ -291,13 +294,13 @@ impl Device {
     }
 
     /// The device after its agent's first request with the announced key: the old key is retired.
+    /// A key conflict stays marked: a copy of the old key may have announced the new one.
     pub(crate) fn promote(self, now: DateTime<Utc>) -> Option<Self> {
         let next = self.next_key?;
         Some(Self {
             key: next,
             next_key: None,
             rotation_requested_at: None,
-            key_conflict_at: None,
             ..self.changed(now)
         })
     }
@@ -310,6 +313,16 @@ impl Device {
                 .with_context("state", self.state.id()))
         }
     }
+}
+
+/// A device whose key was used from two places cannot rotate it: either copy could announce the
+/// next key and keep the identity (ADR-009, "Compromised Device").
+pub(crate) fn cloned() -> DomainError {
+    DomainError::business_rule(
+        "This device's key was used from two places. Revoke the device and enroll it again \
+         with a replacement token.",
+        "KEY_CONFLICT",
+    )
 }
 
 /// The owner policy a new device starts with (ADR-010): Standard fields shared, Personal fields

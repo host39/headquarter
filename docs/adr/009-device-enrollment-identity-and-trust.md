@@ -86,6 +86,8 @@ Constraints from earlier decisions:
 - The poll answer tells the agent to rotate. The agent generates a new key, sends Rotate with the new key's hash on its current authenticated connection, and stores the new key next to the old one. The hub records it as the device's next key.
 - The agent reconnects with the new key. On the first request with the next key, the hub makes it the current key and refuses the old key from then on. The agent deletes the old key.
 - If the agent crashes in between, it tries the new key first and falls back to the old one only while the hub still accepts it.
+- The hub keeps the first next key announced and refuses a different one until an administrator asks again, so a second holder of the current key cannot replace it.
+- A device marked "key in use from two places" cannot rotate, and promotion never clears the mark: either copy could announce the next key and keep the identity. The administrator revokes the device and enrolls it again with a replacement token.
 
 ### Revocation
 

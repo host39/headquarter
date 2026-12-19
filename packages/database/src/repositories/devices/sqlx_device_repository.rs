@@ -653,6 +653,9 @@ impl DeviceRepository for SqlxDeviceRepository {
             return Ok(false);
         }
         retire(&mut tx, &device.key.0, audit.at, KEY).await?;
+        if let Some(next) = device.next_key {
+            retire(&mut tx, &next.0, audit.at, KEY).await?;
+        }
         record(&mut tx, std::slice::from_ref(audit), KEY).await?;
         commit(tx, KEY).await?;
         Ok(true)
