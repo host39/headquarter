@@ -54,6 +54,10 @@ expect push "$(git rev-parse HEAD^)" 'true false false false true'
 touch apps/agent/Cargo.toml
 commit
 expect push "$(git rev-parse HEAD^)" 'true false false true true'
+mkdir -p deploy
+touch deploy/compose.yaml
+commit
+expect push "$(git rev-parse HEAD^)" 'true false false true false'
 touch 'new notes.md'
 commit
 expect push "$(git rev-parse HEAD^)" 'false false true false false'

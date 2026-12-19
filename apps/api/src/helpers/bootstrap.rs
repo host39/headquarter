@@ -13,7 +13,7 @@ use headquarter_core::{
 use headquarter_database::operations::migrate;
 use headquarter_database::repositories::{SqlxDeviceRepository, SqlxTelemetryRepository};
 use headquarter_database::{DbPool, Env};
-use headquarter_logger::LoggerOptions;
+use headquarter_logger::{LoggerOptions, Output};
 use headquarter_middleware::{AuthConfig, RsAuth};
 use headquarter_protocol::Keys;
 use headquarter_protocol::limits::DEFAULT_WAIT;
@@ -39,15 +39,25 @@ pub struct ApiContext {
     pub commands: CommandService,
 }
 
-impl ApiContext {
-    /// Builds the context from the process environment. Must run inside a Tokio runtime.
-    pub async fn create() -> Result<Self, BoxError> {
+/// What the server and the operator's account commands share: the configuration, the logger,
+/// the pool with the schema prepared, and RSAuth.
+pub struct Accounts {
+    pub config: AppConfig,
+    pub db: DbPool,
+    pub auth: RsAuth,
+}
+
+impl Accounts {
+    /// Reads the process environment, installs the logger writing to `output`, prepares the
+    /// schema and builds RSAuth. Must run inside a Tokio runtime.
+    pub async fn open(output: Output) -> Result<Self, BoxError> {
         let env = Env::load();
         let config = AppConfig::parse(&env)?;
         let auth_config = AuthConfig::parse(env.as_ref())?;
         headquarter_logger::init(LoggerOptions {
             environment: config.environment,
             level: config.log_level,
+            output,
         })?;
 
         let db = headquarter_database::create_pool(&config.db);
@@ -59,6 +69,14 @@ impl ApiContext {
             .config(auth_config)
             .build()
             .await?;
+        Ok(Self { config, db, auth })
+    }
+}
+
+impl ApiContext {
+    /// Builds the context from the process environment. Must run inside a Tokio runtime.
+    pub async fn create() -> Result<Self, BoxError> {
+        let Accounts { config, db, auth } = Accounts::open(Output::Stdout).await?;
         // Device TLS uses aws-lc-rs with hybrid post-quantum key exchange; the provider is passed
         // explicitly, never installed process-wide.
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());

@@ -1,63 +1,167 @@
 # Container Deployment
 
-The [API image](../apps/api/Dockerfile) runs a static Rust server as UID and GID `10001`. The `scratch` image contains only `/server` and a CA bundle. It needs PostgreSQL and an external reverse proxy for HTTPS.
+The hub is two containers: the [API image](../apps/api/Dockerfile) and PostgreSQL, started by [deploy/compose.yaml](../deploy/compose.yaml). That is the whole minimal hub: device state, metric history and charts live in PostgreSQL, so it runs on old or low-power machines ([ADR-011](./adr/011-metric-and-log-storage.md)). Log collection is not built yet; when it is (#36), it adds an optional VictoriaLogs service that a hub without room for it leaves out.
 
-## Build and Run
+The API image runs a static Rust server as UID and GID `10001` in a `scratch` image that holds only `/server` and a CA bundle. The same binary applies migrations (`server migrate`), generates `AUTH_OPAQUE_SETUP` (`server opaque-setup`), imports agent releases (`server release <dir>`) and runs the operator's account commands (`server admin`, `server session`). A reverse proxy on the host terminates HTTPS for the administration API; agents connect to the hub's own TLS listener.
 
-Build from the repository root after reviewing the embedded SQL in `packages/database/migrations/`.
+## Requirements
 
-```bash
-docker build -f apps/api/Dockerfile -t headquarter-api .
-```
+- Docker Engine with the Compose plugin, `git`, `curl` and `jq` on the hub machine.
+- A checkout of this repository on the hub. The image builds from source; review the embedded SQL in `packages/database/migrations/` first.
 
-Create the PostgreSQL database first. Store the [API environment](./env.md) outside the repository, for example in a protected `/etc/headquarter/api.env` file. Set `ENVIRONMENT=production`, the [RSAuth secrets](./env.md#accounts-rsauth) `AUTH_OPAQUE_SETUP` and `AUTH_ENCRYPTION_KEY`, and `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` and `DB_PASSWORD`. Use a hostname reachable from the container. PostgreSQL TLS verification defaults to on in production. For a private CA, mount its certificate read-only and set `DB_SSL_ROOT_CERT` to the path inside the container.
-
-For a reverse proxy running on the host, publish the HTTP port on loopback.
+On a small board the build takes long. Build on another machine and copy the image over instead:
 
 ```bash
-docker run -d --name headquarter-api --read-only \
-  --env-file /etc/headquarter/api.env \
-  -v headquarter-data:/data \
-  -p 127.0.0.1:3000:3000 headquarter-api
-curl --fail http://127.0.0.1:3000/health/ready
+docker buildx build --platform linux/arm64 -f apps/api/Dockerfile -t headquarter-api --load .
+docker save headquarter-api | ssh hub docker load
 ```
 
-On first start the server creates the device listener key at `/data/device-key.der` (`DEVICE_KEY_FILE`, [ADR-009](./adr/009-device-enrollment-identity-and-trust.md)). Every enrollment token carries its pin, so keep the `headquarter-data` volume across upgrades and back it up apart from the database: losing the key means enrolling every device again.
+## First Run
 
-Run the probe once the server logs `api.server.listening`. Terminate TLS at the proxy and forward requests to `http://127.0.0.1:3000`. For a proxy in Docker, use a shared private network and forward to `http://headquarter-api:3000` without publishing the port. Keep the API off the public network.
+From the checkout on the hub, create the environment file. `setup.sh` copies [deploy/env.sample](../deploy/env.sample) to `deploy/.env` (mode `0600`), builds the image and fills every empty secret: the database password, `AUTH_OPAQUE_SETUP`, `AUTH_ENCRYPTION_KEY` and `AUTH_SETUP_TOKEN`. Running it again keeps every value that is set.
+
+```bash
+cd deploy
+./setup.sh
+```
+
+Set `DEVICE_ADDRESS` in `deploy/.env` to the VPN or LAN address of the hub that your devices reach. The default, `127.0.0.1`, serves only an agent on the hub itself. The other [variables](./env.md) are optional. Then start the hub and wait until it is ready:
+
+```bash
+docker compose up -d
+curl --fail --retry 10 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health/ready
+```
+
+Startup applies the migrations, then creates the device listener key in the `data` volume.
+
+### First Administrator
+
+There is no web client yet, so the operator signs in with the server binary. `admin` registers the first administrator with `AUTH_SETUP_TOKEN` from `.env`, and `session` signs an existing account in. Both read the password from standard input and print a session token for the administration API. Passwords need at least 12 characters.
+
+```bash
+read -rsp 'Password: ' password; echo
+TOKEN=$(printf '%s\n' "$password" | docker compose run --rm --no-deps -T api admin admin)
+unset password
+```
+
+Later, swap `admin admin` for `session <username>` to get a new token. Every API call below sends it as `Authorization: Bearer $TOKEN`.
+
+### The Hub's Own Agent
+
+The hub machine runs an agent too ([multi-node architecture](./multi-node-architecture.md)), managed like every other device. Create an enrollment token for it. Approval can be off here, since you install the agent yourself right away:
+
+```bash
+curl --fail -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"Hub","platform":"linux","requireApproval":false}' \
+  http://127.0.0.1:3000/api/v1/enrollment-tokens | jq -r .data.token > token
+```
+
+Install the agent from the `.deb` or tarball of the latest [release](https://github.com/host39/headquarter/releases) for the hub's architecture ([Linux packages](../apps/agent/README.md#linux-packages)). Until the first signed release is published, build the packages from this checkout with `scripts/agent-build.sh` and `scripts/agent-release.sh` ([release builds](../apps/agent/README.md#release-builds)). Point the agent at the device listener, enroll it and start it:
+
+```bash
+sudo apt install ./headquarter-agent_<version>_amd64.deb
+echo '{ "hub": "127.0.0.1:3443" }' | sudo install -m 0640 -g headquarter-agent /dev/stdin /etc/headquarter-agent/config.json
+sudo -u headquarter-agent headquarter-agent enroll < token && rm token
+sudo systemctl enable --now headquarter-agent
+```
+
+Use `DEVICE_ADDRESS` instead of `127.0.0.1` in `hub` if you changed it. The device now shows as `active`, with the agent's hostname and version:
+
+```bash
+curl --fail -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3000/api/v1/devices | jq '.items[] | {name, state, details}'
+```
+
+For other devices, leave `requireApproval` out (it is on by default). After `enroll`, compare the fingerprint it printed with the device's `details.fingerprint` and approve it with `POST /api/v1/devices/{deviceId}/approve`.
+
+## Reverse Proxy
+
+Terminate HTTPS for the administration API at a proxy on the hub and forward to `http://127.0.0.1:3000`, the only address the compose file publishes it on. With Caddy, for example:
+
+```text
+hq.example.lan {
+  tls internal
+  reverse_proxy 127.0.0.1:3000
+}
+```
+
+Drop `tls internal` for a public name that Caddy can get a certificate for. Keep the API off the public network.
+
+RSAuth limits sign-in attempts per client address. Docker forwards the loopback port through its proxy, so the server sees every request from the host as coming from the `hub` network's gateway. Set that address as `AUTH_TRUSTED_PROXIES` in `.env` so the limits use the address the proxy forwards:
+
+```bash
+docker network inspect headquarter_hub -f '{{(index .IPAM.Config 0).Gateway}}'
+```
+
+For a proxy in Docker instead, attach it to the `headquarter_hub` network, forward to `http://api:3000`, set `AUTH_TRUSTED_PROXIES` to the proxy container's address, and remove the `127.0.0.1:3000` port from the compose file.
 
 ## Device Listener
 
-Agents connect to a second port, `3443` by default (`DEVICE_HOST`, `DEVICE_PORT`), with mutual TLS ([ADR-009](./adr/009-device-enrollment-identity-and-trust.md)). The hub terminates this TLS itself: an agent trusts the hub only by the pin of the device listener key, and the hub knows each device by its client certificate. An HTTPS reverse proxy cannot sit in front of it. Publish the port directly, or forward raw TCP (nginx `stream`, HAProxy `mode tcp`, a Traefik TCP router with TLS passthrough).
+Agents connect to port `3443` (`DEVICE_PORT`) with mutual TLS ([ADR-009](./adr/009-device-enrollment-identity-and-trust.md)). The hub terminates this TLS itself: an agent trusts the hub only by the pin of the device listener key, and the hub knows each device by its client certificate. An HTTPS reverse proxy cannot sit in front of it. The compose file publishes it on `DEVICE_ADDRESS`; to put a proxy in front anyway, forward raw TCP (nginx `stream`, HAProxy `mode tcp`, a Traefik TCP router with TLS passthrough).
+
+The listener also closes connections from outside `DEVICE_NETWORKS` (private ranges by default) before the handshake. Docker's forwarding keeps the client address of devices on the network; a TCP proxy in front must preserve it too, or every device appears to come from the proxy.
+
+The key lives at `/data/device-key.der` in the `data` volume (`DEVICE_KEY_FILE`). Every enrollment token carries its pin, so keep the volume across upgrades and back it up: losing the key means enrolling every device again.
+
+To rotate the key, call `POST /api/v1/hub-key/rotation`. Agents fetch the next key's pin with their settings; `GET /api/v1/hub-key` lists the devices that have not yet. `POST /api/v1/hub-key/rotation/complete` switches the listener to the new key without a restart, and those devices must enroll again. After a key leak, start and complete at once. The rotation keeps the next key at `/data/device-key.der.next` until it completes.
+
+## Upgrades
+
+Back up first (see below), then rebuild and restart from `deploy/`:
 
 ```bash
-docker run -d --name headquarter-api --read-only \
-  --env-file /etc/headquarter/api.env \
-  -v headquarter-data:/data \
-  -p 127.0.0.1:3000:3000 -p 10.8.0.1:3443:3443 headquarter-api
+git pull
+docker compose build api
+docker compose up -d
 ```
 
-Bind the published port to the VPN or LAN address the devices use. The listener also closes connections from outside `DEVICE_NETWORKS` (private ranges by default) before the handshake. Docker's default iptables forwarding keeps the client address for published ports, so the check sees the device's address; a TCP proxy in front must preserve it too, or every device appears to come from the proxy.
+Startup applies pending [migrations](./adr/002-database-migrations-and-seed.md) under a PostgreSQL advisory lock before it listens (`AUTO_MIGRATE=true`). Startup never seeds data or changes roles. Agents update through the hub once you import a signed agent release with `server release` ([ADR-012](./adr/012-agent-packaging-signing-and-updates.md)).
 
-To rotate the device listener key, call `POST /api/v1/hub-key/rotation`. Agents fetch the next key's pin with their settings; `GET /api/v1/hub-key` lists the devices that have not yet. `POST /api/v1/hub-key/rotation/complete` switches the listener to the new key without a restart, and those devices must enroll again. After a key leak, start and complete at once. The rotation keeps the next key at `/data/device-key.der.next` until it completes, so keep `/data` writable.
-
-## Migrations
-
-By default (`AUTO_MIGRATE=true`), startup applies pending [migrations](./adr/002-database-migrations-and-seed.md) under a PostgreSQL advisory lock before binding the HTTP port. The database account needs schema migration privileges. Back up persistent data before upgrading. Startup never seeds data or changes roles.
-
-To use an API account without schema privileges, run a one-off command with separate migration credentials before starting each release.
+To run the server with an account that cannot change the schema, apply each release's migrations with a separate account first and set `AUTO_MIGRATE=false`:
 
 ```bash
-docker run --rm --read-only --env-file /etc/headquarter/migrate.env headquarter-api migrate
+docker compose run --rm --no-deps -e DB_USER=<owner> -e DB_PASSWORD=<password> api migrate
 ```
 
-This invokes `/server migrate` and exits. Supply the same database and environment settings as the API with a user allowed to apply SQL. Only set `DB_READONLY_USER` and `DB_READONLY_PASSWORD` on this command if you also want to manage the readonly role.
+Grant the runtime account `SELECT` on `_sqlx_migrations` and `auth._sqlx_migrations` alongside its application permissions. Without auto-migration, startup requires an exact match between the recorded migrations and the embedded versions and checksums, and stops before it listens on missing history, a mismatch or a database failure. `DB_READONLY_USER` and `DB_READONLY_PASSWORD` on the `migrate` command also manage the readonly role.
 
-Set `AUTO_MIGRATE=false` in the API environment and grant the runtime user `SELECT` on `_sqlx_migrations` and `auth._sqlx_migrations` (RSAuth's schema, migrated first) alongside its application permissions. This mode requires an exact match between successful migration records and the embedded versions and checksums. Even an empty starter needs the history table created by the manual command. Missing history, a mismatch or a database failure stops startup before the server listens.
+## Backups
+
+A hub has three things to back up, each on its own: the database, the device listener key and `deploy/.env`. Keep the copies off the hub.
+
+```bash
+docker compose exec -T postgres pg_dump -U headquarter -Fc headquarter > headquarter-$(date +%F).dump
+docker compose cp api:/data/device-key.der device-key.der
+cp .env headquarter.env
+```
+
+One dump covers device state, metric history and the audit log, so they restore together. Add `--exclude-table-data='telemetry_samples*'` to leave out the raw samples of the last 48 hours; the hourly history stays. During a key rotation, also copy `/data/device-key.der.next`. `.env` holds `AUTH_OPAQUE_SETUP` and `AUTH_ENCRYPTION_KEY`: without them no password works and display names cannot be read.
+
+Data the hub deletes, such as history a device owner stops sharing, stays in older backups until they age out, so keep backups for 30 days or less. The hub does not promise secure erasure (ADR-011).
+
+To restore on a fresh machine, put `.env` back in `deploy/`, restore the key into the volume before the first start, then the database:
+
+```bash
+docker compose create
+docker run --rm -v headquarter_data:/data -v "$PWD":/backup busybox \
+  sh -c 'cp /backup/device-key.der /data/ && chown 10001:10001 /data/device-key.der && chmod 600 /data/device-key.der'
+docker compose up -d --wait postgres
+docker compose exec -T postgres pg_restore -U headquarter -d headquarter --clean --if-exists < headquarter-<date>.dump
+docker compose up -d
+```
+
+## Low-Power Hardware
+
+Idle on x86_64, the server used about 6 MiB of memory and PostgreSQL about 17 MiB (measured 2026-12-19 with the settings below; not yet measured on a Raspberry Pi). The server keeps at most 4 database connections. On a board with 1 GB of memory, give PostgreSQL smaller buffers in a `deploy/compose.override.yaml`, which Compose reads next to the compose file:
+
+```yaml
+services:
+  postgres:
+    command: [postgres, -c, shared_buffers=32MB, -c, max_connections=20, -c, work_mem=2MB, -c, maintenance_work_mem=16MB, -c, effective_cache_size=128MB]
+```
 
 ## Health Checks
 
-Probe the server from the host or proxy. The runtime image has no shell or HTTP client.
+Probe the server from the host or the proxy. The runtime image has no shell or HTTP client.
 
 | Probe | Path |
 | --- | --- |
@@ -65,3 +169,7 @@ Probe the server from the host or proxy. The runtime image has no shell or HTTP 
 | Readiness | `GET /health/ready` returns `503` if PostgreSQL becomes unreachable after startup |
 
 On `SIGTERM` the server stops accepting connections, finishes in-flight requests and closes the pool.
+
+## Checks
+
+`scripts/deploy-check.sh <agent-binary>` follows this guide on the current machine, from `setup.sh` to the hub's own agent enrolled and reporting, as the compose project `headquarter-check`, and removes it afterwards. Pull requests that change the image or `deploy/` run it.

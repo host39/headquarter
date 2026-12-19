@@ -29,6 +29,7 @@ classify() (
       apps/api/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*)
         rust=true ;;
       scripts/agent-*) agent=true ;;
+      deploy/*|scripts/deploy-check.sh) rust=true image=true ;;
       rustfmt.toml) rust=true ;;
       packages/contracts/*) rust=true ts=true ;;
       *) return 1 ;;

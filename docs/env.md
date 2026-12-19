@@ -5,8 +5,11 @@
 | App | Sample | Target |
 | --- | --- | --- |
 | API | `apps/api/.env.sample` | `apps/api/.env.local` |
+| Hub deployment | `deploy/env.sample` | `deploy/.env`, created by `deploy/setup.sh` ([container deployment](./deployment-container.md)) |
 
 Rust binaries read the process environment only. `scripts/with-env.sh <file> <command>` loads a file first (variables already set in the shell win), which is how `make dev`, `make migrate`, `make seed`, and `make test-db` use `apps/api/.env.local`.
+
+The hub deployment reads the variables below from `deploy/.env`, except the database connection, `ENVIRONMENT` and the ports, which `deploy/compose.yaml` sets. It adds one variable of its own: `DEVICE_ADDRESS` (default `127.0.0.1`), the host address the device listener is published on.
 
 Invalid or missing variables stop the process with a dotted key and every offending name, for example `api.config.env.invalid ENVIRONMENT, PORT`.
 
@@ -23,7 +26,7 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `DEVICE_HOST` | No | `0.0.0.0` | Bind address of the device listener, which agents dial with mutual TLS, for example the VPN or LAN address ([device listener](./deployment-container.md#device-listener)) |
 | `DEVICE_PORT` | No | `3443` | Port of the device listener; must differ from `PORT` |
 | `DEVICE_NETWORKS` | No | loopback, private, shared (`100.64.0.0/10`), link-local and unique local ranges | Comma-separated CIDR ranges the device listener accepts connections from; others are closed before the TLS handshake. `0.0.0.0/0,::/0` accepts every address |
-| `AUTO_MIGRATE` | No | `true` | Apply pending migrations before listening. `false` requires [manually applied migrations](./deployment-container.md#migrations) and only verifies their history |
+| `AUTO_MIGRATE` | No | `true` | Apply pending migrations before listening. `false` requires [manually applied migrations](./deployment-container.md#upgrades) and only verifies their history |
 | `DB_HOST` | Yes | none | Postgres host |
 | `DB_PORT` | Yes | none | Postgres port |
 | `DB_NAME` | Yes | none | Postgres database name |
@@ -58,7 +61,7 @@ People sign in through [RSAuth](https://github.com/atb00ker/rsauth) ([ADR-005](.
 | --- | --- | --- | --- |
 | `AUTH_OPAQUE_SETUP` | Yes | none | The OPAQUE server setup. Generate once with `server opaque-setup` (in the container: `docker run --rm --log-driver=none <image> opaque-setup`) and keep it in the secret store; every instance shares it, and changing it locks every password out |
 | `AUTH_ENCRYPTION_KEY` | Yes | none | 32 random bytes as base64url (`openssl rand -base64 32 \| tr '+/' '-_' \| tr -d '=\n'`). Seals display names at rest; back it up apart from the database |
-| `AUTH_SETUP_TOKEN` | No | random, logged once | Token for the first registration, which creates the first administrator. Set it when several instances run |
+| `AUTH_SETUP_TOKEN` | No | random, logged once | Token for the first registration, which creates the first administrator. Set it when several instances run, and for `server admin <username>`, which registers the first administrator with it |
 | `AUTH_REGISTRATION` | No | `off` | `off`, `pending` (an administrator approves each sign-up), or `open` |
 | `AUTH_TRUSTED_PROXIES` | No | none | IPs or CIDRs of the reverse proxy, so per-IP sign-in limits see the real client address |
 | `AUTH_METHODS` | No | `password` | Only `password` is built in |

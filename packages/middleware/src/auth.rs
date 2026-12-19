@@ -6,10 +6,11 @@
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use headquarter_core::{Caller, Level};
+use headquarter_core::{BoxError, Caller, Level};
 pub use rsauth::opaque::generate_setup;
+use rsauth::opaque::{ClientError, Login, Registration};
 pub use rsauth::{AuthConfig, Guard, RsAuth};
-use rsauth::{OptionalAuthUser, Role};
+use rsauth::{ClientInfo, OptionalAuthUser, Role, SignedIn};
 
 use crate::HttpError;
 
@@ -52,6 +53,61 @@ fn level(role: Role) -> Level {
     }
 }
 
+/// How the operator's commands (`server admin`, `server session`) name themselves in RSAuth's
+/// session list.
+const CLIENT: &str = "headquarter-server";
+
+/// Registers the first administrator over OPAQUE in this process, with the setup token
+/// (`AUTH_SETUP_TOKEN`), and returns a session token for the administration API. Fails once an
+/// administrator exists.
+pub async fn register_first(
+    auth: &RsAuth,
+    username: &str,
+    password: &str,
+    setup_token: &str,
+) -> Result<String, BoxError> {
+    let opaque = auth.opaque().ok_or("api.auth.password.disabled")?;
+    let client = ClientInfo::new(None, CLIENT);
+    let (registration, request) = Registration::start(password)?;
+    let step = opaque.register_start(username, &request).await?;
+    let registered = registration.finish(password, &step.response)?;
+    let signed = opaque
+        .register_finish(
+            step.token.expose(),
+            username,
+            Some(setup_token),
+            &registered.upload,
+            &client,
+        )
+        .await?;
+    Ok(token(signed))
+}
+
+/// Signs `username` in over OPAQUE in this process and returns a session token for the
+/// administration API. Accounts with a second factor need a client that can answer it.
+pub async fn sign_in(auth: &RsAuth, username: &str, password: &str) -> Result<String, BoxError> {
+    let opaque = auth.opaque().ok_or("api.auth.password.disabled")?;
+    let client = ClientInfo::new(None, CLIENT);
+    let (login, request) = Login::start(password)?;
+    let step = opaque.login_start(username, &request, &client).await?;
+    let logged = login
+        .finish(password, &step.response)
+        .map_err(|error| match error {
+            ClientError::Rejected => "The username or password is wrong.".into(),
+            error => BoxError::from(error),
+        })?;
+    let signed = opaque
+        .login_finish(step.token.expose(), &logged.finalization, &client)
+        .await?
+        .session()
+        .ok_or("This account has a second factor; sign in with a client that asks for it.")?;
+    Ok(token(signed))
+}
+
+fn token(signed: SignedIn) -> String {
+    signed.token.expose().to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use axum::Router;
@@ -61,6 +117,9 @@ mod tests {
     use axum::response::IntoResponse;
     use axum::routing::get;
     use http_body_util::BodyExt;
+    use std::sync::Arc;
+
+    use rsauth::opaque::Server;
     use rsauth::testing::{FakeOpaque, Fakes};
     use rsauth::{ClientInfo, Invitee};
     use tower::ServiceExt;
@@ -273,5 +332,46 @@ mod tests {
             .session()
             .expect("no second factor");
         signed.token.expose().to_owned()
+    }
+
+    #[tokio::test]
+    async fn operator_registers_the_first_administrator_then_signs_in() {
+        const PASSWORD: &str = "correct horse battery staple";
+        let config = AuthConfig::builder()
+            .setup_token(SETUP_TOKEN)
+            .opaque_setup(generate_setup())
+            .build()
+            .expect("test config");
+        // The real OPAQUE server, so the commands' real client completes the protocol.
+        let auth = RsAuth::builder()
+            .ports(Fakes::new().ports().opaque(Arc::new(Server::new())))
+            .config(config)
+            .build()
+            .await
+            .expect("in-memory RSAuth");
+        let app = app(&auth);
+
+        register_first(&auth, "admin", PASSWORD, "not-the-setup-token")
+            .await
+            .expect_err("a wrong setup token");
+        let token = register_first(&auth, "admin", PASSWORD, SETUP_TOKEN)
+            .await
+            .expect("first administrator");
+        assert_eq!(
+            call(&app, "/administrator", Some(&token)).await,
+            (StatusCode::OK, "Administrator".to_owned())
+        );
+        register_first(&auth, "second", PASSWORD, SETUP_TOKEN)
+            .await
+            .expect_err("only the first administrator");
+
+        let token = sign_in(&auth, "admin", PASSWORD).await.expect("signed in");
+        assert_eq!(
+            call(&app, "/administrator", Some(&token)).await,
+            (StatusCode::OK, "Administrator".to_owned())
+        );
+        sign_in(&auth, "admin", "a different passphrase")
+            .await
+            .expect_err("a wrong password");
     }
 }

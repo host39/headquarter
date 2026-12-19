@@ -1,0 +1,59 @@
+# The Headquarter hub: the server and PostgreSQL (docs/deployment-container.md). Run `./setup.sh`
+# once to create `.env`, then `docker compose up -d` from this folder.
+name: headquarter
+
+services:
+  postgres:
+    image: postgres:18.1
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: headquarter
+      POSTGRES_USER: headquarter
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?run ./setup.sh first}
+    volumes:
+      - postgres:/var/lib/postgresql
+    networks: [hub]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U headquarter -d headquarter"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    image: headquarter-api
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    # Set here so `.env` cannot point the server elsewhere. PostgreSQL is reachable only on the
+    # private `hub` network, so the connection does not use TLS.
+    environment:
+      ENVIRONMENT: production
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: headquarter
+      DB_USER: headquarter
+      DB_SSL: "false"
+    volumes:
+      # The device listener key (DEVICE_KEY_FILE). Back it up apart from the database.
+      - data:/data
+    ports:
+      # The administration API, for the reverse proxy on this machine.
+      - "127.0.0.1:3000:3000"
+      # The device listener: agents dial it with mutual TLS, so no HTTPS proxy sits in front.
+      - "${DEVICE_ADDRESS:-127.0.0.1}:3443:3443"
+    networks: [hub]
+
+networks:
+  hub:
+
+volumes:
+  postgres:
+  data:

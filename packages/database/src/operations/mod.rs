@@ -5,7 +5,7 @@ pub mod migrate;
 pub mod readonly;
 
 use headquarter_core::{BoxError, Environment, LogLevel};
-use headquarter_logger::LoggerOptions;
+use headquarter_logger::{LoggerOptions, Output};
 
 use crate::env::{Env, EnvParser};
 
@@ -15,6 +15,10 @@ pub fn start(env: &Env) -> Result<Environment, BoxError> {
     let environment = parser.parse::<Environment>("ENVIRONMENT");
     let level = parser.parse_or("LOG_LEVEL", LogLevel::Info);
     parser.finish("database.env.invalid")?;
-    headquarter_logger::init(LoggerOptions { environment, level })?;
+    headquarter_logger::init(LoggerOptions {
+        environment,
+        level,
+        output: Output::Stdout,
+    })?;
     Ok(environment)
 }
