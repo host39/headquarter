@@ -3,20 +3,24 @@
 //!
 //! The listener ([`crate::helpers::listener`]) names the device by its client certificate's key;
 //! no route reads RSAuth headers or cookies. Enroll is the only route an unknown key may call.
-//! Every other route reloads the device, refuses it once rejected or revoked, records the request
-//! as last seen, and counts against the device's request budget (the held poll excepted).
+//! Every other route reloads the device, refuses it once rejected or revoked, and records the
+//! request as last seen.
 //!
-//! Request bodies are limited to 256 KiB as sent and 1 MiB after gzip decompression.
+//! Every request, the poll included and from known and unknown keys alike, counts against its
+//! key's budget before the hub reads the body or the database, and must finish within the poll
+//! wait plus [`SLACK`]. Request bodies are limited to 256 KiB as sent and 1 MiB after gzip
+//! decompression.
 
 use std::net::IpAddr;
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use axum::extract::Request;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::header::{CONTENT_TYPE, RETRY_AFTER};
 use axum::http::{HeaderValue, StatusCode, Uri};
-use axum::middleware::from_fn;
+use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Extension, Json, Router};
@@ -27,25 +31,28 @@ use headquarter_core::{
 use headquarter_middleware::{HttpError, JsonBody, not_found, request_id, request_logger};
 use headquarter_protocol::limits::{BODY_BYTES, INFLATED_BYTES};
 use headquarter_protocol::{
-    Capabilities, Download, Enrolled, Poll, PollAnswer, Report, Results, Rotate, Settings, VERSION,
-    VersionMismatch, paths,
+    Capabilities, Download, Enrolled, KeyHash, Poll, PollAnswer, Report, Results, Rotate, Settings,
+    VERSION, VersionMismatch, paths,
 };
 use tower_http::decompression::RequestDecompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
-use uuid::Uuid;
 
 use crate::helpers::addresses::Addresses;
-use crate::helpers::limits::Buckets;
+use crate::helpers::limits::{Buckets, source};
 use crate::helpers::listener::Peer;
 use crate::helpers::polls::Polls;
 
-/// Requests a device may send at once besides its poll, and how often it gets one more: 60 a
-/// minute (ADR-008).
+/// Requests a key may send at once, and how often it gets one more: 60 a minute (ADR-008).
 const REQUESTS: u32 = 60;
 const REQUEST_EVERY: Duration = Duration::from_secs(1);
-/// Enroll attempts an address may make at once, and how often it gets one more.
+/// Enroll attempts an address (an IPv6 /64) may make at once, and how often it gets one more.
 const ENROLLS: u32 = 10;
 const ENROLL_EVERY: Duration = Duration::from_secs(6);
+/// Time a request may take beyond the poll wait, body included; a slower one gets 408.
+#[cfg(not(test))]
+const SLACK: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const SLACK: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub struct AgentState {
@@ -54,8 +61,9 @@ pub struct AgentState {
     telemetry: TelemetryService,
     releases: ReleaseService,
     polls: Arc<Polls>,
-    requests: Arc<Buckets<Uuid>>,
+    requests: Arc<Buckets<KeyHash>>,
     enrollments: Arc<Buckets<IpAddr>>,
+    deadline: Duration,
     addresses: Arc<Addresses>,
 }
 
@@ -69,6 +77,7 @@ impl AgentState {
     ) -> Self {
         // Online means a request within twice the wait plus 15 seconds (ADR-008).
         let online = Duration::from_secs(2 * u64::from(agent.wait()) + 15);
+        let deadline = Duration::from_secs(u64::from(agent.wait())) + SLACK;
         Self {
             agent,
             devices,
@@ -78,6 +87,7 @@ impl AgentState {
             requests: Arc::new(Buckets::new(REQUESTS, REQUEST_EVERY)),
             enrollments: Arc::new(Buckets::new(ENROLLS, ENROLL_EVERY)),
             addresses: Arc::new(Addresses::new(online)),
+            deadline,
         }
     }
 }
@@ -97,6 +107,7 @@ pub fn router(state: AgentState) -> Router {
         .layer(DefaultBodyLimit::max(INFLATED_BYTES))
         .layer(RequestDecompressionLayer::new())
         .layer(RequestBodyLimitLayer::new(BODY_BYTES))
+        .layer(from_fn_with_state(state.clone(), budget))
         .layer(from_fn(request_logger))
         .layer(from_fn(request_id))
         .with_state(state)
@@ -137,6 +148,27 @@ impl IntoResponse for Refusal {
 
 type Answer<T> = Result<T, Refusal>;
 
+/// Counts the request against its key's budget, then gives it until the deadline.
+async fn budget(
+    State(state): State<AgentState>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if let Err(wait) = state.requests.take(peer.key, Instant::now()) {
+        return Refusal::Busy(wait).into_response();
+    }
+    match tokio::time::timeout(state.deadline, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => status(
+            StatusCode::REQUEST_TIMEOUT,
+            "The request took too long.",
+            "REQUEST_TIMEOUT",
+        )
+        .into_response(),
+    }
+}
+
 fn status(status: StatusCode, message: &str, code: &str) -> HttpError {
     HttpError::Status {
         status,
@@ -151,7 +183,7 @@ async fn enroll(
 ) -> Answer<Json<Enrolled>> {
     state
         .enrollments
-        .take(peer.address, Instant::now())
+        .take(source(peer.address), Instant::now())
         .map_err(Refusal::Busy)?;
     let device = state
         .devices
@@ -202,7 +234,7 @@ async fn settings(
     State(state): State<AgentState>,
     Extension(peer): Extension<Peer>,
 ) -> Answer<Json<Settings>> {
-    let device = limited(&state, peer).await?;
+    let device = authenticate(&state, peer, None).await?;
     Ok(Json(state.agent.settings(&device)))
 }
 
@@ -211,7 +243,7 @@ async fn capabilities(
     Extension(peer): Extension<Peer>,
     JsonBody(message): JsonBody<Capabilities>,
 ) -> Answer<StatusCode> {
-    let device = limited(&state, peer).await?;
+    let device = authenticate(&state, peer, None).await?;
     state.agent.capabilities(device, message).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -222,7 +254,7 @@ async fn reports(
     Extension(peer): Extension<Peer>,
     JsonBody(report): JsonBody<Report>,
 ) -> Answer<StatusCode> {
-    let device = limited(&state, peer).await?;
+    let device = authenticate(&state, peer, None).await?;
     let sent = report.sent;
     let samples = state.agent.report(&device, report)?;
     let id = device.id;
@@ -251,7 +283,7 @@ async fn results(
     Extension(peer): Extension<Peer>,
     JsonBody(results): JsonBody<Results>,
 ) -> Answer<StatusCode> {
-    let device = limited(&state, peer).await?;
+    let device = authenticate(&state, peer, None).await?;
     let skipped = state.agent.results(&device, results).await?;
     if skipped > 0 {
         tracing::warn!(device = %device.id, skipped, "api.agent.results.skipped");
@@ -264,7 +296,7 @@ async fn rotate(
     Extension(peer): Extension<Peer>,
     JsonBody(message): JsonBody<Rotate>,
 ) -> Answer<StatusCode> {
-    let device = limited(&state, peer).await?;
+    let device = authenticate(&state, peer, None).await?;
     state.agent.rotate(device, message).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -279,7 +311,7 @@ async fn update(
     message
         .validate()
         .map_err(|error| DomainError::validation(error.to_string()))?;
-    let device = limited(&state, peer).await?;
+    let device = authenticate(&state, peer, None).await?;
     let bytes = state.releases.download(&device, &message).await?;
     tracing::info!(
         device = %device.id,
@@ -305,16 +337,6 @@ async fn fallback(uri: Uri) -> Response {
             .into_response(),
         _ => not_found().await,
     }
-}
-
-/// The device of a known key, after counting the request against its budget.
-async fn limited(state: &AgentState, peer: Peer) -> Answer<Device> {
-    let device = authenticate(state, peer, None).await?;
-    state
-        .requests
-        .take(device.id, Instant::now())
-        .map_err(Refusal::Busy)?;
-    Ok(device)
 }
 
 /// The device of a known key; 401 for a key no device holds.
@@ -537,6 +559,33 @@ mod tests {
         body: Value,
     }
 
+    /// A TLS connection to the device listener, with `identity` as the client certificate.
+    async fn tls(
+        hub: &Hub,
+        identity: Option<&Identity>,
+        pin: KeyHash,
+    ) -> std::io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
+        let builder = ClientConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("TLS 1.3")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Pinned(pin)));
+        let config = match identity {
+            Some(identity) => builder
+                .with_client_auth_cert(
+                    vec![identity.certificate.clone()],
+                    PrivateKeyDer::Pkcs8(identity.document.clone().into()),
+                )
+                .expect("client certificate"),
+            None => builder.with_no_client_auth(),
+        };
+        let stream = TcpStream::connect(hub.address).await?;
+        let name = ServerName::try_from("headquarter").expect("name");
+        TlsConnector::from(Arc::new(config))
+            .connect(name, stream)
+            .await
+    }
+
     /// One keep-alive connection to the device listener.
     struct Agent(SendRequest<Full<Bytes>>);
 
@@ -546,32 +595,13 @@ mod tests {
             identity: Option<&Identity>,
             pin: KeyHash,
         ) -> std::io::Result<Self> {
-            let builder = ClientConfig::builder_with_provider(provider())
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .expect("TLS 1.3")
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(Pinned(pin)));
-            let config = match identity {
-                Some(identity) => builder
-                    .with_client_auth_cert(
-                        vec![identity.certificate.clone()],
-                        PrivateKeyDer::Pkcs8(identity.document.clone().into()),
-                    )
-                    .expect("client certificate"),
-                None => builder.with_no_client_auth(),
-            };
-            let stream = TcpStream::connect(hub.address).await?;
-            let name = ServerName::try_from("headquarter").expect("name");
-            let tls = TlsConnector::from(Arc::new(config))
-                .connect(name, stream)
-                .await?;
+            let tls = tls(hub, identity, pin).await?;
             let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
                 .await
                 .map_err(std::io::Error::other)?;
             tokio::spawn(connection);
             Ok(Self(sender))
         }
-
         async fn send(&mut self, request: Request<Full<Bytes>>) -> Result<Response, hyper::Error> {
             let response = self.0.send_request(request).await?;
             let status = response.status();
@@ -897,6 +927,49 @@ mod tests {
         assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(limited.body["code"], "RATE_LIMITED");
         assert!(limited.headers.contains_key(RETRY_AFTER));
+    }
+
+    #[tokio::test]
+    async fn unknown_keys_spend_their_budget_before_the_database() {
+        let hub = start(Network::PRIVATE).await;
+        let mut agent = Agent::connect(&hub, Some(&Identity::new()), hub.pin())
+            .await
+            .expect("connected");
+        let mut statuses = Vec::new();
+        for _ in 0..=REQUESTS {
+            statuses.push(agent.post(paths::POLL, &poll(1)).await.status);
+        }
+        assert!(
+            statuses[..REQUESTS as usize]
+                .iter()
+                .all(|status| *status == StatusCode::UNAUTHORIZED)
+        );
+        assert_eq!(statuses.last(), Some(&StatusCode::TOO_MANY_REQUESTS));
+    }
+
+    #[tokio::test]
+    async fn a_slow_body_times_out() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let hub = start(Network::PRIVATE).await;
+        let mut stream = tls(&hub, Some(&Identity::new()), hub.pin())
+            .await
+            .expect("connected");
+        let head = format!(
+            "POST {} HTTP/1.1\r\nHost: headquarter\r\nContent-Type: application/json\r\n\
+             Content-Length: 100\r\n\r\n{{",
+            paths::REPORTS
+        );
+        stream.write_all(head.as_bytes()).await.expect("sent");
+        stream.flush().await.expect("sent");
+        // The test hub waits one second, plus the slack.
+        let mut answer = vec![0; 64];
+        let read = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut answer))
+            .await
+            .expect("answered in time")
+            .expect("read");
+        let answer = String::from_utf8_lossy(&answer[..read]);
+        assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
     }
 
     #[tokio::test]
