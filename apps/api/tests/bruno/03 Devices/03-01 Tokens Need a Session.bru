@@ -1,0 +1,35 @@
+meta {
+  name: 03-01 Tokens Need a Session
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/api/v1/enrollment-tokens
+  body: json
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-enrollment-tokens
+}
+
+body:json {
+  {
+    "name": "Bruno",
+    "platform": "linux"
+  }
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-enrollment-tokens
+}
+
+docs {
+  **Endpoint:** `POST /api/v1/enrollment-tokens`
+
+  **This test verifies:** only a signed-in administrator can create an enrollment token; a guest gets `401` before the body is read.
+}

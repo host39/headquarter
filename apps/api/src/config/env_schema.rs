@@ -1,5 +1,7 @@
 //! API configuration parsed from environment variables. See `docs/env.md`.
 
+use std::path::PathBuf;
+
 use headquarter_core::{Environment, LogLevel};
 use headquarter_database::{DbConfig, Env, EnvError, EnvParser};
 
@@ -12,6 +14,8 @@ pub struct AppConfig {
     pub auto_migrate: bool,
     /// Hostnames (or `.suffix` patterns) browsers may call the API from, besides localhost.
     pub cors_allowed_origins: Vec<String>,
+    /// The device listener's key file, created on first start (ADR-009).
+    pub device_key_file: PathBuf,
     pub db: DbConfig,
 }
 
@@ -29,6 +33,9 @@ impl AppConfig {
             .optional("CORS_ALLOWED_ORIGINS")
             .map(|value| comma_list(&value))
             .unwrap_or_default();
+        let device_key_file = parser
+            .optional("DEVICE_KEY_FILE")
+            .map_or_else(|| PathBuf::from("data/device-key.der"), PathBuf::from);
 
         if port == 0 {
             parser.reject("PORT");
@@ -42,6 +49,7 @@ impl AppConfig {
             log_level,
             auto_migrate,
             cors_allowed_origins,
+            device_key_file,
             db: DbConfig::parse(env)?,
         })
     }
@@ -83,6 +91,7 @@ mod tests {
         assert_eq!(config.log_level, LogLevel::Info);
         assert!(config.auto_migrate);
         assert!(config.cors_allowed_origins.is_empty());
+        assert_eq!(config.device_key_file, PathBuf::from("data/device-key.der"));
     }
 
     #[test]

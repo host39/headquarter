@@ -1,0 +1,163 @@
+//! Enrollment tokens and devices (`/api/v1/enrollment-tokens`, `/api/v1/devices`).
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+/// The operating system family a device runs. Android follows in a later phase.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "lowercase")]
+pub enum DevicePlatform {
+    Linux,
+    #[serde(rename = "openwrt")]
+    OpenWrt,
+}
+
+/// `pending` waits for approval; `rejected` and `revoked` are archived.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceState {
+    Pending,
+    Active,
+    Rejected,
+    Revoked,
+}
+
+/// How long a new token stays valid.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum TokenExpiry {
+    #[default]
+    #[serde(rename = "1h")]
+    Hour,
+    #[serde(rename = "24h")]
+    Day,
+    #[serde(rename = "7d")]
+    Week,
+}
+
+/// `POST /api/v1/enrollment-tokens`. Without `replaces`, `name` and `platform` are required; the
+/// owner defaults to the caller, Read Only to off and Require Approval to on. With `replaces`,
+/// the token takes the replaced device's name, type, owner and Read Only setting, always needs
+/// approval, and accepts none of those fields.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct CreateEnrollmentTokenRequest {
+    pub name: Option<String>,
+    pub platform: Option<DevicePlatform>,
+    /// An account id.
+    pub owner_id: Option<String>,
+    pub expiry: Option<TokenExpiry>,
+    pub read_only: Option<bool>,
+    pub require_approval: Option<bool>,
+    /// The id of an active device whose record the new enrollment takes over.
+    pub replaces: Option<String>,
+}
+
+/// An enrollment token as stored. The secret is never part of it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct EnrollmentTokenDto {
+    pub id: String,
+    pub name: String,
+    pub platform: DevicePlatform,
+    pub owner_id: String,
+    pub read_only: bool,
+    pub require_approval: bool,
+    pub replaces: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+/// A new token. `token` (`hq1.<id>.<secret>.<hub-pin>`) is shown once: the hub keeps only a hash
+/// of its secret.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedEnrollmentTokenDto {
+    pub token: String,
+    pub enrollment: EnrollmentTokenDto,
+}
+
+/// What the agent reported at enrollment, for administrators and the device's owner.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceDetailsDto {
+    pub hostname: String,
+    pub agent_version: String,
+    /// The address the device enrolled from.
+    pub address: Option<String>,
+    /// The key fingerprint to compare with `headquarter-agent status` before approving.
+    pub fingerprint: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceDto {
+    pub id: String,
+    pub name: String,
+    pub platform: DevicePlatform,
+    pub state: DeviceState,
+    /// `null` after the owner's account was deleted.
+    pub owner_id: Option<String>,
+    pub read_only: bool,
+    /// For a pending replacement: the device whose record it takes over once approved.
+    pub replaces: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub last_seen_at: String,
+    pub approved_at: Option<String>,
+    /// When the device was rejected or revoked.
+    pub archived_at: Option<String>,
+    /// `null` for managers looking at someone else's device.
+    pub details: Option<DeviceDetailsDto>,
+}
+
+/// `PATCH /api/v1/devices/{deviceId}`: rename a device or assign its owner.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct UpdateDeviceRequest {
+    pub name: Option<String>,
+    /// An account id.
+    pub owner_id: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn uses_the_wire_ids() {
+        assert_eq!(
+            serde_json::to_value([DevicePlatform::Linux, DevicePlatform::OpenWrt]).expect("json"),
+            json!(["linux", "openwrt"])
+        );
+        assert_eq!(
+            serde_json::to_value([TokenExpiry::Hour, TokenExpiry::Day, TokenExpiry::Week])
+                .expect("json"),
+            json!(["1h", "24h", "7d"])
+        );
+        assert_eq!(
+            serde_json::to_value(DeviceState::Revoked).expect("json"),
+            json!("revoked")
+        );
+    }
+
+    #[test]
+    fn requests_default_missing_fields_and_refuse_unknown_ones() {
+        let request: CreateEnrollmentTokenRequest =
+            serde_json::from_value(json!({ "name": "NAS", "platform": "linux" })).expect("valid");
+        assert_eq!(request.platform, Some(DevicePlatform::Linux));
+        assert_eq!(request.expiry, None);
+        assert!(serde_json::from_value::<UpdateDeviceRequest>(json!({ "nmae": "typo" })).is_err());
+    }
+}

@@ -1,6 +1,6 @@
 //! Domain layer: entities, services, repository ports, and shared errors.
 //!
-//! Add business domains under `src/domains/<name>/` and re-export them here.
+//! Business domains live under `src/domains/<name>/` and are re-exported here.
 //! See `docs/adr/001-domain-driven-design.md` for the layout and workflow.
 //!
 //! This crate must not depend on HTTP, database, or logging implementations.
@@ -8,8 +8,16 @@
 pub mod domains;
 pub mod ports;
 pub mod shared;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
+// Domains
+pub use crate::domains::devices::{
+    Audit, AuditAction, Device, DeviceQuery, DeviceRepository, DeviceService, DeviceState,
+    DeviceUpdate, Enroll, Enrollment, EnrollmentToken, Expiry, NewToken,
+};
 // Ports (interfaces implemented by adapters in other crates)
+pub use crate::ports::clock::{Clock, SystemClock};
 pub use crate::ports::logger::LogLevel;
 // Shared errors and types
 pub use crate::shared::constants::DEFAULT_PAGE_SIZE;

@@ -1,5 +1,8 @@
 //! `sqlx` implementations of the repository traits (ports) defined in `headquarter-core`.
 //!
-//! Add one module per aggregate, for example `widgets/sqlx_widget_repository.rs` exposing
-//! `SqlxWidgetRepository`, and re-export it here. Map driver errors with
+//! One module per aggregate, re-exported here. Driver errors map to
 //! `DomainError::internal("database.<area>.<operation>.failed", error)`.
+
+mod devices;
+
+pub use crate::repositories::devices::SqlxDeviceRepository;

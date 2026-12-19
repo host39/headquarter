@@ -1,0 +1,92 @@
+//! Maps device entities to the wire contracts and wire values to domain types.
+
+use headquarter_contracts::{
+    DeviceDetailsDto, DeviceDto, DevicePlatform, DeviceState as StateDto, EnrollmentTokenDto,
+    TokenExpiry,
+};
+use headquarter_core::{
+    Caller, Device, DeviceState, DomainError, DomainResult, EnrollmentToken, Expiry,
+};
+use headquarter_protocol::Platform;
+use uuid::Uuid;
+
+pub fn device(device: Device, caller: &Caller) -> DeviceDto {
+    let details = device.details_visible_to(caller).then(|| DeviceDetailsDto {
+        hostname: device.hostname.clone(),
+        agent_version: device.agent.clone(),
+        address: device.address.clone(),
+        fingerprint: device.key.fingerprint(),
+    });
+    DeviceDto {
+        id: device.id.to_string(),
+        name: device.name,
+        platform: platform(device.platform),
+        state: state(device.state),
+        owner_id: device.owner.map(|owner| owner.to_string()),
+        read_only: device.read_only,
+        replaces: device.replaces.map(|id| id.to_string()),
+        created_at: device.created_at.to_rfc3339(),
+        updated_at: device.updated_at.to_rfc3339(),
+        last_seen_at: device.last_seen_at.to_rfc3339(),
+        approved_at: device.approved_at.map(|at| at.to_rfc3339()),
+        archived_at: device.archived_at.map(|at| at.to_rfc3339()),
+        details,
+    }
+}
+
+pub fn token(token: EnrollmentToken) -> EnrollmentTokenDto {
+    EnrollmentTokenDto {
+        id: token.id.to_string(),
+        name: token.name,
+        platform: platform(token.platform),
+        owner_id: token.owner.to_string(),
+        read_only: token.read_only,
+        require_approval: token.require_approval,
+        replaces: token.replaces.map(|id| id.to_string()),
+        created_by: token.created_by.to_string(),
+        created_at: token.created_at.to_rfc3339(),
+        expires_at: token.expires_at.to_rfc3339(),
+    }
+}
+
+fn platform(platform: Platform) -> DevicePlatform {
+    match platform {
+        Platform::Linux => DevicePlatform::Linux,
+        Platform::OpenWrt => DevicePlatform::OpenWrt,
+    }
+}
+
+pub fn to_platform(platform: DevicePlatform) -> Platform {
+    match platform {
+        DevicePlatform::Linux => Platform::Linux,
+        DevicePlatform::OpenWrt => Platform::OpenWrt,
+    }
+}
+
+fn state(state: DeviceState) -> StateDto {
+    match state {
+        DeviceState::Pending => StateDto::Pending,
+        DeviceState::Active => StateDto::Active,
+        DeviceState::Rejected => StateDto::Rejected,
+        DeviceState::Revoked => StateDto::Revoked,
+    }
+}
+
+pub fn expiry(expiry: TokenExpiry) -> Expiry {
+    match expiry {
+        TokenExpiry::Hour => Expiry::Hour,
+        TokenExpiry::Day => Expiry::Day,
+        TokenExpiry::Week => Expiry::Week,
+    }
+}
+
+/// An id from a request body.
+pub fn id(value: Option<String>, field: &str) -> DomainResult<Option<Uuid>> {
+    value
+        .map(|value| {
+            value.parse().map_err(|_| {
+                DomainError::validation(format!("`{field}` is not a valid id.")).with_field(field)
+            })
+        })
+        .transpose()
+}

@@ -10,6 +10,9 @@ out
 .env
 .env*.local
 
+# the local hub's device listener key (DEVICE_KEY_FILE)
+data/
+
 # Bruno
 .run/
 

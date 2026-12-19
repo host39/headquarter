@@ -1,17 +1,23 @@
 //! Helpers for colocated route tests.
 
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
-use headquarter_core::{Environment, LogLevel};
+use headquarter_core::testing::{FixedClock, MemoryDevices};
+use headquarter_core::{DeviceService, Environment, LogLevel};
 use headquarter_database::{DbConfig, DbSsl};
 use headquarter_middleware::{AuthConfig, RsAuth};
+use headquarter_protocol::KeyHash;
 use http_body_util::BodyExt;
-use rsauth::testing::Fakes;
+use rsauth::testing::{FakeOpaque, Fakes};
+use rsauth::{ClientInfo, Invitee, Role};
 use serde_json::Value;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 use crate::config::AppConfig;
 use crate::{AppDependencies, create_app};
@@ -25,6 +31,7 @@ pub fn config() -> AppConfig {
         log_level: LogLevel::Error,
         auto_migrate: false,
         cors_allowed_origins: Vec::new(),
+        device_key_file: PathBuf::from("unused-in-tests.der"),
         db: DbConfig {
             host: "127.0.0.1".to_owned(),
             port: 1,
@@ -55,9 +62,30 @@ pub async fn auth() -> RsAuth {
         .expect("in-memory RSAuth")
 }
 
+/// The pin every test token carries.
+pub const PIN: KeyHash = KeyHash([5; 32]);
+
+/// The device service on an in-memory repository and a fixed clock.
+pub fn devices() -> DeviceService {
+    DeviceService::new(
+        Arc::new(MemoryDevices::default()),
+        Arc::new(FixedClock::new()),
+        PIN,
+    )
+}
+
 pub fn build(config: AppConfig, auth: RsAuth) -> Router {
+    with_services(config, auth, devices())
+}
+
+pub fn with_services(config: AppConfig, auth: RsAuth, devices: DeviceService) -> Router {
     let db = headquarter_database::create_pool(&config.db);
-    create_app(AppDependencies { config, db, auth })
+    create_app(AppDependencies {
+        config,
+        db,
+        auth,
+        devices,
+    })
 }
 
 pub async fn app_with(config: AppConfig) -> Router {
@@ -101,4 +129,80 @@ pub async fn get(app: Router, uri: &str) -> TestResponse {
         .body(Body::empty())
         .expect("request");
     send(app, request).await
+}
+
+const PASSPHRASE: &str = "test passphrase";
+
+/// A signed-in account: its session token and id.
+pub struct Account {
+    pub token: String,
+    pub id: Uuid,
+}
+
+/// Registers the first account, an administrator, with the setup token.
+pub async fn administrator(auth: &RsAuth) -> Account {
+    let opaque = auth.opaque().expect("password sign-in");
+    let registration = opaque
+        .register_start("admin", &FakeOpaque::request())
+        .await
+        .expect("registration");
+    let signed = opaque
+        .register_finish(
+            registration.token.expose(),
+            "Admin",
+            Some(SETUP_TOKEN),
+            &FakeOpaque::upload(PASSPHRASE),
+            &ClientInfo::default(),
+        )
+        .await
+        .expect("first administrator");
+    signed_in(auth, signed.token.expose()).await
+}
+
+/// Invites, enrolls and signs in an account with `role`.
+pub async fn account(auth: &RsAuth, admin: &Account, username: &str, role: Role) -> Account {
+    let principal = auth
+        .service()
+        .verify(&admin.token)
+        .await
+        .expect("administrator");
+    let invitee = Invitee::new(username, username, role).expect("invitee");
+    let enrollment = auth
+        .admin()
+        .invite(&principal, invitee)
+        .await
+        .expect("invited");
+    let opaque = auth.opaque().expect("password sign-in");
+    let step = opaque
+        .enroll_start(enrollment.token.expose(), &FakeOpaque::request())
+        .await
+        .expect("enrollment");
+    opaque
+        .enroll_finish(step.token.expose(), &FakeOpaque::upload(PASSPHRASE))
+        .await
+        .expect("enrolled");
+    let client = ClientInfo::default();
+    let login = opaque
+        .login_start(username, &FakeOpaque::request(), &client)
+        .await
+        .expect("login");
+    let signed = opaque
+        .login_finish(
+            login.token.expose(),
+            &FakeOpaque::finalization(PASSPHRASE),
+            &client,
+        )
+        .await
+        .expect("signed in")
+        .session()
+        .expect("no second factor");
+    signed_in(auth, signed.token.expose()).await
+}
+
+async fn signed_in(auth: &RsAuth, token: &str) -> Account {
+    let principal = auth.service().verify(token).await.expect("session");
+    Account {
+        token: token.to_owned(),
+        id: principal.user_id.as_uuid(),
+    }
 }

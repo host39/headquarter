@@ -1,0 +1,766 @@
+//! `DeviceRepository` on Postgres (`devices`, `enrollment_tokens`, `retired_keys`, `audit_log`).
+//! Every write stores its audit entries in the same transaction.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use headquarter_core::{
+    Audit, Device, DeviceQuery, DeviceRepository, DeviceState, DomainError, DomainResult,
+    Enrollment, EnrollmentToken, PaginatedResult,
+};
+use headquarter_protocol::{KeyHash, Platform, TokenId};
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::types::DbPool;
+
+const DEVICE_COLUMNS: &str = "created_at, updated_at, last_seen_at, approved_at, archived_at, \
+     revision, id, owner_id, replaces, read_only, state, platform, name, hostname, agent_version, \
+     address, key_hash";
+
+const TOKEN_COLUMNS: &str = "created_at, expires_at, used_at, created_by, owner_id, replaces, \
+     read_only, require_approval, id, platform, name, secret_hash";
+
+/// Open tokens listed at most; tokens expire within a week, so a real hub holds a handful.
+const TOKEN_LIST_LIMIT: i64 = 500;
+
+pub struct SqlxDeviceRepository {
+    pool: DbPool,
+}
+
+impl SqlxDeviceRepository {
+    pub fn new(pool: DbPool) -> Self {
+        Self { pool }
+    }
+
+    async fn begin(&self, key: &'static str) -> DomainResult<Transaction<'static, Postgres>> {
+        self.pool.begin().await.map_err(failed(key))
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct DeviceRow {
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    last_seen_at: DateTime<Utc>,
+    approved_at: Option<DateTime<Utc>>,
+    archived_at: Option<DateTime<Utc>>,
+    revision: i32,
+    id: Uuid,
+    owner_id: Option<Uuid>,
+    replaces: Option<Uuid>,
+    read_only: bool,
+    state: String,
+    platform: String,
+    name: String,
+    hostname: String,
+    agent_version: String,
+    address: Option<String>,
+    key_hash: Vec<u8>,
+}
+
+impl TryFrom<DeviceRow> for Device {
+    type Error = DomainError;
+
+    fn try_from(row: DeviceRow) -> DomainResult<Self> {
+        Ok(Self {
+            id: row.id,
+            name: row.name,
+            platform: platform(&row.platform)?,
+            state: DeviceState::parse(&row.state).ok_or_else(|| invalid("devices.state"))?,
+            owner: row.owner_id,
+            read_only: row.read_only,
+            replaces: row.replaces,
+            key: KeyHash(hash(row.key_hash, "devices.key-hash")?),
+            hostname: row.hostname,
+            agent: row.agent_version,
+            address: row.address,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            last_seen_at: row.last_seen_at,
+            approved_at: row.approved_at,
+            archived_at: row.archived_at,
+            revision: row.revision,
+        })
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct TokenRow {
+    created_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+    used_at: Option<DateTime<Utc>>,
+    created_by: Uuid,
+    owner_id: Uuid,
+    replaces: Option<Uuid>,
+    read_only: bool,
+    require_approval: bool,
+    id: String,
+    platform: String,
+    name: String,
+    secret_hash: Vec<u8>,
+}
+
+impl TryFrom<TokenRow> for EnrollmentToken {
+    type Error = DomainError;
+
+    fn try_from(row: TokenRow) -> DomainResult<Self> {
+        Ok(Self {
+            id: row
+                .id
+                .parse()
+                .map_err(|_| invalid("enrollment-tokens.id"))?,
+            secret_hash: hash(row.secret_hash, "enrollment-tokens.secret-hash")?,
+            name: row.name,
+            platform: platform(&row.platform)?,
+            owner: row.owner_id,
+            read_only: row.read_only,
+            require_approval: row.require_approval,
+            replaces: row.replaces,
+            created_by: row.created_by,
+            created_at: row.created_at,
+            expires_at: row.expires_at,
+            used_at: row.used_at,
+        })
+    }
+}
+
+fn platform(id: &str) -> DomainResult<Platform> {
+    Platform::parse(id).ok_or_else(|| invalid("platform"))
+}
+
+fn hash(bytes: Vec<u8>, column: &str) -> DomainResult<[u8; 32]> {
+    bytes.try_into().map_err(|_| invalid(column))
+}
+
+/// A stored value this build cannot read.
+fn invalid(column: &str) -> DomainError {
+    DomainError::internal(
+        format!("database.{column}.invalid"),
+        "stored value out of range",
+    )
+}
+
+/// Maps a driver error under `key`, and a missing owner account to a validation error.
+fn failed(key: &'static str) -> impl Fn(sqlx::Error) -> DomainError {
+    move |error| match &error {
+        sqlx::Error::Database(database)
+            if database.is_foreign_key_violation()
+                && database
+                    .constraint()
+                    .is_some_and(|name| name.ends_with("owner_id_fkey")) =>
+        {
+            DomainError::validation("The owner must be an existing account.").with_field("ownerId")
+        }
+        _ => DomainError::internal(key, error),
+    }
+}
+
+async fn record(
+    tx: &mut Transaction<'_, Postgres>,
+    audits: &[Audit],
+    key: &'static str,
+) -> DomainResult<()> {
+    for audit in audits {
+        sqlx::query(
+            "INSERT INTO audit_log (created_at, id, actor_id, device_id, action, details) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(audit.at)
+        .bind(audit.id)
+        .bind(audit.actor)
+        .bind(audit.device)
+        .bind(audit.action.id())
+        .bind(&audit.details)
+        .execute(&mut **tx)
+        .await
+        .map_err(failed(key))?;
+    }
+    Ok(())
+}
+
+/// Writes `device` over the stored row at the previous revision; `false` when it moved on.
+async fn write(
+    tx: &mut Transaction<'_, Postgres>,
+    device: &Device,
+    key: &'static str,
+) -> DomainResult<bool> {
+    let result = sqlx::query(
+        "UPDATE devices SET updated_at = $3, last_seen_at = $4, approved_at = $5, \
+         archived_at = $6, revision = $2, owner_id = $7, replaces = $8, read_only = $9, \
+         state = $10, name = $11, hostname = $12, agent_version = $13, address = $14, \
+         key_hash = $15 \
+         WHERE id = $1 AND revision = $2 - 1",
+    )
+    .bind(device.id)
+    .bind(device.revision)
+    .bind(device.updated_at)
+    .bind(device.last_seen_at)
+    .bind(device.approved_at)
+    .bind(device.archived_at)
+    .bind(device.owner)
+    .bind(device.replaces)
+    .bind(device.read_only)
+    .bind(device.state.id())
+    .bind(&device.name)
+    .bind(&device.hostname)
+    .bind(&device.agent)
+    .bind(device.address.as_deref())
+    .bind(device.key.0.as_slice())
+    .execute(&mut **tx)
+    .await
+    .map_err(failed(key))?;
+    Ok(result.rows_affected() == 1)
+}
+
+async fn retire(
+    tx: &mut Transaction<'_, Postgres>,
+    key_hash: &[u8],
+    now: DateTime<Utc>,
+    key: &'static str,
+) -> DomainResult<()> {
+    sqlx::query(
+        "INSERT INTO retired_keys (retired_at, key_hash) VALUES ($1, $2) \
+         ON CONFLICT (key_hash) DO NOTHING",
+    )
+    .bind(now)
+    .bind(key_hash)
+    .execute(&mut **tx)
+    .await
+    .map_err(failed(key))?;
+    Ok(())
+}
+
+async fn commit(tx: Transaction<'_, Postgres>, key: &'static str) -> DomainResult<()> {
+    tx.commit().await.map_err(failed(key))
+}
+
+#[async_trait]
+impl DeviceRepository for SqlxDeviceRepository {
+    async fn insert_token(&self, token: &EnrollmentToken, audit: &Audit) -> DomainResult<()> {
+        const KEY: &str = "database.enrollment-tokens.insert.failed";
+        let mut tx = self.begin(KEY).await?;
+        sqlx::query(
+            "INSERT INTO enrollment_tokens (created_at, expires_at, used_at, created_by, \
+             owner_id, replaces, read_only, require_approval, id, platform, name, secret_hash) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        )
+        .bind(token.created_at)
+        .bind(token.expires_at)
+        .bind(token.used_at)
+        .bind(token.created_by)
+        .bind(token.owner)
+        .bind(token.replaces)
+        .bind(token.read_only)
+        .bind(token.require_approval)
+        .bind(token.id.to_string())
+        .bind(token.platform.id())
+        .bind(&token.name)
+        .bind(token.secret_hash.as_slice())
+        .execute(&mut *tx)
+        .await
+        .map_err(failed(KEY))?;
+        record(&mut tx, std::slice::from_ref(audit), KEY).await?;
+        commit(tx, KEY).await
+    }
+
+    async fn token(&self, id: TokenId) -> DomainResult<Option<EnrollmentToken>> {
+        let sql = format!("SELECT {TOKEN_COLUMNS} FROM enrollment_tokens WHERE id = $1");
+        sqlx::query_as::<_, TokenRow>(sqlx::AssertSqlSafe(sql))
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("database.enrollment-tokens.get.failed"))?
+            .map(EnrollmentToken::try_from)
+            .transpose()
+    }
+
+    async fn open_tokens(&self, now: DateTime<Utc>) -> DomainResult<Vec<EnrollmentToken>> {
+        let sql = format!(
+            "SELECT {TOKEN_COLUMNS} FROM enrollment_tokens \
+             WHERE used_at IS NULL AND expires_at > $1 ORDER BY created_at DESC, id LIMIT $2"
+        );
+        sqlx::query_as::<_, TokenRow>(sqlx::AssertSqlSafe(sql))
+            .bind(now)
+            .bind(TOKEN_LIST_LIMIT)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed("database.enrollment-tokens.list.failed"))?
+            .into_iter()
+            .map(EnrollmentToken::try_from)
+            .collect()
+    }
+
+    async fn delete_token(&self, id: TokenId, audit: &Audit) -> DomainResult<bool> {
+        const KEY: &str = "database.enrollment-tokens.delete.failed";
+        let mut tx = self.begin(KEY).await?;
+        let deleted = sqlx::query("DELETE FROM enrollment_tokens WHERE id = $1")
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(failed(KEY))?
+            .rows_affected()
+            == 1;
+        if !deleted {
+            return Ok(false);
+        }
+        record(&mut tx, std::slice::from_ref(audit), KEY).await?;
+        commit(tx, KEY).await?;
+        Ok(true)
+    }
+
+    async fn purge_tokens(&self, now: DateTime<Utc>) -> DomainResult<u64> {
+        Ok(
+            sqlx::query("DELETE FROM enrollment_tokens WHERE expires_at < $1")
+                .bind(now)
+                .execute(&self.pool)
+                .await
+                .map_err(failed("database.enrollment-tokens.purge.failed"))?
+                .rows_affected(),
+        )
+    }
+
+    async fn enroll(
+        &self,
+        device: &Device,
+        token: TokenId,
+        audit: &Audit,
+    ) -> DomainResult<Enrollment> {
+        const KEY: &str = "database.devices.enroll.failed";
+        let mut tx = self.begin(KEY).await?;
+        // The row lock makes a concurrent second use wait, then find the token used.
+        let claimed = sqlx::query(
+            "UPDATE enrollment_tokens SET used_at = $2 WHERE id = $1 AND used_at IS NULL",
+        )
+        .bind(token.to_string())
+        .bind(device.created_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed(KEY))?
+        .rows_affected()
+            == 1;
+        if !claimed {
+            return Ok(Enrollment::TokenUsed);
+        }
+        let retired: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM retired_keys WHERE key_hash = $1)")
+                .bind(device.key.0.as_slice())
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(failed(KEY))?;
+        if retired {
+            return Ok(Enrollment::KeyKnown);
+        }
+        let inserted = sqlx::query(
+            "INSERT INTO devices (created_at, updated_at, last_seen_at, approved_at, \
+             archived_at, revision, id, owner_id, replaces, read_only, state, platform, name, \
+             hostname, agent_version, address, key_hash) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) \
+             ON CONFLICT (key_hash) DO NOTHING",
+        )
+        .bind(device.created_at)
+        .bind(device.updated_at)
+        .bind(device.last_seen_at)
+        .bind(device.approved_at)
+        .bind(device.archived_at)
+        .bind(device.revision)
+        .bind(device.id)
+        .bind(device.owner)
+        .bind(device.replaces)
+        .bind(device.read_only)
+        .bind(device.state.id())
+        .bind(device.platform.id())
+        .bind(&device.name)
+        .bind(&device.hostname)
+        .bind(&device.agent)
+        .bind(device.address.as_deref())
+        .bind(device.key.0.as_slice())
+        .execute(&mut *tx)
+        .await
+        .map_err(failed(KEY))?
+        .rows_affected()
+            == 1;
+        if !inserted {
+            return Ok(Enrollment::KeyKnown);
+        }
+        record(&mut tx, std::slice::from_ref(audit), KEY).await?;
+        commit(tx, KEY).await?;
+        Ok(Enrollment::Enrolled)
+    }
+
+    async fn get(&self, id: Uuid) -> DomainResult<Option<Device>> {
+        let sql = format!("SELECT {DEVICE_COLUMNS} FROM devices WHERE id = $1");
+        sqlx::query_as::<_, DeviceRow>(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("database.devices.get.failed"))?
+            .map(Device::try_from)
+            .transpose()
+    }
+
+    async fn list(&self, query: DeviceQuery) -> DomainResult<PaginatedResult<Device>> {
+        const KEY: &str = "database.devices.list.failed";
+        const FILTER: &str = "WHERE ($1::uuid IS NULL OR owner_id = $1) \
+             AND (state IN ('rejected', 'revoked')) = $2";
+        let rows_sql = format!(
+            "SELECT {DEVICE_COLUMNS} FROM devices {FILTER} \
+             ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4"
+        );
+        let count_sql = format!("SELECT count(*) FROM devices {FILTER}");
+        let rows = sqlx::query_as::<_, DeviceRow>(sqlx::AssertSqlSafe(rows_sql))
+            .bind(query.owner)
+            .bind(query.archived)
+            .bind(i64::from(query.page.limit))
+            .bind(i64::from(query.page.offset))
+            .fetch_all(&self.pool);
+        let total = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql))
+            .bind(query.owner)
+            .bind(query.archived)
+            .fetch_one(&self.pool);
+        let (rows, total) = tokio::try_join!(rows, total).map_err(failed(KEY))?;
+        Ok(PaginatedResult {
+            items: rows
+                .into_iter()
+                .map(Device::try_from)
+                .collect::<DomainResult<_>>()?,
+            total: u64::try_from(total).unwrap_or_default(),
+        })
+    }
+
+    async fn update(&self, device: &Device, audits: &[Audit]) -> DomainResult<bool> {
+        const KEY: &str = "database.devices.update.failed";
+        let mut tx = self.begin(KEY).await?;
+        if !write(&mut tx, device, KEY).await? {
+            return Ok(false);
+        }
+        record(&mut tx, audits, KEY).await?;
+        commit(tx, KEY).await?;
+        Ok(true)
+    }
+
+    async fn replace(
+        &self,
+        pending: &Device,
+        target: &Device,
+        audit: &Audit,
+    ) -> DomainResult<bool> {
+        const KEY: &str = "database.devices.replace.failed";
+        let mut tx = self.begin(KEY).await?;
+        let removed = sqlx::query("DELETE FROM devices WHERE id = $1 AND revision = $2")
+            .bind(pending.id)
+            .bind(pending.revision)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed(KEY))?
+            .rows_affected()
+            == 1;
+        let previous: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT key_hash FROM devices WHERE id = $1 AND revision = $2 - 1")
+                .bind(target.id)
+                .bind(target.revision)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(failed(KEY))?;
+        let Some(previous) = previous.filter(|_| removed) else {
+            return Ok(false);
+        };
+        retire(&mut tx, &previous, target.updated_at, KEY).await?;
+        if !write(&mut tx, target, KEY).await? {
+            return Ok(false);
+        }
+        record(&mut tx, std::slice::from_ref(audit), KEY).await?;
+        commit(tx, KEY).await?;
+        Ok(true)
+    }
+
+    async fn delete(&self, device: &Device, audit: &Audit) -> DomainResult<bool> {
+        const KEY: &str = "database.devices.delete.failed";
+        let mut tx = self.begin(KEY).await?;
+        let deleted = sqlx::query("DELETE FROM devices WHERE id = $1 AND revision = $2")
+            .bind(device.id)
+            .bind(device.revision)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed(KEY))?
+            .rows_affected()
+            == 1;
+        if !deleted {
+            return Ok(false);
+        }
+        retire(&mut tx, &device.key.0, audit.at, KEY).await?;
+        record(&mut tx, std::slice::from_ref(audit), KEY).await?;
+        commit(tx, KEY).await?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use headquarter_core::{
+        BoxError, Caller, DeviceService, DeviceUpdate, Enroll, Level, NewToken, PaginationOptions,
+        SystemClock,
+    };
+    use headquarter_protocol::Token;
+
+    use super::*;
+    use crate::{DbConfig, Env, create_pool};
+
+    struct Setup {
+        pool: DbPool,
+        service: DeviceService,
+        repository: SqlxDeviceRepository,
+        admin: Caller,
+    }
+
+    /// The migrated development or CI database, with a new administrator account.
+    async fn setup() -> Result<Setup, BoxError> {
+        let pool = create_pool(&DbConfig::parse(&Env::load())?);
+        let admin = Caller::Account {
+            id: account(&pool).await?,
+            level: Level::Administrator,
+        };
+        let repository = SqlxDeviceRepository::new(pool.clone());
+        let service = DeviceService::new(
+            Arc::new(SqlxDeviceRepository::new(pool.clone())),
+            Arc::new(SystemClock),
+            KeyHash([3; 32]),
+        );
+        Ok(Setup {
+            pool,
+            service,
+            repository,
+            admin,
+        })
+    }
+
+    /// Inserts an RSAuth account row and returns its id.
+    async fn account(pool: &DbPool) -> Result<Uuid, BoxError> {
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO auth.users (created_at, updated_at, id, username, display_name, role) \
+             VALUES (now(), now(), $1, $2, $3, 'user')",
+        )
+        .bind(id)
+        .bind(format!("device-test-{id}"))
+        .bind(vec![0_u8; 16])
+        .execute(pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// A key hash no other test run uses.
+    fn key() -> KeyHash {
+        let mut key = [0; 32];
+        key[..16].copy_from_slice(Uuid::now_v7().as_bytes());
+        key[16..].copy_from_slice(Uuid::now_v7().as_bytes());
+        KeyHash(key)
+    }
+
+    fn enroll(token: &Token, key: KeyHash) -> Enroll {
+        Enroll {
+            token: token.id,
+            secret: token.secret,
+            platform: Platform::Linux,
+            hostname: "nas".to_owned(),
+            agent: "0.1.0".to_owned(),
+            key,
+            address: Some("10.0.0.2".to_owned()),
+        }
+    }
+
+    impl Setup {
+        async fn token(&self, owner: Option<Uuid>, approval: bool) -> Result<Token, BoxError> {
+            let input = NewToken {
+                name: Some("NAS".to_owned()),
+                platform: Some(Platform::Linux),
+                owner,
+                require_approval: Some(approval),
+                ..NewToken::default()
+            };
+            Ok(self.service.create_token(&self.admin, input).await?.0)
+        }
+
+        async fn actions(&self, device: Uuid) -> Result<Vec<String>, BoxError> {
+            Ok(sqlx::query_scalar(
+                "SELECT action FROM audit_log WHERE device_id = $1 ORDER BY created_at, id",
+            )
+            .bind(device)
+            .fetch_all(&self.pool)
+            .await?)
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres: run `make test-db`"]
+    async fn enrolls_and_administers_a_device() -> Result<(), BoxError> {
+        let setup = setup().await?;
+        let owner = account(&setup.pool).await?;
+        let token = setup.token(Some(owner), true).await?;
+        let stored = setup.repository.token(token.id).await?.expect("stored");
+        assert_eq!((stored.owner, stored.used_at), (owner, None));
+        assert!(
+            setup
+                .repository
+                .open_tokens(Utc::now())
+                .await?
+                .contains(&stored)
+        );
+
+        let key = key();
+        let pending = setup.service.enroll(enroll(&token, key)).await?;
+        assert_eq!(
+            setup.repository.get(pending.id).await?,
+            Some(pending.clone())
+        );
+        let again = setup.service.enroll(enroll(&token, self::key())).await;
+        assert_eq!(again.expect_err("used").code(), "TOKEN_USED");
+
+        let user = Caller::Account {
+            id: owner,
+            level: Level::User,
+        };
+        let page = PaginationOptions::default();
+        let mine = setup.service.list(&user, false, page).await?;
+        assert_eq!((mine.total, mine.items[0].id), (1, pending.id));
+
+        let active = setup.service.approve(&setup.admin, pending.id).await?;
+        let other = account(&setup.pool).await?;
+        let changes = DeviceUpdate {
+            name: Some("Storage".to_owned()),
+            owner: Some(other),
+        };
+        let updated = setup
+            .service
+            .update(&setup.admin, active.id, changes)
+            .await?;
+        assert_eq!(
+            setup.repository.get(active.id).await?,
+            Some(updated.clone())
+        );
+        assert_eq!(setup.service.list(&user, false, page).await?.total, 0);
+
+        let unknown = DeviceUpdate {
+            name: None,
+            owner: Some(Uuid::now_v7()),
+        };
+        let error = setup.service.update(&setup.admin, active.id, unknown).await;
+        assert!(matches!(
+            error.expect_err("no such account"),
+            DomainError::Validation { field: Some(field), .. } if field == "ownerId"
+        ));
+
+        setup.service.revoke(&setup.admin, active.id).await?;
+        setup.service.delete(&setup.admin, active.id).await?;
+        assert_eq!(setup.repository.get(active.id).await?, None);
+        let token = setup.token(None, true).await?;
+        let error = setup.service.enroll(enroll(&token, key)).await;
+        assert_eq!(error.expect_err("retired").code(), "KEY_KNOWN");
+        // The failed enrollment rolled back: the token still works.
+        setup.service.enroll(enroll(&token, self::key())).await?;
+
+        assert_eq!(
+            setup.actions(active.id).await?,
+            [
+                "device.enrolled",
+                "device.approved",
+                "device.renamed",
+                "device.owner-changed",
+                "device.revoked",
+                "device.deleted",
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres: run `make test-db`"]
+    async fn a_token_enrolls_once_under_concurrency() -> Result<(), BoxError> {
+        let setup = setup().await?;
+        let token = setup.token(None, false).await?;
+        let (first, second) = tokio::join!(
+            setup.service.enroll(enroll(&token, key())),
+            setup.service.enroll(enroll(&token, key())),
+        );
+        let codes: Vec<_> = [first, second]
+            .iter()
+            .map(|result| {
+                result
+                    .as_ref()
+                    .map_or_else(|e| e.code().to_owned(), |_| "ok".to_owned())
+            })
+            .collect();
+        assert!(
+            codes == ["ok", "TOKEN_USED"] || codes == ["TOKEN_USED", "ok"],
+            "{codes:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres: run `make test-db`"]
+    async fn a_stale_write_is_refused() -> Result<(), BoxError> {
+        let setup = setup().await?;
+        let token = setup.token(None, true).await?;
+        let pending = setup.service.enroll(enroll(&token, key())).await?;
+        let next = Device {
+            revision: pending.revision + 1,
+            updated_at: Utc::now(),
+            ..pending
+        };
+        let renamed = Device {
+            name: "First".to_owned(),
+            ..next.clone()
+        };
+        let other = Device {
+            name: "Second".to_owned(),
+            ..next
+        };
+        assert!(setup.repository.update(&renamed, &[]).await?);
+        assert!(!setup.repository.update(&other, &[]).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres: run `make test-db`"]
+    async fn a_replacement_keeps_the_record_and_retires_the_old_key() -> Result<(), BoxError> {
+        let setup = setup().await?;
+        let token = setup.token(None, false).await?;
+        let old = key();
+        let original = setup.service.enroll(enroll(&token, old)).await?;
+        let input = NewToken {
+            replaces: Some(original.id),
+            ..NewToken::default()
+        };
+        let (token, _) = setup.service.create_token(&setup.admin, input).await?;
+        let new = key();
+        let pending = setup.service.enroll(enroll(&token, new)).await?;
+        let replaced = setup.service.approve(&setup.admin, pending.id).await?;
+        assert_eq!((replaced.id, replaced.key), (original.id, new));
+        assert_eq!(setup.repository.get(original.id).await?, Some(replaced));
+        assert_eq!(setup.repository.get(pending.id).await?, None);
+
+        let token = setup.token(None, true).await?;
+        let error = setup.service.enroll(enroll(&token, old)).await;
+        assert_eq!(error.expect_err("retired").code(), "KEY_KNOWN");
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres: run `make test-db`"]
+    async fn a_deleted_owner_leaves_the_device_without_one() -> Result<(), BoxError> {
+        let setup = setup().await?;
+        let owner = account(&setup.pool).await?;
+        let token = setup.token(Some(owner), false).await?;
+        let device = setup.service.enroll(enroll(&token, key())).await?;
+        // The token is consumed; deleting the account removes it with the device's owner.
+        sqlx::query("DELETE FROM auth.users WHERE id = $1")
+            .bind(owner)
+            .execute(&setup.pool)
+            .await?;
+        let stored = setup.repository.get(device.id).await?.expect("kept");
+        assert_eq!(stored.owner, None);
+        Ok(())
+    }
+}

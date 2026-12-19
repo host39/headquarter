@@ -729,8 +729,11 @@ dependencies = [
  "headquarter-database",
  "headquarter-logger",
  "headquarter-middleware",
+ "headquarter-protocol",
  "http-body-util",
+ "ring",
  "rsauth",
+ "serde",
  "serde_json",
  "sha2 0.11.3",
  "tokio",
@@ -738,6 +741,7 @@ dependencies = [
  "tracing",
  "utoipa",
  "utoipa-axum",
+ "uuid",
 ]
 
 [[package]]
@@ -754,7 +758,13 @@ dependencies = [
 name = "headquarter-core"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
+ "chrono",
+ "getrandom 0.4.3",
+ "headquarter-protocol",
  "serde_json",
+ "sha2 0.11.3",
+ "subtle",
  "thiserror",
  "tokio",
  "uuid",
@@ -764,13 +774,18 @@ dependencies = [
 name = "headquarter-database"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
+ "chrono",
  "headquarter-core",
  "headquarter-logger",
+ "headquarter-protocol",
  "rsauth",
+ "serde_json",
  "sqlx",
  "thiserror",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

@@ -19,6 +19,7 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `PORT` | No | `3000` | HTTP port |
 | `LOG_LEVEL` | No | `info` | `debug`, `info`, `warn`, or `error` |
 | `CORS_ALLOWED_ORIGINS` | No | none | Comma-separated hostnames (`app.example.com`) or suffixes (`.example.com`) browsers may call from. Localhost is always allowed in `local` |
+| `DEVICE_KEY_FILE` | No | `data/device-key.der` (`/data/device-key.der` in the container) | The hub's device listener key (Ed25519, PKCS#8 DER), created with mode `0600` on first start. Enrollment tokens carry its pin ([ADR-009](./adr/009-device-enrollment-identity-and-trust.md)); keep it out of the database backup and back it up separately |
 | `AUTO_MIGRATE` | No | `true` | Apply pending migrations before listening. `false` requires [manually applied migrations](./deployment-container.md#migrations) and only verifies their history |
 | `DB_HOST` | Yes | none | Postgres host |
 | `DB_PORT` | Yes | none | Postgres port |
@@ -71,3 +72,8 @@ Every Headquarter route belongs to one of four levels ([ADR-010](./adr/010-conse
 | Administrator | RSAuth role `administrator` | `401` without a session, `403` below the role |
 
 Always public: `/`, `/health`, `/health/ready`, `/doc`, `/ui`, and RSAuth's own sign-in routes under `/api/auth`. Account administration (`/api/admin/users`) is for administrators.
+
+| Routes | Level |
+| --- | --- |
+| `GET /api/v1/devices`, `GET /api/v1/devices/{deviceId}` | User: their own devices. Managers and administrators see every device; managers get `details: null` on other people's devices |
+| `/api/v1/enrollment-tokens`, and every other `/api/v1/devices` route (approve, reject, revoke, rename, assign an owner, delete) | Administrator |
