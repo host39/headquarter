@@ -1,6 +1,8 @@
 //! The bounded offline buffers ([ADR-008], "Offline Buffer"; #52 for log lines): samples and log
 //! lines wait in memory until the hub takes them, oldest first; when the cap is reached the
-//! oldest are dropped. Not written to flash, so a reboot during an outage loses them.
+//! oldest are dropped. Not written to flash, so a reboot during an outage loses them, except on a
+//! phone, whose process ends between runs: there the agent keeps its samples in a file
+//! ([`crate::Agent::cycle`]).
 //!
 //! [ADR-008]: https://github.com/host39/headquarter/blob/main/docs/adr/008-agent-transport-and-wire-protocol.md
 
@@ -59,6 +61,11 @@ impl<T: Serialize + Clone> Buffer<T> {
         for (_, size) in self.samples.drain(..count.min(self.samples.len())) {
             self.bytes -= size;
         }
+    }
+
+    /// Every waiting item, oldest first.
+    pub fn items(&self) -> impl Iterator<Item = &T> {
+        self.samples.iter().map(|(sample, _)| sample)
     }
 
     pub fn is_empty(&self) -> bool {

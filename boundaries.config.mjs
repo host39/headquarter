@@ -140,6 +140,33 @@ export default {
       ],
     },
     {
+      name: "agent-android-no-hub",
+      severity: "error",
+      comment:
+        "apps/agent-android is the agent core inside an Android app (ADR-013): the agent and protocol crates only from the workspace, and nothing the core itself may not use",
+      from: "headquarter-agent-android",
+      to: [
+        "headquarter-api",
+        "headquarter-contracts",
+        "headquarter-core",
+        "headquarter-database",
+        "headquarter-logger",
+        "headquarter-middleware",
+        "rsauth",
+        "axum",
+        "hyper",
+        "reqwest",
+        "ureq",
+        "sqlx",
+        "tokio",
+        "tower",
+        "tower-http",
+        "tracing-subscriber",
+        "ts-rs",
+        "utoipa",
+      ],
+    },
+    {
       name: "mcp-api-client",
       severity: "error",
       comment:

@@ -5,15 +5,22 @@
 //! - `key.next.der`: the next key during a rotation, until the hub accepts it.
 //! - `state.json`: the device id, the hub pins and the last settings, so after a reboot without
 //!   the hub the agent collects only what was last agreed ([ADR-010]).
+//! - `buffer.json`: unsent samples between the runs of a phone's periodic job ([ADR-013]).
+//!
+//! On Android every file is also sealed with AES-256-GCM under a key the app keeps wrapped by the
+//! Android Keystore ([`Seal`]), so a copy of the app's files is useless on another phone.
 //!
 //! [ADR-009]: https://github.com/host39/headquarter/blob/main/docs/adr/009-device-enrollment-identity-and-trust.md
 //! [ADR-010]: https://github.com/host39/headquarter/blob/main/docs/adr/010-consent-and-permission-model.md
+//! [ADR-013]: https://github.com/host39/headquarter/blob/main/docs/adr/013-android-agent-without-ui.md
 
+use std::fmt;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
 use headquarter_protocol::{KeyHash, Settings};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -22,7 +29,60 @@ pub const KEY: &str = "key.der";
 pub const NEXT_KEY: &str = "key.next.der";
 /// A key generated for an enrollment that has not finished.
 pub const ENROLL_KEY: &str = "key.enroll.der";
+/// Unsent samples of a phone between runs.
+pub const BUFFER: &str = "buffer.json";
 const STATE: &str = "state.json";
+
+/// The AES-256 key that seals every file of the state directory. Android hands it to the core for
+/// each run, unwrapped by a Keystore key that never leaves the phone (ADR-013).
+#[derive(Clone)]
+pub struct Seal([u8; 32]);
+
+impl Seal {
+    pub fn new(key: [u8; 32]) -> Self {
+        Self(key)
+    }
+
+    fn key(&self) -> io::Result<RandomizedNonceKey> {
+        RandomizedNonceKey::new(&AES_256_GCM, &self.0)
+            .map_err(|_| io::Error::other("agent.state.seal-key-invalid"))
+    }
+
+    /// The nonce followed by the ciphertext and its tag.
+    fn close(&self, bytes: &[u8]) -> io::Result<Vec<u8>> {
+        let mut sealed = bytes.to_vec();
+        let nonce = self
+            .key()?
+            .seal_in_place_append_tag(Aad::empty(), &mut sealed)
+            .map_err(|_| io::Error::other("agent.state.seal-failed"))?;
+        let mut file = nonce.as_ref().to_vec();
+        file.append(&mut sealed);
+        Ok(file)
+    }
+
+    fn open(&self, file: &[u8]) -> io::Result<Vec<u8>> {
+        let unreadable = || io::Error::new(io::ErrorKind::InvalidData, "agent.state.unsealable");
+        if file.len() < NONCE_LEN {
+            return Err(unreadable());
+        }
+        let (nonce, sealed) = file.split_at(NONCE_LEN);
+        let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| unreadable())?;
+        let mut bytes = sealed.to_vec();
+        let length = self
+            .key()?
+            .open_in_place(nonce, Aad::empty(), &mut bytes)
+            .map_err(|_| unreadable())?
+            .len();
+        bytes.truncate(length);
+        Ok(bytes)
+    }
+}
+
+impl fmt::Debug for Seal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Seal(..)")
+    }
+}
 
 /// What the agent keeps between runs besides its keys.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -36,12 +96,13 @@ pub struct Saved {
 
 pub struct Store {
     directory: PathBuf,
+    seal: Option<Seal>,
 }
 
 impl Store {
     /// Opens the state directory, creating it with mode `0700`, and tightens its mode if it was
     /// created more open.
-    pub fn open(directory: &Path) -> io::Result<Self> {
+    pub fn open(directory: &Path, seal: Option<Seal>) -> io::Result<Self> {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -49,6 +110,7 @@ impl Store {
         fs::set_permissions(directory, Permissions::from_mode(0o700))?;
         Ok(Self {
             directory: directory.to_owned(),
+            seal,
         })
     }
 
@@ -69,7 +131,10 @@ impl Store {
     /// A file's bytes, or `None` when it does not exist.
     pub fn read(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
         match fs::read(self.directory.join(name)) {
-            Ok(bytes) => Ok(Some(bytes)),
+            Ok(bytes) => match &self.seal {
+                Some(seal) => seal.open(&bytes).map(Some),
+                None => Ok(Some(bytes)),
+            },
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
@@ -77,6 +142,14 @@ impl Store {
 
     /// Replaces a file: writes a `0600` temporary file, syncs it, and renames it into place.
     pub fn write(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let sealed;
+        let bytes = match &self.seal {
+            Some(seal) => {
+                sealed = seal.close(bytes)?;
+                &sealed
+            }
+            None => bytes,
+        };
         let temporary = self.directory.join(format!(".{name}.tmp"));
         let mut file = OpenOptions::new()
             .write(true)
@@ -116,7 +189,7 @@ mod tests {
         let directory = std::env::temp_dir()
             .join(format!("hq-agent-store-{}", Uuid::now_v7()))
             .join("state");
-        let store = Store::open(&directory).expect("open");
+        let store = Store::open(&directory, None).expect("open");
         assert_eq!(
             fs::metadata(&directory).expect("directory").mode() & 0o777,
             0o700
@@ -143,11 +216,38 @@ mod tests {
         store.remove(NEXT_KEY).expect("remove");
         store.remove(NEXT_KEY).expect("missing is fine");
         fs::set_permissions(&directory, Permissions::from_mode(0o755)).expect("loosen");
-        Store::open(&directory).expect("reopen");
+        Store::open(&directory, None).expect("reopen");
         assert_eq!(
             fs::metadata(&directory).expect("directory").mode() & 0o777,
             0o700
         );
         fs::remove_dir_all(directory.parent().expect("parent")).expect("cleanup");
+    }
+
+    #[test]
+    fn sealed_files_open_only_with_their_key() {
+        let directory = std::env::temp_dir().join(format!("hq-agent-sealed-{}", Uuid::now_v7()));
+        let store = Store::open(&directory, Some(Seal::new([7; 32]))).expect("open");
+        store.write(KEY, b"secret key").expect("write");
+        let file = fs::read(directory.join(KEY)).expect("file");
+        assert!(!file.windows(6).any(|window| window == b"secret"));
+        store.rename(KEY, NEXT_KEY).expect("rename");
+        assert_eq!(
+            store.read(NEXT_KEY).expect("read"),
+            Some(b"secret key".to_vec())
+        );
+        let other = Store::open(&directory, Some(Seal::new([8; 32]))).expect("open");
+        assert_eq!(
+            other.read(NEXT_KEY).expect_err("wrong key").kind(),
+            io::ErrorKind::InvalidData
+        );
+        let plain = Store::open(&directory, None).expect("open");
+        assert!(
+            plain
+                .read(NEXT_KEY)
+                .expect("read")
+                .is_some_and(|bytes| bytes != b"secret key")
+        );
+        fs::remove_dir_all(&directory).expect("cleanup");
     }
 }

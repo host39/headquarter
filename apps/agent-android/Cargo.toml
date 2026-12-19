@@ -1,0 +1,39 @@
+[package]
+name = "headquarter-agent-android"
+description = "The Headquarter agent on Android (ADR-013): the agent core as a library behind one JNI call, for the app in this folder."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# `libheadquarter.so` for the app; the rlib lets the host tests call the same code.
+[lib]
+name = "headquarter"
+crate-type = ["cdylib", "rlib"]
+
+# The core without its Linux collectors: the app gathers the fields through Android's APIs and
+# hands them over with each call.
+[dependencies]
+base64 = { workspace = true }
+headquarter-agent = { workspace = true, default-features = false }
+headquarter-protocol = { workspace = true }
+jni-sys = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+uuid = { workspace = true, features = ["v7"] }
+
+# The workspace forbids unsafe code; the JNI entry point needs it, in one module (`jni.rs`).
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+allow_attributes = "deny"
+cognitive_complexity = "warn"
+dbg_macro = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+todo = "warn"

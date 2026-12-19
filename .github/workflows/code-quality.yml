@@ -300,8 +300,8 @@ jobs:
             bash scripts/agent-openwrt-check.sh dist-openwrt/*_mips_24kc.apk
           fi
 
-  # The agent core for each Android ABI (#88, ADR-013): compiled with the NDK's clang and checked
-  # with Clippy. The library around it, its size budget and the APK come with #89 and #90.
+  # The Android agent library for each ABI (#89, ADR-013): Clippy and a size-optimized build with
+  # the NDK's clang, checked against its size budget.
   agent-android:
     name: Agent ${{ matrix.target }}
     needs: scope
@@ -336,5 +336,69 @@ jobs:
         with:
           key: agent-${{ matrix.target }}
 
-      - name: Check
-        run: bash scripts/agent-android-check.sh "$TARGET"
+      - name: Build
+        run: echo "LIBRARY=$(bash scripts/agent-android.sh "$TARGET")" >> "$GITHUB_ENV"
+
+      - name: Check the size budget
+        run: bash scripts/agent-size.sh "$TARGET" "$LIBRARY"
+
+      - name: Upload the library
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-android-${{ matrix.target }}
+          path: apps/agent-android/app/build/jniLibs
+          retention-days: 3
+
+  # The Android app around the libraries (#89, ADR-013): Android lint, one APK per ABI, and the x86_64
+  # APK on an emulator, enrolled through adb against a stand-in hub.
+  agent-android-app:
+    name: Agent Android app
+    needs: [scope, agent-android]
+    if: ${{ !cancelled() && needs.agent-android.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the libraries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: agent-android-*
+          path: apps/agent-android/app/build/jniLibs
+          merge-multiple: true
+
+      - name: Lint and build the APKs
+        working-directory: apps/agent-android
+        run: |
+          ./gradlew --no-daemon --stacktrace :app:lintRelease :app:assembleRelease
+          ls -l app/build/outputs/apk/release
+          {
+            echo '| APK | Size |'
+            echo '| --- | --- |'
+            for apk in app/build/outputs/apk/release/*.apk; do
+              echo "| \`$(basename "$apk")\` | $(( $(stat -c %s "$apk") / 1024 )) KiB |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Start an emulator
+        run: bash scripts/agent-android-emulator.sh
+
+      - name: Enroll on the emulator
+        run: bash scripts/agent-android-smoke.sh apps/agent-android/app/build/outputs/apk/release/app-x86_64-release.apk
+
+      - name: Upload the APKs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-android-apks
+          path: apps/agent-android/app/build/outputs/apk/release/*.apk
+          retention-days: 7

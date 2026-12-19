@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use headquarter_agent::store::KEY;
 use headquarter_agent::system::platform;
-use headquarter_agent::{Agent, Config, Modules, Store, Timing, VERSION, enroll, log};
+use headquarter_agent::{Agent, Config, Modules, Timing, VERSION, enroll, log};
 use headquarter_protocol::{Keys, Outcome, Policy, Token};
 
 enum Command {
@@ -124,7 +124,7 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
                 }
             };
             let token: Token = text.parse().map_err(|error| format!("{error}"))?;
-            let enrolled = enroll(&config, &Modules::builtin(&config), token)
+            let enrolled = enroll(&config, &mut Modules::builtin(&config), token)
                 .map_err(|error| error.to_string())?;
             if let Some(file) = token_file
                 && let Err(error) = fs::remove_file(&file)
@@ -138,7 +138,7 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
             ))
         }
         Command::Status => {
-            let store = Store::open(&config.state).map_err(|error| error.to_string())?;
+            let store = config.store().map_err(|error| error.to_string())?;
             let saved = store.load().map_err(|error| error.to_string())?;
             let Some(saved) = saved else {
                 return say("Not enrolled");
@@ -226,7 +226,7 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
 
 /// The fingerprint of the stored device key, as the portal shows it for approval.
 fn identity_fingerprint(config: &Config) -> Result<String, String> {
-    let store = Store::open(&config.state).map_err(|error| error.to_string())?;
+    let store = config.store().map_err(|error| error.to_string())?;
     let pkcs8 = store
         .read(KEY)
         .map_err(|error| error.to_string())?

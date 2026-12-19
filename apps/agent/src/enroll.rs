@@ -4,10 +4,11 @@
 //!
 //! [ADR-009]: https://github.com/host39/headquarter/blob/main/docs/adr/009-device-enrollment-identity-and-trust.md
 
+use std::collections::BTreeSet;
 use std::io;
 use std::time::Duration;
 
-use headquarter_protocol::{Enroll, Enrolled, Token, paths};
+use headquarter_protocol::{Enroll, Enrolled, FieldId, Token, Value, paths};
 
 use crate::VERSION;
 use crate::agent::route;
@@ -16,27 +17,39 @@ use crate::error::Failure;
 use crate::http::{Connection, encode};
 use crate::identity::Identity;
 use crate::modules::Modules;
-use crate::store::{ENROLL_KEY, KEY, NEXT_KEY, Saved, Store};
+use crate::store::{ENROLL_KEY, KEY, NEXT_KEY, Saved};
 use crate::system::{hostname, now, platform};
 use crate::tls;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The name the device collector reads (on Android the phone's name, which the kernel's host name
+/// is not), else the kernel's host name.
+fn name(modules: &mut Modules) -> String {
+    match modules
+        .collect(&BTreeSet::from([FieldId::Hostname]))
+        .remove(&FieldId::Hostname)
+    {
+        Some(Value::Text(name)) => name,
+        _ => hostname(),
+    }
+}
+
 /// Redeems `token` and stores the new identity, the hub pins and the settings.
-pub fn enroll(config: &Config, modules: &Modules, token: Token) -> Result<Enrolled, Failure> {
+pub fn enroll(config: &Config, modules: &mut Modules, token: Token) -> Result<Enrolled, Failure> {
     let platform = platform();
     let message = Enroll {
         token: token.id,
         secret: token.secret,
         platform,
-        hostname: hostname(),
+        hostname: name(modules),
         agent: VERSION.to_owned(),
         supported: modules.capabilities(platform),
         policy: modules.policy(config, platform),
         sent: now(),
     };
     message.validate()?;
-    let store = Store::open(&config.state).map_err(Failure::State)?;
+    let store = config.store().map_err(Failure::State)?;
     let identity = Identity::generate()?;
     store
         .write(ENROLL_KEY, identity.pkcs8())

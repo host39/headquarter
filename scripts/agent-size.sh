@@ -18,6 +18,10 @@ case "$target" in
   armv7-unknown-linux-musleabihf) budget_kib=1605 ;; # 1528 KiB
   mipsel-unknown-linux-musl) budget_kib=2410 ;; # 2296 KiB
   mips-unknown-linux-musl) budget_kib=2410 ;; # 2294 KiB
+  # The Android library (#89): no static libc and no Linux collectors, plus the JNI entry point.
+  aarch64-linux-android) budget_kib=4096 ;;
+  armv7-linux-androideabi) budget_kib=4096 ;;
+  x86_64-linux-android) budget_kib=4096 ;;
   *)
     echo "Usage: $0 <target> <binary>; no budget for target '$target'" >&2
     exit 2
