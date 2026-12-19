@@ -75,6 +75,11 @@ John reviewed the UI design and added these requirements. The signed-off design 
 - Log storage has a configurable total size cap on top of day-based retention; when it is reached, the oldest lines are deleted first (#46, #22).
 - A signed-out guest sees only the Public tiles; each higher level adds more tiles (#35, #38).
 
+### Decisions (December 19, 2026)
+
+- Installing ZTNET also makes the Headquarter connection, optionally: ZTNET's setup installs the released Headquarter agent beside its network component when the person turns it on ([ADR-006](../adr/006-shared-device-component-with-ztnet.md), #5).
+- The agent ZTNET installs collects system logs as well as application logs: the systemd journal (`journalctl`) on Linux, `logread` on OpenWrt, container logs and added file paths, under the same consent as a Headquarter-only install (#36, host39/ztnet#27, host39/ztnet#28).
+
 ### Open Questions
 
 - The signed-off design (December 19) still lists per-person or per-group app visibility as open, though John decided on December 18 that the four levels are the whole model. The December 18 decision stands until John says otherwise (#35).

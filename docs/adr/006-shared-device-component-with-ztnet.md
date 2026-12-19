@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (recommended default; the owner may still change it, see #5 and host39/ztnet#3)
+Accepted. The owner confirmed this decision on 2026-12-19 (#5, host39/ztnet#3): installing ZTNET also makes the Headquarter connection when the person turns it on.
 
 ## Context
 
@@ -23,7 +23,8 @@ Two programs, one optional bundle, one owner for each:
 - **ZTNET owns the network component and the bundle.** A ZTNET install is the network component, plus the Headquarter agent when the person turns it on. ZTNET ships the Headquarter agent's released package unchanged; it never forks it or copies monitoring code into the network component.
 - **Two processes, two identities.** The network component and the agent run as separate processes with separate credentials: a tailnet node key and a Headquarter device key. Neither reads the other's keys, so a fault in one does not hand over the other's trust.
 - **One setup step for people who want both.** ZTNET's installer and packages pull in the Headquarter agent and can take both the network token and the Headquarter enrollment token in the same step. Each enrollment still follows its own project's rules.
-- **Network status reaches Headquarter through the agent.** When both are installed, the Headquarter agent reports network status (interface, addresses, online state) through a capability module that reads the network component's local status, behind the same consent as any other field. ZTNET adds no Headquarter code for this.
+- **Network status reaches Headquarter through the agent.** When both are installed, the Headquarter agent reports network status (interface, addresses, online state) through a capability module that reads the network component's local status, behind the same consent as any other field (#105). ZTNET adds no Headquarter code for this.
+- **System logs come with the bundle.** The agent ZTNET installs offers every log source a Headquarter-only install offers, not only application logs: the systemd journal on Linux, `logread` on OpenWrt, Docker and Podman logs and added file paths (#36). The network component logs to the journal or `logread`, so its own lines arrive the same way. Consent is unchanged: the device config is the ceiling and the owner shares each source on the hub.
 - **Packages per platform.** Linux and OpenWrt each get two packages, the agent and the network component, and ZTNET's package declares the agent as an optional dependency. Phones are client work for a later phase; when it starts, it applies the same split inside the ZTNET app.
 - **Compatibility.** Before 1.0.0 there is none: a ZTNET release names the Headquarter agent release it bundles, and the agent states its protocol version when it enrolls (#19). No shims or older-version paths.
 - **Footprint.** The router budget is measured for the agent alone (#18, #14) and for the agent beside the network component (host39/ztnet#15). If the pair does not fit the smallest router class, the bundle is not offered there; the agent alone still is.
@@ -61,4 +62,5 @@ Two programs, one optional bundle, one owner for each:
 
 - [Product requirements](../product/requirements.md), device component and router sections
 - [Multi-node architecture](../multi-node-architecture.md), core agent plus capability modules
+- Bundle work: #105 (network status field), host39/ztnet#27 (Linux bundle), host39/ztnet#28 (OpenWrt bundle)
 - Issues #5, #18, #19, #20, #21, #23, #25, and host39/ztnet#3, host39/ztnet#5, host39/ztnet#15
