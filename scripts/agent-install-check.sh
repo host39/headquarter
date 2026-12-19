@@ -43,9 +43,13 @@ printf '{"hub": "127.0.0.1:9"}\n' | install -m 0640 -g headquarter-agent /dev/st
 [[ "$(sudo -u headquarter-agent headquarter-agent status)" == "Not enrolled" ]]
 # Not enrolled, so the unit's condition keeps it from starting.
 systemctl start "$unit"
-! systemctl is-active --quiet "$unit"
+if systemctl is-active --quiet "$unit"; then exit 1; fi
 
-systemd-analyze verify "$unit"
+systemd-analyze verify "$unit" headquarter-agent-update.service headquarter-agent-update.path
+# The updater (#31) waits for a request; without one it does not run.
+systemctl is-enabled --quiet headquarter-agent-update.path
+systemctl is-active --quiet headquarter-agent-update.path
+if systemctl is-active --quiet headquarter-agent-update.service; then exit 1; fi
 exposure=$(systemd-analyze security "$unit" | sed -n 's/.*exposure level for .*: \([0-9.]*\).*/\1/p')
 echo "Exposure $exposure (budget $budget)"
 awk -v value="$exposure" -v budget="$budget" 'BEGIN { exit !(value != "" && value <= budget) }'
@@ -80,14 +84,19 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 packaging="$ROOT/apps/agent/packaging/linux"
 dpkg-deb --fsys-tarfile "$deb" | tar -xO ./usr/bin/headquarter-agent > "$tarball/headquarter-agent"
 chmod 0755 "$tarball/headquarter-agent"
-cp "$packaging/install.sh" "$packaging/headquarter-agent.service" "$packaging/sysusers.conf" \
-  "$packaging/tmpfiles.conf" "$tarball/"
+cp "$packaging/install.sh" "$packaging/headquarter-agent.service" \
+  "$packaging/headquarter-agent-update.service" "$packaging/headquarter-agent-update.path" \
+  "$packaging/sysusers.conf" "$packaging/tmpfiles.conf" "$tarball/"
 "$tarball/install.sh"
 [[ "$(stat -c '%a %U %G' /var/lib/headquarter-agent)" == "700 headquarter-agent headquarter-agent" ]]
 grep -qx 'ExecStart=/usr/local/bin/headquarter-agent run' \
   /usr/local/lib/systemd/system/headquarter-agent.service
-systemd-analyze verify "$unit"
+grep -qx 'ExecStart=/usr/local/bin/headquarter-agent update-apply' \
+  /usr/local/lib/systemd/system/headquarter-agent-update.service
+systemctl is-enabled --quiet headquarter-agent-update.path
+systemd-analyze verify "$unit" headquarter-agent-update.service headquarter-agent-update.path
 "$tarball/install.sh" --uninstall
 [[ ! -e /usr/local/bin/headquarter-agent && ! -e /usr/local/lib/systemd/system/$unit ]]
+[[ ! -e /usr/local/lib/systemd/system/headquarter-agent-update.path ]]
 rm -rf /etc/headquarter-agent /var/lib/headquarter-agent
 echo "Install check passed"
