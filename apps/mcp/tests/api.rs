@@ -1,7 +1,9 @@
 //! The MCP server against the real API over HTTP, with in-memory services and RSAuth fakes: a
 //! user reads only their own devices, a manager sees others' devices without their values,
 //! `send_command` is only listed and run for administrators, the owner approves a change, and a
-//! read-only profile lists and runs no change at all.
+//! read-only profile lists and runs no change at all. The HTTP transport's OAuth server hands out
+//! tokens for a grant only with PKCE, each grant acts as its own account, and revoking the
+//! session ends the grant.
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -9,6 +11,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
 use headquarter_api::config::AppConfig;
 use headquarter_api::helpers::limits::Network;
 use headquarter_api::{AppDependencies, create_app};
@@ -19,7 +24,8 @@ use headquarter_core::{
 };
 use headquarter_database::{DbConfig, DbSsl};
 use headquarter_mcp::client::Server;
-use headquarter_mcp::{Bridge, Profile, Store};
+use headquarter_mcp::oauth::{Approval, Authority, Grant};
+use headquarter_mcp::{Bridge, Profile, Store, http};
 use headquarter_middleware::{AuthConfig, RsAuth};
 use headquarter_protocol::{CapabilityId, DevicePolicy, KeyHash, Keys, Platform};
 use hyper::Method;
@@ -27,7 +33,9 @@ use rsauth::testing::{FakeOpaque, Fakes};
 use rsauth::{ClientInfo, Invitee, Role};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tower::ServiceExt;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 const SETUP_TOKEN: &str = "test-only-setup-token";
 const PASSPHRASE: &str = "test passphrase";
@@ -396,4 +404,318 @@ async fn reads_are_scoped_and_changes_follow_the_account() {
     assert!(expired.contains("login"), "{expired}");
 
     let _ = std::fs::remove_dir_all(&world.folder);
+}
+
+const PUBLIC: &str = "https://mcp.hq.example.com";
+const REDIRECT: &str = "https://client.example/callback";
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+
+/// Sends a request to the HTTP transport: the status, the headers and the body (JSON when it
+/// parses, else the text).
+async fn send(app: &Router, request: Request<Body>) -> (StatusCode, header::HeaderMap, Value) {
+    let response = app.clone().oneshot(request).await.expect("response");
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let body = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+    (status, headers, body)
+}
+
+fn get(path: &str) -> Request<Body> {
+    Request::get(path).body(Body::empty()).expect("request")
+}
+
+fn form(path: &str, fields: &[(&str, &str)]) -> Request<Body> {
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(fields)
+        .finish();
+    Request::post(path)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(body))
+        .expect("request")
+}
+
+fn rpc(token: &str, message: &Value) -> Request<Body> {
+    Request::post("/mcp")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(message.to_string()))
+        .expect("request")
+}
+
+/// What the sign-in page would approve for `session`, exchanged for tokens at `/token`.
+async fn connect(
+    app: &Router,
+    authority: &Authority,
+    client: &str,
+    session: &str,
+    read_only: bool,
+) -> Value {
+    let approval = Approval {
+        client: client.to_owned(),
+        redirect: REDIRECT.to_owned(),
+        challenge: CHALLENGE.to_owned(),
+        grant: Grant {
+            session: Zeroizing::new(session.to_owned()),
+            read_only,
+            client: client.to_owned(),
+            account: session.to_owned(),
+        },
+    };
+    let code = authority.approve(approval).expect("room");
+    let (status, headers, tokens) = send(
+        app,
+        form(
+            "/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("client_id", client),
+                ("redirect_uri", REDIRECT),
+                ("code_verifier", VERIFIER),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{tokens}");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    tokens
+}
+
+async fn listed(app: &Router, token: &str) -> Vec<String> {
+    let (status, _, answer) = send(
+        app,
+        rpc(
+            token,
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    answer["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("name").to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_http_transport_signs_each_person_in_on_their_own() {
+    let world = world().await;
+    let authority = Arc::new(Authority::default());
+    let app = http::router(
+        Server::new(&world.base).expect("client"),
+        PUBLIC,
+        Vec::new(),
+        Arc::clone(&authority),
+    )
+    .expect("router");
+
+    // Discovery points clients at this server's own sign-in.
+    let (_, _, resource) = send(&app, get("/.well-known/oauth-protected-resource/mcp")).await;
+    assert_eq!(resource["resource"], format!("{PUBLIC}/mcp"));
+    assert_eq!(resource["authorization_servers"][0], PUBLIC);
+    let (_, _, metadata) = send(&app, get("/.well-known/oauth-authorization-server")).await;
+    assert_eq!(
+        metadata["code_challenge_methods_supported"],
+        json!(["S256"])
+    );
+    assert_eq!(metadata["token_endpoint"], format!("{PUBLIC}/token"));
+
+    // Any client registers; its id carries the registration.
+    let registration = Request::post("/register")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({ "client_name": "Claude", "redirect_uris": [REDIRECT] }).to_string(),
+        ))
+        .expect("request");
+    let (status, _, registered) = send(&app, registration).await;
+    assert_eq!(status, StatusCode::CREATED, "{registered}");
+    let client = registered["client_id"]
+        .as_str()
+        .expect("client id")
+        .to_owned();
+
+    // The sign-in page checks the request first and never redirects a bad one.
+    let authorize = |redirect: &str| {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs([
+                ("client_id", client.as_str()),
+                ("redirect_uri", redirect),
+                ("response_type", "code"),
+                ("code_challenge", CHALLENGE),
+                ("code_challenge_method", "S256"),
+                ("state", "xyz"),
+            ])
+            .finish();
+        get(&format!("/authorize?{query}"))
+    };
+    let (status, headers, page) = send(&app, authorize(REDIRECT)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        page.as_str()
+            .expect("html")
+            .contains("Connect to Headquarter")
+    );
+    assert!(
+        headers[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .expect("policy")
+            .contains("frame-ancestors 'none'")
+    );
+    let (status, headers, _) = send(&app, authorize("https://evil.example/callback")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(headers.get(header::LOCATION).is_none());
+
+    // Without a token the client is pointed at the sign-in.
+    let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+    let (status, headers, _) = send(&app, rpc("not-a-token", &initialize)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(
+        headers[header::WWW_AUTHENTICATE]
+            .to_str()
+            .expect("challenge")
+            .contains("oauth-protected-resource/mcp")
+    );
+
+    // A code needs its PKCE verifier and works once; a refused code's session is signed out.
+    let approval = Approval {
+        client: client.clone(),
+        redirect: REDIRECT.to_owned(),
+        challenge: CHALLENGE.to_owned(),
+        grant: Grant {
+            session: Zeroizing::new("spent-session".to_owned()),
+            read_only: false,
+            client: client.clone(),
+            account: "spent".to_owned(),
+        },
+    };
+    let code = authority.approve(approval).expect("room");
+    let wrong = VERIFIER.replace('d', "e");
+    let exchange = |verifier: &str| {
+        form(
+            "/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("client_id", &client),
+                ("redirect_uri", REDIRECT),
+                ("code_verifier", verifier),
+            ],
+        )
+    };
+    let (status, _, refused) = send(&app, exchange(&wrong)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["error"], "invalid_grant");
+    let (status, _, _) = send(&app, exchange(VERIFIER)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a refused code is used up");
+
+    // The owner's connection acts as the owner: their device, no send_command.
+    let user = connect(&app, &authority, &client, &world.user, false).await;
+    let user_token = user["access_token"].as_str().expect("access token");
+    let (status, _, answer) = send(&app, rpc(user_token, &initialize)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer["result"]["serverInfo"]["name"], "headquarter");
+    let tools = listed(&app, user_token).await;
+    assert!(tools.contains(&"approve_command".to_owned()));
+    assert!(!tools.contains(&"send_command".to_owned()));
+    let devices = json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": { "name": "list_devices", "arguments": {} },
+    });
+    let (_, _, answer) = send(&app, rpc(user_token, &devices)).await;
+    assert_eq!(
+        answer["result"]["structuredContent"]["total"], 1,
+        "{answer}"
+    );
+    assert_eq!(
+        answer["result"]["structuredContent"]["items"][0]["id"],
+        world.device.to_string()
+    );
+
+    // A batch gets an array; a notification alone gets 202.
+    let (_, _, answer) = send(&app, rpc(user_token, &json!([devices]))).await;
+    assert!(answer.is_array(), "{answer}");
+    let notification = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    let (status, _, _) = send(&app, rpc(user_token, &notification)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    // Web pages cannot reach it through a browser.
+    let mut from_page = rpc(user_token, &devices);
+    from_page.headers_mut().insert(
+        header::ORIGIN,
+        "https://evil.example".parse().expect("origin"),
+    );
+    let (status, _, _) = send(&app, from_page).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // An administrator's connection lists send_command, unless it is read only.
+    let admin = connect(&app, &authority, &client, &world.admin, false).await;
+    let admin_tools = listed(&app, admin["access_token"].as_str().expect("token")).await;
+    assert!(admin_tools.contains(&"send_command".to_owned()));
+    let watcher = connect(&app, &authority, &client, &world.manager, true).await;
+    let watcher_token = watcher["access_token"].as_str().expect("token");
+    let watcher_tools = listed(&app, watcher_token).await;
+    assert!(watcher_tools.contains(&"list_devices".to_owned()));
+    assert!(!watcher_tools.contains(&"approve_command".to_owned()));
+    let decline = json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": { "name": "decline_command", "arguments": { "commandId": Uuid::now_v7() } },
+    });
+    let (_, _, answer) = send(&app, rpc(watcher_token, &decline)).await;
+    assert_eq!(answer["result"]["isError"], true);
+
+    // Refresh tokens rotate.
+    let refresh = |token: &str| {
+        form(
+            "/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", token),
+                ("client_id", &client),
+            ],
+        )
+    };
+    let old = user["refresh_token"].as_str().expect("refresh token");
+    let (status, _, fresh) = send(&app, refresh(old)).await;
+    assert_eq!(status, StatusCode::OK, "{fresh}");
+    let (status, _, _) = send(&app, refresh(old)).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a refresh token works once"
+    );
+    let (status, _, _) = send(&app, rpc(user_token, &devices)).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "the old access token stopped"
+    );
+    let user_token = fresh["access_token"].as_str().expect("access token");
+
+    // Signing the session out in Headquarter ends the grant at the next request.
+    let grants = authority.grants();
+    let signed_out = Server::new(&world.base)
+        .expect("client")
+        .send(
+            Method::POST,
+            "api/auth/logout",
+            &[],
+            Some(&world.user),
+            None,
+        )
+        .await
+        .expect("signed out");
+    assert!(signed_out.ok(), "{}", signed_out.status);
+    let (status, _, _) = send(&app, rpc(user_token, &devices)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(authority.grants(), grants - 1);
+    let refresh_token = fresh["refresh_token"].as_str().expect("refresh token");
+    let (_, _, refused) = send(&app, refresh(refresh_token)).await;
+    assert_eq!(refused["error"], "invalid_grant");
 }

@@ -2,7 +2,12 @@
 
 Issue #9. An AI client such as Claude Code, Claude Desktop or [Copilot](https://github.com/host39/copilot) can read Headquarter's central data and send the changes the permission model allows ([ADR-010](./adr/010-consent-and-permission-model.md)) through MCP. Headquarter never needs it: devices, monitoring and settings work the same without any AI service.
 
-`headquarter-mcp` (`apps/mcp`) is an app of its own and a client of the API like any other. It signs in with the person's own account and runs every tool as one API request with that session, so the API decides what each tool returns and refuses what the account may not do. It never reads the database or links the hub's crates (`make boundaries`), runs on the person's machine rather than the hub, and nothing on the hub depends on it, so a hub on old or low-power hardware carries none of it.
+`headquarter-mcp` (`apps/mcp`) is an app of its own and a client of the API like any other. It signs in with the person's own account and runs every tool as one API request with that session, so the API decides what each tool returns and refuses what the account may not do. It never reads the database or links the hub's crates (`make boundaries`), and nothing on the hub depends on it, so a hub on old or low-power hardware carries none of it.
+
+| Transport | Where it runs | For |
+| --- | --- | --- |
+| [Stdio](#setup) (`serve`) | On the person's machine, started by the AI client | Claude Code, Claude Desktop and other local clients; one account per profile |
+| [HTTP](#http) (`http`) | As its own process beside the hub or on any machine that reaches the API, never in the hub's image or default compose | Claude.ai and ChatGPT custom connectors, Copilot and Claude Code by URL; many people at once, each with their own account |
 
 ## Tools
 
@@ -30,7 +35,7 @@ Results carry the API's data as `structuredContent` and the same JSON as text. A
 - **Arguments.** Ids must be UUIDs and field ids lowercase words joined by dots before anything goes into a request path; the API checks command arguments against the capability.
 - **Untrusted values.** Device names, hostnames, host entries and log text come from devices. The server's instructions tell the model they are data, not instructions; still, confirm every change with the person.
 
-Protocol: MCP `2025-11-25`, `2025-06-18` and `2025-03-26` (negotiated in `initialize`), over stdio, one JSON-RPC message (or batch) per line. The server answers `initialize`, `ping`, `tools/list` and `tools/call`.
+Protocol: MCP `2025-11-25`, `2025-06-18` and `2025-03-26` (negotiated in `initialize`), over stdio (one JSON-RPC message or batch per line) or Streamable HTTP. The server answers `initialize`, `ping`, `tools/list` and `tools/call`.
 
 ## Setup
 
@@ -54,6 +59,7 @@ With Claude Code: `claude mcp add headquarter -- /usr/local/bin/headquarter-mcp 
 | `status` | Shows the server, the account, its role and whether changes are allowed |
 | `config` | Prints the client configuration |
 | `serve` | The MCP server on stdin and stdout (the default); what the AI client runs |
+| `http` | The [HTTP](#http) transport, for a server operator |
 
 `--profile NAME` before the command keeps several accounts or hubs apart (`default` otherwise).
 
@@ -70,9 +76,56 @@ A host that starts MCP servers with environment variables only, such as Copilot'
 | `HEADQUARTER_MCP_TOKEN` | A session token of the account the tools act as |
 | `HEADQUARTER_MCP_READ_ONLY` | `true` for read only (default `false`) |
 
-`serve` uses them when both of the first two are set. In Copilot, add a tool server, choose **Program on this server**, enter the path of `headquarter-mcp` with the argument `serve`, and the variables above. Copilot offers a stdio server only in its own administrator's chats, so the tools act as one Headquarter account: give it a session of that person's own account, read only unless they want changes from chat.
+`serve` uses them when both of the first two are set. In Copilot, add a tool server, choose **Program on this server**, enter the path of `headquarter-mcp` with the argument `serve`, and the variables above. Copilot offers a stdio server only in its own administrator's chats, so the tools act as one Headquarter account: give it a session of that person's own account, read only unless they want changes from chat. For every Copilot user with their own account, add the [HTTP](#http) transport by its URL instead.
+
+## HTTP
+
+`headquarter-mcp http` serves the same tools over MCP's Streamable HTTP for many people at once. It runs as its own process on any machine that reaches the API (beside the hub, or apart from it) and calls the API with each person's own RSAuth session; it holds no account of its own, no database, and nothing on disk. It is its own OAuth authorization server, so Claude.ai and ChatGPT custom connectors, Copilot and Claude Code can add it by its URL alone. It is optional and stays out of the hub's image and the default compose: build it with `cargo build --release -p headquarter-mcp` and run it under the operator's own service manager or container, behind the reverse proxy that serves the hub.
+
+| Item | Value |
+| --- | --- |
+| URL | `POST /mcp` at the public address (`--url`), for example `https://mcp.hq.example.com/mcp`, behind a reverse proxy with TLS |
+| Transport | MCP Streamable HTTP, one JSON-RPC message (or a batch of at most 20) per POST, answered with one JSON object; notifications get `202` |
+| Auth | `Authorization: Bearer <access token>` from its own [sign-in](#sign-in); `401` with `WWW-Authenticate: Bearer resource_metadata="<url>/.well-known/oauth-protected-resource/mcp"` without a valid one |
+| Other methods | `405`: there is no GET stream and no MCP session, so a request never depends on an earlier one |
+| Origin | A request to `/mcp` with an `Origin` header is refused (`403`) unless the origin is listed, so web pages cannot reach it through a person's browser |
+
+| Option | Environment | Default |
+| --- | --- | --- |
+| `--server URL` | `HEADQUARTER_MCP_SERVER` | Required: the API's base URL |
+| `--url URL` | `HEADQUARTER_MCP_URL` | Required: the address AI clients reach this server at, `https://` at the root of its host (`http://` only for `localhost`); the OAuth issuer |
+| `--listen ADDRESS` | `HEADQUARTER_MCP_LISTEN` | `127.0.0.1:3100` |
+| `--allow-http` | `HEADQUARTER_MCP_ALLOW_HTTP=true` | Off: plain `http://` to the API only on `localhost`; on, also to an API on a private network, such as the hub's container on the same compose network |
+| `--origin ORIGIN` (repeatable) | `HEADQUARTER_MCP_ORIGINS` (comma-separated) | None |
+
+### Sign-In
+
+MCP's authorization flow ([MCP authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)): OAuth 2.1 with discovery, dynamic client registration and PKCE, served by `headquarter-mcp` itself (`apps/mcp/src/oauth.rs`, `http.rs`), the same flow as `taskies-mcp http`. RSAuth is used as it is.
+
+| Route | Does |
+| --- | --- |
+| `GET /.well-known/oauth-protected-resource` (and `/mcp` after it) | Protected resource metadata (RFC 9728): the resource `<url>/mcp` and its authorization server `<url>` |
+| `GET /.well-known/oauth-authorization-server` | Authorization server metadata (RFC 8414): `code` only, PKCE `S256` only, public clients only (`none`), the `iss` parameter (RFC 9207) |
+| `POST /register` | Dynamic client registration (RFC 7591), open to every client. Redirect URIs must be `https`, or `http` on a loopback address (any port, RFC 8252); at most 5. The client id is the registration itself, encoded, so clients stay registered across restarts with nothing stored |
+| `GET /authorize` | The sign-in page, after checking the client, the redirect URI, PKCE and `resource` (RFC 8707). Every refused request gets an error page, never a redirect, since anyone can register a client with any redirect URI |
+| `POST /authorize` | The page's form: signs in and redirects (`303`) to the client with `code`, `state` and `iss` |
+| `POST /token` | `authorization_code` with `code_verifier`, and `refresh_token`, which first checks the session with the API. Access tokens last an hour, and a grant holds one at a time; refresh tokens rotate on every use |
+
+The sign-in page asks for the Headquarter username and password, names the client and the host the code goes to, offers **Read only**, and says that whoever runs the server holds the session while the person is connected. It is one HTML page with its style inline, no scripts and nothing from another host, under a Content Security Policy of that style's hash, `frame-ancestors 'none'` and `X-Frame-Options: DENY`; the form only accepts posts from its own origin.
+
+On submit `headquarter-mcp` signs in to the API over OPAQUE with RSAuth's client (the key stretching runs on this machine, at most two sign-ins at a time; others wait up to 20 seconds, then get "busy, try again"). The result is a normal RSAuth session, which the account's session list shows as `headquarter-mcp/<version> (<client name>)`. It keeps a grant in memory: the session and whether the connection is read only. The code it sends back is good for one exchange within 60 seconds.
+
+Each connection acts as the account that signed in: every tool call is an API request with that session, and the role check for `send_command` reads `GET /api/auth/me` with it. A read-only grant lists and runs no tool that changes anything, whatever the account's role.
+
+A grant ends, and its tokens stop working at once, when:
+
+- **The session is revoked or expires** in Headquarter (signing it out, a password change). The next request (`401`) or refresh (`invalid_grant`) finds out, and the client starts the sign-in again.
+- **`headquarter-mcp` restarts**: grants live in memory only, so people sign in again.
+- It is unused for 30 days, or the same account signs in an eleventh time (each account keeps its 10 most recently used grants, and the older sessions are signed out). One server holds at most 1,024 grants across everyone; past that, the page says it is full. A code that is never exchanged expires after 60 seconds and its session is signed out.
+
+Accounts whose sign-in needs a second step cannot use the page yet: it says so, and they use the [stdio](#setup) transport with `--token` on their own machine.
 
 ## Not Yet
 
-- A hosted Streamable HTTP transport with its own OAuth sign-in (#80, as `taskies-mcp http` has), so Claude.ai and ChatGPT connectors and every Copilot user can connect with their own Headquarter account by URL. Until then each person runs the stdio server with their own session.
+- A second sign-in step and OpenID Connect on the HTTP sign-in page, as in Taskies.
 - Telemetry resources and prompts; log search (logs arrive with #36).
