@@ -17,11 +17,11 @@ headquarter-agent --version
 - `status` prints the device id, key fingerprint, hub, settings version and report interval.
 - `sample` prints, as JSON, what the collectors read on this machine within the device policy, and the allowed fields it has no source for. It does not contact the hub and needs no enrollment, so a device owner can see what the agent would share before enrolling. The owner policy on the hub can narrow it further.
 
-The config path defaults to `/etc/headquarter-agent/config.json`. Logs go to standard error as `LEVEL key field=value` lines; systemd and procd add the time. Secrets (the token secret, private keys) are never logged.
+The config path defaults to `/etc/headquarter-agent/config.json`, and to `/etc/config/headquarter-agent` on OpenWrt (see OpenWrt Package). Logs go to standard error as `LEVEL key field=value` lines; systemd and procd add the time. Secrets (the token secret, private keys) are never logged.
 
 ## Config File
 
-JSON, owned by root and readable by the agent's group (`root:headquarter-agent`, mode `0640`, see Linux Packages). Only `hub` is required. Unknown keys and unknown field or capability ids are refused, so a typo cannot widen or silently narrow the policy.
+JSON on Linux, UCI on OpenWrt (below). The JSON file is owned by root and readable by the agent's group (`root:headquarter-agent`, mode `0640`, see Linux Packages). Only `hub` is required. Unknown keys and unknown field or capability ids are refused, so a typo cannot widen or silently narrow the policy.
 
 ```json
 {
@@ -43,13 +43,23 @@ JSON, owned by root and readable by the agent's group (`root:headquarter-agent`,
 | `hub` | required | The hub's device listener, `host:port` (an `https://` prefix is accepted). A name is resolved on every connect |
 | `source` | none | Local address the connection leaves from |
 | `interface` | none | Interface the connection leaves through (`SO_BINDTODEVICE`, needs `CAP_NET_RAW` only before Linux 5.7) |
-| `state` | `/var/lib/headquarter-agent` | State directory, created with mode `0700` |
+| `state` | `/var/lib/headquarter-agent`; `/etc/headquarter-agent` on OpenWrt, where `/var` is in RAM | State directory, created with mode `0700` |
 | `interval` | none | Shortest report interval in seconds this device accepts (60 to 86400); a longer interval set by the owner applies as set |
 | `fields` | every field of the platform | Fields this device allows (the device policy) |
 | `capabilities` | none | Write capabilities this device allows |
 | `read_only` | `false` | No capability runs, whatever `capabilities` lists |
 | `buffer` | 64 KiB on OpenWrt, 1 MiB elsewhere | Offline buffer cap in bytes (at least 4096) |
 | `log` | `info` | `error`, `warn`, `info` or `debug` |
+
+On OpenWrt the same keys live in one `config agent` section of `/etc/config/headquarter-agent`, so `uci set` and LuCI can edit it: `option` for each single value (`read_only` takes `0` or `1`), `list field` for each entry of `fields` and `list capability` for each entry of `capabilities`. Unknown options are refused there too.
+
+```text
+config agent 'agent'
+ option hub '192.168.1.10:3443'
+ option interface 'wg0'
+ list field 'device.hostname'
+ list field 'router.leases'
+```
 
 The device policy sent to the hub is what the config allows and the build can serve: a field no compiled module collects, or a capability no compiled module carries out, is left out, so the portal never offers a switch the device cannot honour. Allowed fields this machine has no source for are sent as `unavailable` (see Capability Modules).
 
@@ -61,7 +71,7 @@ The device policy sent to the hub is what the config allows and the build can se
 | `key.next.der` | The next key during a rotation, until the hub accepts it |
 | `state.json` | Device id, accepted hub key pins, and the last settings with the owner policy |
 
-Files are replaced by writing a temporary file and renaming it, so a crash leaves the old or the new content. On OpenWrt the package keeps this directory across `sysupgrade` (#14).
+Files are replaced by writing a temporary file and renaming it, so a crash leaves the old or the new content. On OpenWrt the package keeps this directory across `sysupgrade` (`keep.d`).
 
 ## How It Works
 
@@ -83,12 +93,13 @@ A module implements `Collector` (reads catalog fields) or `Actuator` (carries ou
 | `health` (default) | `modules::health` | `health.cpu` (busy share of `/proc/stat` since the last sample), `health.memory` (`MemTotal` less `MemAvailable`), `health.load`, `health.disk` (per mount point of local filesystems, first mount of each source, `statvfs` through rustix), `health.temperature` (hwmon inputs keyed by sensor and label, else thermal zones), `health.battery` (system batteries only, averaged) |
 | `network` (default) | `modules::network`, `netlink` | `net.addresses` (one rtnetlink address dump; kind `wireguard`, `tailscale` or `local`; loopback and IPv6 link-local left out), `net.dns` (`/etc/resolv.conf`, or the upstream servers of systemd-resolved or OpenWrt's dnsmasq when it lists only local resolvers) |
 | `apps` (default) | `modules::apps` | `apps.host39`: installed packages in the dpkg or apk database whose homepage is under `github.com/host39/` |
+| `router` (default) | `modules::router`, `uci`, `wireguard` | OpenWrt only: `router.leases` (dnsmasq's lease file and odhcpd's, at the `leasefile` their UCI sections name; one row per address with MAC and hostname), `router.hosts` (`host` and `domain` sections of `/etc/config/dhcp` with a name and an address), `router.routes` (the main table from `/proc/net/route` and `/proc/net/ipv6_route`; rejected, local, loopback, link-local and multicast routes left out), `router.peers` (each WireGuard interface's peers over generic netlink: public key, endpoint, last handshake in Unix seconds; private and preshared keys are never parsed, and the buffer is zeroed), `router.firewall` (each zone's input, output and forward policy from `/etc/config/firewall`) |
 
 Collectors start no process and read under a root directory (`/` in the binary, a fixture tree under `fixtures/` in tests). Disk use covers ext2/3/4, xfs, btrfs, zfs, f2fs, vfat, exFAT, NTFS, jffs2 and ubifs; tmpfs, squashfs, overlays and network filesystems are left out, so a hung NFS mount cannot block the agent's thread. Temperatures outside -60 to 200 °C come from absent sensors and are dropped.
 
 **Unavailable, not guessed.** At start each collector reports the fields this machine has no source for: no system battery (peripheral batteries with scope `Device` do not count), no sensors, no `MemAvailable` (kernels before 3.14), no os-release, no model, no resolv.conf, no package database. They go to the hub in the device policy's `unavailable` list and show as Unavailable there; the owner cannot switch them on. A value that cannot be read at one moment (no CPU time passed, a file briefly missing) is left out of that sample, and the hub marks the old value stale. Packages for #13 and #14 must set their homepage to `https://github.com/host39/<repository>` to be listed under `apps.host39`.
 
-The OpenWrt modules (#14, #30), containers (#37) and `agent.update` (#31) add their own modules.
+UCI files are read as committed under `/etc/config`, never through a `uci` or `ubus` process; uncommitted changes in `/tmp/.uci` are not seen. The issue's planning note said WireGuard through ubus; the kernel's generic netlink family is what `wg show` itself asks, needs no rpcd plugin, and keeps the rule that collectors start no process. The OpenWrt write actions (#30), containers (#37) and `agent.update` (#31) add their own modules.
 
 ## Measurements
 
@@ -141,7 +152,7 @@ Before the first release the owner sets up the key (ADR-012 leaves the choice be
 2. Commit `release.pub` as `apps/agent/release.pub`; #31 embeds it in the agent.
 3. In the repository settings, create the `release` environment with required reviewers and tag rule `v*`, and add the text of `release.key` as its secret `AGENT_RELEASE_KEY`. Keep an offline copy of the key.
 
-Releases also carry the Linux packages below; the OpenWrt `.apk` feed comes with #14 and reuses the same binaries.
+Releases also carry the Linux packages and the OpenWrt packages below, built from the same binaries.
 
 ## Linux Packages
 
@@ -183,6 +194,64 @@ On pull requests the x86_64 agent job installs the `.deb` and the tarball on the
 
 The root update unit of ADR-012 (`headquarter-agent-update.service` and its `.path` trigger) comes with `agent.update` in #31.
 
+## OpenWrt Package
+
+[ADR-012](../../docs/adr/012-agent-packaging-signing-and-updates.md) picks apk-tools 3 packages in a signed feed for OpenWrt 25.12 and later. `scripts/agent-apk.sh <version> <target> <binary> <output>` builds one package per OpenWrt package architecture of the binary's ISA, each with the same static binary, using `apk mkpkg` from a pinned Alpine 3.23 image (OpenWrt's own apk has no `mkpkg`). Packages rebuild byte for byte from the same inputs.
+
+| ISA | OpenWrt architectures |
+| --- | --- |
+| `x86_64` | `x86_64` |
+| `aarch64` | `aarch64_generic`, `aarch64_cortex-a53`, `aarch64_cortex-a72`, `aarch64_cortex-a76` |
+| `armv7` | `arm_cortex-a7_neon-vfpv4`, `arm_cortex-a7_vfpv4`, `arm_cortex-a9_vfpv3-d16`, `arm_cortex-a9_neon`, `arm_cortex-a15_neon-vfpv4` (cores with the VFP the hard-float target uses) |
+| `mipsel` | `mipsel_24kc`, `mipsel_74kc` |
+| `mips` | `mips_24kc` |
+
+| File from `packaging/openwrt` | Installed as | Purpose |
+| --- | --- | --- |
+| `headquarter-agent.init` | `/etc/init.d/headquarter-agent` | procd service: respawn after 5 seconds on a crash, `no_new_privs`, restart on a config change; does nothing until enrolled |
+| `headquarter-agent.config` | `/etc/config/headquarter-agent` (`0600`) | The UCI config and device policy |
+| `keep.d` | `/lib/upgrade/keep.d/headquarter-agent` | Keeps the config, `/etc/headquarter-agent` (key and state), the feed key and feed line across `sysupgrade` |
+| `post-install`, `post-upgrade`, `pre-deinstall` | package scripts | OpenWrt's `default_postinst` and `default_prerm`: enable and start, restart on upgrade, stop and disable on removal |
+
+The package also carries `/lib/apk/packages/headquarter-agent.list` and `.conffiles`, which those helpers and `sysupgrade` read. Signed packages (with `AGENT_APK_KEY`, an EC P-256 key) also install the feed's public key as `/etc/apk/keys/headquarter-agent.pem` and the feed line `/etc/apk/repositories.d/headquarter-agent.list`, so `apk upgrade` finds the next release. Removing the package keeps the config and the device identity; delete `/etc/headquarter-agent` to forget the device.
+
+The agent runs as root on OpenWrt: reading WireGuard peers needs `CAP_NET_ADMIN`, and the write capabilities of #30 change UCI files. A dedicated user with only `CAP_NET_ADMIN` would cover the reads but not #30, so #30 decides whether to split them.
+
+### Install
+
+```sh
+wget -O /tmp/headquarter-agent.apk <release URL>/headquarter-agent_<version>_<arch>.apk
+wget -O /etc/apk/keys/headquarter-agent.pem https://host39.github.io/headquarter/openwrt/headquarter-agent.pem
+apk add /tmp/headquarter-agent.apk                     # checks the signature against the key
+uci set headquarter-agent.agent.hub='192.168.1.10:3443' && uci commit headquarter-agent
+headquarter-agent sample                               # what this router would share
+headquarter-agent enroll < /tmp/token                  # the token from the portal
+service headquarter-agent start
+```
+
+`apk --print-arch` names the router's architecture. After a firmware upgrade with `sysupgrade`, the config, identity, feed key and feed line stay, so `apk update && apk add headquarter-agent` brings the agent back without enrolling again. Whether attended sysupgrade (`owut`, ASU) carries a package from a third-party feed into its image was not tested; if the agent is gone afterwards, the same two commands restore it.
+
+### Feed
+
+`scripts/agent-feed.sh <packages> <feed>` puts packages into `<feed>/25.12/<arch>/`, keeps the two newest versions per architecture, and writes a `packages.adb` index signed with the same key (`apk mkndx`, which also refuses a package not signed by it). The release workflow builds the feed from the new release and the previous one and deploys it to GitHub Pages at `https://host39.github.io/headquarter/openwrt/`.
+
+Before the first release the owner adds a second secret to the `release` environment, `AGENT_APK_KEY`, made with `openssl ecparam -name prime256v1 -genkey -noout -out feed.key`, and sets the repository's Pages source to GitHub Actions. The release fails at Assemble without the key.
+
+### Checks and Measurements
+
+`scripts/agent-openwrt-check.sh <apk>` installs an `x86_64` or `mips_24kc` package in the matching `openwrt/rootfs` 25.12 image (`mips_24kc` under QEMU): files and modes, the service enabled but not started before enrollment, `status` and `sample` reading the UCI config (a typo refused, only listed fields reported, a DHCP host and a lease found), an upgrade that keeps a changed config, and a removal that keeps the identity. As root on a kernel with WireGuard it also reads the peers of a throwaway interface from the container. The x86_64 and mips agent jobs run it on pull requests.
+
+Measured on 2026-12-19 with that script and the release build of this change:
+
+| Target | Binary | `.apk` download | Installed | Binary on a JFFS2 overlay (zlib per 4 KiB page, estimated) |
+| --- | --- | --- | --- | --- |
+| `mips_24kc` | 1858 KiB | 802 KiB | 1860 KiB | about 930 KiB |
+| `x86_64` | 1942 KiB | 954 KiB | 1944 KiB | about 1090 KiB |
+
+`sample` on x86_64 inside the OpenWrt root file system peaked at 1.1 MiB (`VmHWM`), one thread. The mips figure under QEMU (7.3 MiB) counts the emulator and is not the router's.
+
+Not measured: anything on real router hardware. Routing throughput with WireGuard running beside the agent, RAM on a 32-bit router, boot entropy waits, the real overlay use on JFFS2 or UBIFS, and `sysupgrade` itself still need one ath79 or MT7621 router and one ARM router; the acceptance check of #14 stays open until then.
+
 ## Tests
 
-`cargo test -p headquarter-agent` runs the unit tests and `tests/hub.rs`, which starts the hub's real device listener on in-memory services and drives the agent through enrollment (a wrong pin first), approval, a report, a hub restart on the same port, a device key rotation, and revocation. The collectors are tested against fixture trees of `/proc`, `/sys` and `/etc` in `fixtures/`: `laptop` (Debian with a battery, a wireless mouse battery, CPU and NVMe sensors, WireGuard and Tailscale behind systemd-resolved), `router` (OpenWrt 25.12 with dnsmasq, a thermal zone and apk) and `server` (a bare machine missing most sources). Each also reads the real machine once.
+`cargo test -p headquarter-agent` runs the unit tests and `tests/hub.rs`, which starts the hub's real device listener on in-memory services and drives the agent through enrollment (a wrong pin first), approval, a report, a hub restart on the same port, a device key rotation, and revocation. The collectors are tested against fixture trees of `/proc`, `/sys` and `/etc` in `fixtures/`: `laptop` (Debian with a battery, a wireless mouse battery, CPU and NVMe sensors, WireGuard and Tailscale behind systemd-resolved), `router` (OpenWrt 25.12 with dnsmasq and odhcpd leases, UCI DHCP and firewall config, IPv4 and IPv6 routes, a WireGuard interface, a thermal zone and apk) and `server` (a bare machine missing most sources). Each also reads the real machine once.

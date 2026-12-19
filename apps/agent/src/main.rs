@@ -46,7 +46,7 @@ fn main() -> ExitCode {
 }
 
 fn arguments(mut words: impl Iterator<Item = String>) -> Result<(PathBuf, Command), String> {
-    let mut config = PathBuf::from(headquarter_agent::config::PATH);
+    let mut config = headquarter_agent::config::path();
     let mut command = None;
     let mut token_file = None;
     while let Some(word) = words.next() {

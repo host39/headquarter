@@ -2,6 +2,10 @@
 //! how to reach it, and the device policy: the ceiling of what the agent may ever collect and run
 //! ([ADR-010], "Where the Policy Lives"). The hub can narrow it, never widen it.
 //!
+//! The file is JSON on Linux and UCI on OpenWrt (`/etc/config/headquarter-agent`, one
+//! `config agent` section), so `uci set` and LuCI can edit it. Both read into the same struct
+//! with the same checks.
+//!
 //! [ADR-010]: https://github.com/host39/headquarter/blob/main/docs/adr/010-consent-and-permission-model.md
 
 use std::collections::BTreeSet;
@@ -16,9 +20,17 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::log::Verbosity;
+use crate::system::platform;
+use crate::uci;
 
-/// Where the agent looks for its config unless `--config` names another file.
-pub const PATH: &str = "/etc/headquarter-agent/config.json";
+/// Where the agent looks for its config unless `--config` names another file: the UCI file on
+/// OpenWrt, the JSON file elsewhere.
+pub fn path() -> PathBuf {
+    PathBuf::from(match platform() {
+        Platform::OpenWrt => "/etc/config/headquarter-agent",
+        Platform::Linux => "/etc/headquarter-agent/config.json",
+    })
+}
 
 /// Smallest offline buffer the config may set.
 const MIN_BUFFER: usize = 4 * 1024;
@@ -59,8 +71,13 @@ pub struct Config {
     pub log: Verbosity,
 }
 
+/// `/var/lib/headquarter-agent`, or `/etc/headquarter-agent` on OpenWrt, where `/var` is in RAM
+/// and only `/etc` survives a reboot (and, through `keep.d`, a sysupgrade).
 fn state() -> PathBuf {
-    PathBuf::from("/var/lib/headquarter-agent")
+    PathBuf::from(match platform() {
+        Platform::OpenWrt => "/etc/headquarter-agent",
+        Platform::Linux => "/var/lib/headquarter-agent",
+    })
 }
 
 #[derive(Debug, Error)]
@@ -72,6 +89,8 @@ pub enum ConfigError {
         path: PathBuf,
         error: serde_json::Error,
     },
+    #[error("agent.config.invalid {path}: line {line}")]
+    Uci { path: PathBuf, line: usize },
     #[error("agent.config.invalid {0}")]
     Value(&'static str),
 }
@@ -83,7 +102,16 @@ impl Config {
             path: path.to_owned(),
             error,
         })?;
-        let config: Self = serde_json::from_str(&text).map_err(|error| ConfigError::Parse {
+        let parsed = if text.trim_start().starts_with('{') {
+            serde_json::from_str(&text)
+        } else {
+            let json = from_uci(&text).map_err(|line| ConfigError::Uci {
+                path: path.to_owned(),
+                line,
+            })?;
+            serde_json::from_value(json)
+        };
+        let config: Self = parsed.map_err(|error| ConfigError::Parse {
             path: path.to_owned(),
             error,
         })?;
@@ -146,6 +174,42 @@ impl Config {
     }
 }
 
+/// The JSON form of a UCI config: its one `config agent` section, `list field` and
+/// `list capability` as the `fields` and `capabilities` arrays, `interval` and `buffer` as
+/// numbers and `read_only` as a boolean. Any other key passes through as text, so the struct
+/// refuses it like a JSON typo. Errors carry the line number (0 for a missing or second section).
+fn from_uci(text: &str) -> Result<serde_json::Value, usize> {
+    use serde_json::Value;
+
+    let sections = uci::parse(text)?;
+    let [section] = sections.as_slice() else {
+        return Err(0);
+    };
+    if section.kind != "agent" {
+        return Err(0);
+    }
+    let mut object = serde_json::Map::new();
+    for (key, value) in &section.options {
+        let value = match key.as_str() {
+            "interval" | "buffer" => value
+                .parse::<u64>()
+                .map_or_else(|_| Value::String(value.clone()), Value::from),
+            "read_only" => Value::Bool(section.enabled(key).unwrap_or(false)),
+            _ => Value::String(value.clone()),
+        };
+        object.insert(key.clone(), value);
+    }
+    for (key, values) in &section.lists {
+        let key = match key.as_str() {
+            "field" => "fields",
+            "capability" => "capabilities",
+            other => other,
+        };
+        object.insert(key.to_owned(), Value::from(values.clone()));
+    }
+    Ok(Value::Object(object))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,6 +265,56 @@ mod tests {
             r#"{ "hub": "hub:3443", "state": "relative" }"#,
         ] {
             assert!(parse(json).is_err(), "{json}");
+        }
+    }
+
+    fn uci(text: &str) -> Result<Config, String> {
+        let json = from_uci(text).map_err(|line| format!("line {line}"))?;
+        let config: Config = serde_json::from_value(json).map_err(|error| error.to_string())?;
+        config.check().map_err(|error| error.to_string())?;
+        Ok(config)
+    }
+
+    #[test]
+    fn reads_the_uci_form() {
+        let config = uci("\
+config agent 'agent'
+\toption hub '192.168.1.10:3443'
+\toption interface 'wg0'
+\toption interval '600'
+\toption read_only '1'
+\toption state '/etc/headquarter-agent'
+\tlist field 'device.hostname'
+\tlist field 'router.leases'
+\tlist capability 'dns.servers'
+")
+        .expect("valid");
+        assert_eq!(config.address(), "192.168.1.10:3443");
+        assert_eq!(config.interval, Some(600));
+        assert!(config.read_only);
+        assert_eq!(
+            config.allowed(Platform::OpenWrt),
+            BTreeSet::from([FieldId::Hostname, FieldId::Leases])
+        );
+        assert_eq!(
+            config.capabilities,
+            BTreeSet::from([CapabilityId::DnsServers])
+        );
+        let all = uci("config agent\n option hub 'hub:3443'\n").expect("valid");
+        assert!(all.fields.is_none() && !all.read_only);
+    }
+
+    #[test]
+    fn refuses_bad_uci() {
+        for text in [
+            "config agent\n option hub 'hub:3443'\n option hubb 'x'\n",
+            "config agent\n option hub 'hub:3443'\n list field 'device.color'\n",
+            "config agent\n option hub 'hub:3443'\n option interval 'often'\n",
+            "config agent\n option hub 'hub:3443'\nconfig agent\n option hub 'b:1'\n",
+            "config other\n option hub 'hub:3443'\n",
+            "config agent\n option hub 'hub:3443\n",
+        ] {
+            assert!(uci(text).is_err(), "{text}");
         }
     }
 }

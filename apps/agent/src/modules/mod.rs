@@ -11,6 +11,8 @@ pub mod device;
 pub mod health;
 #[cfg(feature = "network")]
 pub mod network;
+#[cfg(feature = "router")]
+pub mod router;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -76,6 +78,13 @@ impl Modules {
         modules
             .collectors
             .push(Box::new(crate::modules::apps::Apps::new("/")));
+        #[cfg(feature = "router")]
+        modules
+            .collectors
+            .push(Box::new(crate::modules::router::Router::new(
+                "/",
+                crate::wireguard::peers,
+            )));
         modules
     }
 
