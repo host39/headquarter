@@ -24,6 +24,9 @@ import type { HistoryRange } from "@contracts/generated/HistoryRange";
 import type { HistorySeriesDto } from "@contracts/generated/HistorySeriesDto";
 import type { HubKeyDto } from "@contracts/generated/HubKeyDto";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
+import type { ReleaseArtifactDto } from "@contracts/generated/ReleaseArtifactDto";
+import type { ReleaseDto } from "@contracts/generated/ReleaseDto";
+import type { ReleasePackage } from "@contracts/generated/ReleasePackage";
 import type { RootResponse } from "@contracts/generated/RootResponse";
 import type { SharingCapabilityDto } from "@contracts/generated/SharingCapabilityDto";
 import type { SharingDto } from "@contracts/generated/SharingDto";
@@ -63,6 +66,9 @@ export type { HistorySeriesDto } from "@contracts/generated/HistorySeriesDto";
 export type { HubKeyDto } from "@contracts/generated/HubKeyDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
+export type { ReleaseArtifactDto } from "@contracts/generated/ReleaseArtifactDto";
+export type { ReleaseDto } from "@contracts/generated/ReleaseDto";
+export type { ReleasePackage } from "@contracts/generated/ReleasePackage";
 export type { RootResponse } from "@contracts/generated/RootResponse";
 export type { SharingCapabilityDto } from "@contracts/generated/SharingCapabilityDto";
 export type { SharingDto } from "@contracts/generated/SharingDto";
@@ -158,6 +164,7 @@ export const createdEnrollmentTokenSchema = z.object({
 export const deviceDetailsSchema = z.object({
   hostname: z.string(),
   agentVersion: z.string(),
+  needsUpdate: z.boolean(),
   address: z.string().nullable(),
   fingerprint: z.string(),
   keyRotationRequestedAt: z.iso.datetime({ offset: true }).nullable(),
@@ -188,6 +195,28 @@ export const hubKeySchema = z.object({
   nextFingerprint: z.string().nullable(),
   behind: z.array(z.uuid()),
 }) satisfies z.ZodType<HubKeyDto>;
+
+export const releasePackageSchema = z.enum([
+  "tarball",
+  "deb",
+  "apk",
+]) satisfies z.ZodType<ReleasePackage>;
+
+export const releaseArtifactSchema = z.object({
+  file: z.string(),
+  kind: releasePackageSchema,
+  isa: z.string(),
+  arch: z.string().nullable(),
+  size: z.number().int().nonnegative(),
+  mirrored: z.boolean(),
+}) satisfies z.ZodType<ReleaseArtifactDto>;
+
+export const releaseSchema = z.object({
+  version: z.string(),
+  latest: z.boolean(),
+  importedAt: z.iso.datetime({ offset: true }),
+  artifacts: z.array(releaseArtifactSchema),
+}) satisfies z.ZodType<ReleaseDto>;
 
 export const updateDeviceRequestSchema = z.strictObject({
   name: z.string().optional(),

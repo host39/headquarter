@@ -13,6 +13,7 @@ pub mod devices;
 pub mod envelopes;
 pub mod error;
 pub mod health;
+pub mod releases;
 pub mod telemetry;
 
 pub use crate::activity::ActivityDto;
@@ -24,6 +25,7 @@ pub use crate::devices::{
 pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;
 pub use crate::health::{HealthResponse, ReadyResponse, RootResponse};
+pub use crate::releases::{ReleaseArtifactDto, ReleaseDto, ReleasePackage};
 pub use crate::telemetry::{
     FieldCategory, FieldClass, FieldStatus, HistoryChoice, HistoryPointDto, HistoryRange,
     HistorySeriesDto, SharingCapabilityDto, SharingDto, SharingFieldChange, SharingFieldDto,

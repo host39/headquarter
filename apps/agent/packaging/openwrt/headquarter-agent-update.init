@@ -1,0 +1,25 @@
+#!/bin/sh /etc/rc.common
+# The updater of the Headquarter agent (#31, ADR-012) under procd: a service of its own, so the
+# agent's restart during an update does not end it. The agent runs `restart` after it leaves a
+# checked download and a request in its spool; the updater checks everything again, installs
+# with apk, waits for the new agent's first poll and rolls back when it does not come. Without a
+# request it starts nothing, at boot included.
+
+START=99
+USE_PROCD=1
+
+PROG=/usr/sbin/headquarter-agent
+CONFIG=/etc/config/headquarter-agent
+
+start_service() {
+	local spool
+
+	config_load headquarter-agent
+	config_get spool agent spool /tmp/headquarter-agent
+	[ -s "$spool/request.json" ] || return 0
+
+	procd_open_instance
+	procd_set_param command "$PROG" --config "$CONFIG" update-apply
+	procd_set_param stderr 1
+	procd_close_instance
+}

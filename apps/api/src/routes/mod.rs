@@ -12,6 +12,7 @@ pub mod devices;
 pub mod docs;
 pub mod health;
 pub mod hub_key;
+pub mod releases;
 pub mod telemetry;
 
 use headquarter_middleware::RsAuth;
@@ -29,6 +30,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .merge(devices::router(auth))
         .merge(commands::router(auth))
         .merge(hub_key::router(auth))
+        .merge(releases::router(auth))
         .merge(telemetry::router(auth))
         .nest("/api", auth.router())
 }

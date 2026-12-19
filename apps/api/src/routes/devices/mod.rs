@@ -170,14 +170,17 @@ pub async fn list_devices(
         limit,
         offset: query.offset,
     };
-    let result = state.devices.list(&caller, query.archived, page).await?;
+    let (result, latest) = tokio::try_join!(
+        state.devices.list(&caller, query.archived, page),
+        state.releases.latest()
+    )?;
     Ok(Json(ListResponse {
         items: result
             .items
             .into_iter()
             .map(|device| {
                 let online = state.telemetry.online(&device);
-                serializer::device(device, &caller, online)
+                serializer::device(device, &caller, online, latest.as_ref())
             })
             .collect(),
         total: result.total,
@@ -201,7 +204,7 @@ pub async fn get_device(
     Path(device_id): Path<String>,
 ) -> DeviceResponse {
     let device = state.devices.get(&caller, parse(&device_id)?).await?;
-    Ok(respond(&state, device, &caller))
+    respond(&state, device, &caller).await
 }
 
 #[utoipa::path(
@@ -235,7 +238,7 @@ pub async fn update_device(
         .update(&caller, parse(&device_id)?, changes)
         .await?;
     state.polls.wake(device.id);
-    Ok(respond(&state, device, &caller))
+    respond(&state, device, &caller).await
 }
 
 #[utoipa::path(
@@ -282,7 +285,7 @@ pub async fn approve_device(
 ) -> DeviceResponse {
     let device = state.devices.approve(&caller, parse(&device_id)?).await?;
     state.polls.wake(device.id);
-    Ok(respond(&state, device, &caller))
+    respond(&state, device, &caller).await
 }
 
 #[utoipa::path(
@@ -305,7 +308,7 @@ pub async fn reject_device(
 ) -> DeviceResponse {
     let device = state.devices.reject(&caller, parse(&device_id)?).await?;
     state.polls.wake(device.id);
-    Ok(respond(&state, device, &caller))
+    respond(&state, device, &caller).await
 }
 
 #[utoipa::path(
@@ -328,7 +331,7 @@ pub async fn revoke_device(
 ) -> DeviceResponse {
     let device = state.devices.revoke(&caller, parse(&device_id)?).await?;
     state.polls.wake(device.id);
-    Ok(respond(&state, device, &caller))
+    respond(&state, device, &caller).await
 }
 
 #[utoipa::path(
@@ -354,7 +357,7 @@ pub async fn rotate_device_key(
         .rotate_key(&caller, parse(&device_id)?)
         .await?;
     state.polls.wake(device.id);
-    Ok(respond(&state, device, &caller))
+    respond(&state, device, &caller).await
 }
 
 /// A device id from the path; anything else is a device that does not exist.
@@ -364,11 +367,12 @@ fn parse(device_id: &str) -> Result<Uuid, DomainError> {
         .map_err(|_| DomainError::not_found("Device", device_id))
 }
 
-fn respond(state: &AppState, device: Device, caller: &Caller) -> Json<DetailsResponse<DeviceDto>> {
+async fn respond(state: &AppState, device: Device, caller: &Caller) -> DeviceResponse {
     let online = state.telemetry.online(&device);
-    Json(DetailsResponse {
-        data: serializer::device(device, caller, online),
-    })
+    let latest = state.releases.latest().await?;
+    Ok(Json(DetailsResponse {
+        data: serializer::device(device, caller, online, latest.as_ref()),
+    }))
 }
 
 #[cfg(test)]

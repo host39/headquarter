@@ -1,5 +1,6 @@
 //! Persistence port of the devices domain. Every write stores its audit entries in the same
-//! transaction. It holds the devices' commands too ([`CommandRepository`]).
+//! transaction. It holds the devices' commands ([`CommandRepository`]) and the agent releases
+//! they update to ([`ReleaseRepository`]) too.
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -8,11 +9,12 @@ use uuid::Uuid;
 
 use crate::domains::commands::CommandRepository;
 use crate::domains::devices::entities::{Audit, AuditAction, Device, EnrollmentToken, Forget};
+use crate::domains::releases::ReleaseRepository;
 use crate::shared::errors::DomainResult;
 use crate::shared::types::{PaginatedResult, PaginationOptions};
 
 #[async_trait]
-pub trait DeviceRepository: CommandRepository {
+pub trait DeviceRepository: CommandRepository + ReleaseRepository {
     /// Fails with a validation error on `ownerId` when the owner is not an account.
     async fn insert_token(&self, token: &EnrollmentToken, audit: &Audit) -> DomainResult<()>;
     async fn token(&self, id: TokenId) -> DomainResult<Option<EnrollmentToken>>;

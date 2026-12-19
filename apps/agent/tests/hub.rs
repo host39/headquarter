@@ -1,19 +1,24 @@
 //! The agent against the hub's real device listener over mutual TLS: it enrolls, waits for
 //! approval, announces itself, reports, keeps polling (the heartbeat), survives a hub restart,
-//! rotates its key when an administrator asks, and backs off once revoked. It also runs an
-//! allowed change and reports its outcome, and a Read Only device refuses changes.
+//! rotates its key when an administrator asks, and backs off once revoked. It also updates to a
+//! signed release the hub mirrors (with a stand-in installer), refuses a release whose bytes the
+//! hub changed, and a Read Only device refuses changes.
 
 use std::fs;
+use std::io::{Cursor, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use headquarter_agent::store::KEY;
-use headquarter_agent::{Actuator, Agent, Config, Modules, Store, Timing, enroll};
+use headquarter_agent::update::{ISA, Install, Installer, Updater};
+use headquarter_agent::{Agent, Config, Modules, Store, Timing, enroll};
 use headquarter_api::create_device_app;
 use headquarter_api::helpers::hub_keys::HubKeyFiles;
 use headquarter_api::helpers::limits::Network;
@@ -22,11 +27,13 @@ use headquarter_api::helpers::polls::Polls;
 use headquarter_core::testing::MemoryDevices;
 use headquarter_core::{
     AgentService, Caller, CommandService, CommandState, Device, DeviceRepository, DeviceService,
-    DeviceUpdate, HubKeys, Level, NewToken, SharingUpdate, SystemClock, TelemetryService,
+    DeviceUpdate, HubKeys, Level, NewToken, Release, ReleaseRepository, ReleaseService,
+    SharingUpdate, SystemClock, TelemetryService,
 };
 use headquarter_protocol::{
-    Action, CapabilityId, FieldId, KeyHash, Platform, Refusal, State, Token, Update,
+    Action, CapabilityId, FieldId, KeyHash, Keys, Outcome, Platform, Refusal, State, Token, Update,
 };
+use minisign::{KeyAlgorithm, KeyPair};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use uuid::Uuid;
@@ -40,6 +47,8 @@ struct Hub {
     repository: Arc<MemoryDevices>,
     polls: Arc<Polls>,
     admin: Caller,
+    /// Signs the test releases; the hub and the agent trust its public key.
+    signer: KeyPair,
 }
 
 impl Hub {
@@ -60,6 +69,7 @@ impl Hub {
                 id: Uuid::now_v7(),
                 level: Level::Administrator,
             },
+            signer: KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).expect("pair"),
         };
         hub.serve();
         hub
@@ -73,7 +83,13 @@ impl Hub {
         let agent = AgentService::new(self.repository.clone(), clock.clone(), self.keys.clone(), 1);
         let telemetry =
             TelemetryService::new(self.repository.clone(), self.repository.clone(), clock, 1);
-        let app = create_device_app(agent, self.devices.clone(), telemetry, self.polls.clone());
+        let app = create_device_app(
+            agent,
+            self.devices.clone(),
+            telemetry,
+            self.releases(),
+            self.polls.clone(),
+        );
         let tls = Arc::new(listener::tls(provider(), self.keys.clone()).expect("tls"));
         let networks: Arc<[Network]> = Arc::from(Network::list("127.0.0.0/8").expect("networks"));
         let address = self.address;
@@ -118,6 +134,55 @@ impl Hub {
 
     fn pin(&self) -> KeyHash {
         self.keys.pins().current
+    }
+
+    fn release_keys(&self) -> Keys {
+        Keys::parse(&self.signer.pk.to_box().expect("box").into_string()).expect("keys")
+    }
+
+    fn releases(&self) -> ReleaseService {
+        ReleaseService::new(
+            self.repository.clone(),
+            Arc::new(SystemClock),
+            self.release_keys(),
+        )
+    }
+
+    /// Signs release `version` with a tarball for this ISA holding `agent <version>` and imports
+    /// it. With `tamper`, the hub then serves other bytes than the release signed.
+    fn publish(&self, version: &str, tamper: bool) {
+        let tarball = tarball(version, format!("agent {version}").as_bytes());
+        let file = format!("headquarter-agent-{version}-{ISA}.tar.gz");
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "name": "headquarter-agent",
+            "version": version,
+            "artifacts": [{"file": file, "kind": "tarball", "isa": ISA, "target": "t",
+                           "sha256": sha256(&tarball), "size": tarball.len()}]
+        }))
+        .expect("json");
+        let signature = minisign::sign(
+            None,
+            &self.signer.sk,
+            Cursor::new(&manifest),
+            Some("t"),
+            None,
+        )
+        .expect("sign")
+        .into_string();
+        let release: Release = self
+            .block_on(self.releases().import(
+                manifest,
+                signature,
+                vec![(file.clone(), tarball.clone())],
+            ))
+            .expect("imported");
+        if tamper {
+            let mut bytes = tarball;
+            let last = bytes.len() - 1;
+            bytes[last] ^= 1;
+            self.block_on(self.repository.insert_release(&release, &[(file, bytes)]))
+                .expect("tampered");
+        }
     }
 }
 
@@ -166,14 +231,18 @@ struct Running {
 
 /// Starts the agent on its own thread, as the binary runs it.
 fn run(config: Config) -> Running {
-    run_with(config, Modules::builtin)
+    run_with(config, Modules::builtin, Keys::builtin())
 }
 
-fn run_with(config: Config, modules: impl FnOnce() -> Modules + Send + 'static) -> Running {
+fn run_with(
+    config: Config,
+    modules: impl FnOnce() -> Modules + Send + 'static,
+    keys: Keys,
+) -> Running {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let thread = thread::spawn(move || {
-        let mut agent = Agent::start(config, modules(), timing()).expect("start");
+        let mut agent = Agent::start(config, modules(), timing(), keys).expect("start");
         agent.run(&flag);
     });
     Running { stop, thread }
@@ -288,39 +357,21 @@ fn enrolls_reports_survives_a_restart_rotates_and_stops_when_revoked() {
     fs::remove_dir_all(&directory).expect("cleanup");
 }
 
-/// Counts the updates it was asked to install, and installs nothing.
-struct Updater(Arc<AtomicUsize>);
-
-impl Actuator for Updater {
-    fn capability(&self) -> CapabilityId {
-        CapabilityId::AgentUpdate
-    }
-
-    fn apply(&mut self, _action: &Action) -> Result<(), String> {
-        self.0.fetch_add(1, Ordering::Relaxed);
-        Ok(())
-    }
-}
-
 #[test]
-fn runs_an_allowed_change_and_refuses_changes_on_a_read_only_device() {
+fn updates_through_the_hub_refuses_a_tampered_artifact_and_a_read_only_device() {
     let directory = temporary();
     fs::create_dir_all(&directory).expect("directory");
     let hub = Hub::start(&directory);
     let config = write_config(serde_json::json!({
         "hub": hub.address.to_string(),
         "state": directory.join("state"),
+        "spool": directory.join("spool"),
+        "updater": directory.join("updater"),
         "log": "debug",
         "capabilities": ["agent.update"],
     }));
-    let applied = Arc::new(AtomicUsize::new(0));
-    let counter = applied.clone();
-    let modules = move || {
-        let mut modules = Modules::builtin();
-        modules.actuators.push(Box::new(Updater(counter)));
-        modules
-    };
-    let enrolled = enroll(&config, &modules.clone()(), hub.token()).expect("enrolled");
+    let paths = config.updates();
+    let enrolled = enroll(&config, &Modules::builtin(), hub.token()).expect("enrolled");
     let id = enrolled.device;
     assert!(
         hub.device(id)
@@ -330,7 +381,8 @@ fn runs_an_allowed_change_and_refuses_changes_on_a_read_only_device() {
     );
     hub.block_on(hub.devices.approve(&hub.admin, id))
         .expect("approved");
-    let running = run_with(config, modules);
+    let keys = hub.release_keys();
+    let running = run_with(config, Modules::builtin, keys.clone());
 
     let clock = Arc::new(SystemClock);
     let commands = CommandService::new(hub.repository.clone(), clock.clone());
@@ -343,24 +395,68 @@ fn runs_an_allowed_change_and_refuses_changes_on_a_read_only_device() {
     hub.block_on(telemetry.share(&hub.admin, id, sharing))
         .expect("shared");
     hub.polls.wake(id);
-    let update = || {
+    let update = |version: &str| {
         Action::AgentUpdate(Update {
-            version: "0.2.0".to_owned(),
+            version: version.to_owned(),
         })
     };
+    let state = |command: Uuid| {
+        hub.block_on(commands.get(&hub.admin, command))
+            .expect("command")
+    };
+
+    // The hub has 0.1.0: the agent downloads and checks it and asks the updater to install it.
+    hub.publish("0.1.0", false);
     let sent = hub
-        .block_on(commands.send(&hub.admin, &[id], update()))
+        .block_on(commands.send(&hub.admin, &[id], update("0.1.0")))
         .expect("sent")
         .remove(0);
-    assert_eq!(sent.state, CommandState::Queued);
+    hub.polls.wake(id);
+    eventually("the update request", || {
+        paths.spool.join("request.json").exists()
+    });
+    assert_eq!(state(sent.id).state, CommandState::Sent);
+    // The updater installs it and the new agent comes back; the outcome reaches the hub.
+    fs::write(directory.join("installed-agent"), b"agent 0.0.0").expect("installed agent");
+    let mut installer = Comes {
+        spool: paths.spool.clone(),
+        installed: Vec::new(),
+    };
+    let done = Updater {
+        paths: paths.clone(),
+        keys: keys.clone(),
+        install: Install::File {
+            binary: directory.join("installed-agent"),
+        },
+        installer: &mut installer,
+        health: Duration::from_secs(5),
+    }
+    .run()
+    .expect("updater")
+    .expect("an outcome");
+    assert_eq!(done.outcome, Outcome::Applied);
+    assert_eq!(installer.installed, vec![b"agent 0.1.0".to_vec()]);
     hub.polls.wake(id);
     eventually("the applied result", || {
-        hub.block_on(commands.get(&hub.admin, sent.id))
-            .expect("command")
-            .state
-            == CommandState::Applied
+        state(sent.id).state == CommandState::Applied
     });
-    assert_eq!(applied.load(Ordering::Relaxed), 1);
+
+    // A hub that serves other bytes than the release signed gets a failure and installs nothing.
+    hub.publish("0.2.0", true);
+    let tampered = hub
+        .block_on(commands.send(&hub.admin, &[id], update("0.2.0")))
+        .expect("sent")
+        .remove(0);
+    hub.polls.wake(id);
+    eventually("the failed result", || {
+        state(tampered.id).state == CommandState::Failed
+    });
+    let reason = state(tampered.id).reason.expect("reason");
+    assert!(
+        reason.contains("does not match the signed manifest"),
+        "{reason}"
+    );
+    assert!(!paths.spool.join("request.json").exists());
 
     // Read Only: the hub refuses at once and nothing reaches the device.
     hub.block_on(hub.devices.update(
@@ -373,16 +469,56 @@ fn runs_an_allowed_change_and_refuses_changes_on_a_read_only_device() {
     ))
     .expect("read only");
     let refused = hub
-        .block_on(commands.send(&hub.admin, &[id], update()))
+        .block_on(commands.send(&hub.admin, &[id], update("0.2.0")))
         .expect("sent")
         .remove(0);
     assert_eq!(refused.state, CommandState::Refused);
     assert_eq!(refused.reason.as_deref(), Some(Refusal::ReadOnly.id()));
-    thread::sleep(Duration::from_millis(500));
-    assert_eq!(applied.load(Ordering::Relaxed), 1);
 
     running.stop.store(true, Ordering::Relaxed);
     running.thread.join().expect("agent thread");
     drop(hub);
     fs::remove_dir_all(&directory).expect("cleanup");
+}
+
+/// Installs nothing and writes the health marker of the release it was given, as the new agent
+/// does after its first poll.
+struct Comes {
+    spool: PathBuf,
+    installed: Vec<Vec<u8>>,
+}
+
+impl Installer for Comes {
+    fn install(&mut self, _install: &Install, file: &Path) -> Result<(), String> {
+        let bytes = fs::read(file).expect("installed file");
+        let version = String::from_utf8_lossy(&bytes)
+            .trim_start_matches("agent ")
+            .to_owned();
+        fs::write(self.spool.join("healthy"), version).expect("marker");
+        self.installed.push(bytes);
+        Ok(())
+    }
+}
+
+/// A release tarball holding one binary, as scripts/agent-release.sh packs it.
+fn tarball(version: &str, binary: &[u8]) -> Vec<u8> {
+    let mut header = [0u8; 512];
+    let name = format!("headquarter-agent-{version}-{ISA}/headquarter-agent");
+    header[..name.len()].copy_from_slice(name.as_bytes());
+    header[124..136].copy_from_slice(format!("{:011o}\0", binary.len()).as_bytes());
+    header[156] = b'0';
+    let mut tar = header.to_vec();
+    tar.extend_from_slice(binary);
+    tar.resize(tar.len().div_ceil(512) * 512 + 1024, 0);
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+    gzip.write_all(&tar).expect("gzip");
+    gzip.finish().expect("gzip")
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }

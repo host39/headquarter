@@ -63,6 +63,8 @@ for arch in "${arches[@]}"; do
   tree="$work/tree-$arch"
   install -D -m 0755 "$binary" "$tree/usr/sbin/headquarter-agent"
   install -D -m 0755 "$packaging/headquarter-agent.init" "$tree/etc/init.d/headquarter-agent"
+  install -D -m 0755 "$packaging/headquarter-agent-update.init" \
+    "$tree/etc/init.d/headquarter-agent-update"
   install -D -m 0600 "$packaging/headquarter-agent.config" "$tree/etc/config/headquarter-agent"
   install -D -m 0644 "$packaging/keep.d" "$tree/lib/upgrade/keep.d/headquarter-agent"
   if [[ -n "$signing" ]]; then

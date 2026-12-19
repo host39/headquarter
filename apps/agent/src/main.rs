@@ -6,6 +6,7 @@
 //! headquarter-agent [--config <path>] status
 //! headquarter-agent [--config <path>] sample
 //! headquarter-agent [--config <path>] apply <capability> <arguments>
+//! headquarter-agent [--config <path>] update-apply
 //! headquarter-agent --version
 //! ```
 //!
@@ -13,7 +14,9 @@
 //! history and process lists, and deletes the file once the hub accepted it. `sample` prints what
 //! the collectors read on this machine within the device policy, without contacting the hub.
 //! `apply` runs one change on this machine as a command from the hub would, within the device
-//! policy, and prints its outcome.
+//! policy, and prints its outcome. `update-apply` is the updater: run as root by the update unit,
+//! it installs the release the agent asked for, waits for the new agent and rolls back when it
+//! does not come back (ADR-012).
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -26,7 +29,7 @@ use std::time::Duration;
 use headquarter_agent::store::KEY;
 use headquarter_agent::system::platform;
 use headquarter_agent::{Agent, Config, Modules, Store, Timing, VERSION, enroll, log};
-use headquarter_protocol::{Outcome, Policy, Token};
+use headquarter_protocol::{Keys, Outcome, Policy, Token};
 
 enum Command {
     Run,
@@ -39,6 +42,8 @@ enum Command {
         capability: String,
         arguments: String,
     },
+    #[cfg(feature = "update")]
+    UpdateApply,
     Version,
 }
 
@@ -71,6 +76,8 @@ fn arguments(mut words: impl Iterator<Item = String>) -> Result<(PathBuf, Comman
             "enroll" => command = Some(Command::Enroll { token_file: None }),
             "status" => command = Some(Command::Status),
             "sample" => command = Some(Command::Sample),
+            #[cfg(feature = "update")]
+            "update-apply" => command = Some(Command::UpdateApply),
             "apply" => {
                 let capability = words.next().ok_or("apply needs a capability")?;
                 let arguments = words.next().ok_or("apply needs the arguments as JSON")?;
@@ -98,8 +105,13 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
     log::set(config.log);
     match command {
         Command::Run => {
-            let mut agent = Agent::start(config, Modules::builtin(), Timing::default())
-                .map_err(|error| error.to_string())?;
+            let mut agent = Agent::start(
+                config,
+                Modules::builtin(),
+                Timing::default(),
+                Keys::builtin(),
+            )
+            .map_err(|error| error.to_string())?;
             agent.run(&AtomicBool::new(false));
             Ok(())
         }
@@ -191,6 +203,25 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
             match outcome {
                 Outcome::Applied => Ok(()),
                 _ => Err("agent.apply.not-applied".to_owned()),
+            }
+        }
+        #[cfg(feature = "update")]
+        Command::UpdateApply => {
+            use headquarter_agent::update::{HEALTH, Install, System, Updater};
+
+            let install = Install::detect(platform(), std::path::Path::new("/"))?;
+            let mut updater = Updater {
+                paths: config.updates(),
+                keys: Keys::builtin(),
+                install,
+                installer: &mut System,
+                health: HEALTH,
+            };
+            match updater.run().map_err(|error| error.to_string())? {
+                Some(done) => {
+                    say(&serde_json::to_string(&done.outcome).map_err(|error| error.to_string())?)
+                }
+                None => say("No update requested"),
             }
         }
         Command::Version => unreachable!("handled above"),

@@ -263,6 +263,28 @@ ids! {
     }
 }
 
+/// Agent to hub, at [`UPDATE`](crate::paths::UPDATE): one file of a release the hub holds. The
+/// agent checks every byte against the signed manifest, so the hub needs no trust.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Download {
+    pub version: String,
+    /// [`MANIFEST`](crate::release::MANIFEST), [`SIGNATURE`](crate::release::SIGNATURE) or an
+    /// artifact's file name.
+    pub file: String,
+    pub sent: u64,
+}
+
+impl Download {
+    pub fn validate(&self) -> Result<(), Invalid> {
+        version(&self.version, "version")?;
+        if crate::release::file_name(&self.file) {
+            Ok(())
+        } else {
+            Err(Invalid::Text("file"))
+        }
+    }
+}
+
 /// The body of a 426 answer: the only protocol version the hub speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionMismatch {

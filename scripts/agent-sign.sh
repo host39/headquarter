@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Signs an assembled agent release (ADR-012): minisign signs release.json with the release key
 # from AGENT_RELEASE_KEY (the secret key file's text, created with `minisign -G -W`), then the
-# signature is checked against the committed public key, apps/agent/release.pub, which the agent
-# will embed (#31). SHA256SUMS is rewritten to cover the signature and every other file of the release.
+# signature is checked against the committed public keys, packages/protocol/release.pub, which
+# the agent embeds (#31). SHA256SUMS is rewritten to cover the signature and every other file of the release.
 #
 #   AGENT_RELEASE_KEY=... scripts/agent-sign.sh <output>
 set -euo pipefail
 
 output=${1-}
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-public="$ROOT/apps/agent/release.pub"
+public="$ROOT/packages/protocol/release.pub"
 if [[ ! -f "$output/release.json" ]]; then
   echo "Usage: $0 <output>, a directory assembled by scripts/agent-release.sh" >&2
   exit 2
@@ -18,8 +18,10 @@ if [[ -z "${AGENT_RELEASE_KEY-}" ]]; then
   echo "AGENT_RELEASE_KEY is not set; see 'Releases' in apps/agent/README.md" >&2
   exit 1
 fi
-if [[ ! -f "$public" ]]; then
-  echo "No release public key at apps/agent/release.pub; see 'Releases' in apps/agent/README.md" >&2
+# One key per line; comment lines start with `untrusted comment:`.
+mapfile -t keys < <(grep -v -e '^untrusted comment:' -e '^[[:space:]]*$' "$public" || true)
+if [[ ${#keys[@]} -eq 0 ]]; then
+  echo "No release public key in packages/protocol/release.pub; see 'Releases' in apps/agent/README.md" >&2
   exit 1
 fi
 
@@ -30,5 +32,15 @@ printf '%s\n' "$AGENT_RELEASE_KEY" > "$key"
 version=$(jq -r .version "$output/release.json")
 minisign -S -s "$key" -m "$output/release.json" -x "$output/release.json.minisig" \
   -t "headquarter-agent $version" < /dev/null
-minisign -V -p "$public" -m "$output/release.json" -x "$output/release.json.minisig"
-(cd "$output" && sha256sum -- *.tar.gz *.json *.minisig > SHA256SUMS)
+verified=
+for public in "${keys[@]}"; do
+  if minisign -V -P "$public" -m "$output/release.json" -x "$output/release.json.minisig" \
+    > /dev/null 2>&1; then
+    verified=1
+  fi
+done
+if [[ -z "$verified" ]]; then
+  echo "The signature does not match a key in packages/protocol/release.pub" >&2
+  exit 1
+fi
+(cd "$output" && shopt -s nullglob && sha256sum -- *.tar.gz *.deb *.apk *.json *.minisig > SHA256SUMS)

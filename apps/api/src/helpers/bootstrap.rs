@@ -1,18 +1,23 @@
 //! The composition root prepares the schema and RSAuth before building the HTTP app.
 
+use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use headquarter_core::{
-    AgentService, BoxError, CommandService, DeviceService, SystemClock, TelemetryService,
+    AgentService, BoxError, CommandService, DeviceService, ReleaseService, SystemClock,
+    TelemetryService,
 };
 use headquarter_database::operations::migrate;
 use headquarter_database::repositories::{SqlxDeviceRepository, SqlxTelemetryRepository};
 use headquarter_database::{DbPool, Env};
 use headquarter_logger::LoggerOptions;
 use headquarter_middleware::{AuthConfig, RsAuth};
+use headquarter_protocol::Keys;
 use headquarter_protocol::limits::DEFAULT_WAIT;
+use headquarter_protocol::release::{MANIFEST, SIGNATURE};
 use rustls::ServerConfig;
 
 use crate::config::AppConfig;
@@ -71,6 +76,8 @@ impl ApiContext {
             DEFAULT_WAIT,
         );
         let commands = CommandService::new(repository.clone(), Arc::new(SystemClock));
+        let releases =
+            ReleaseService::new(repository.clone(), Arc::new(SystemClock), Keys::builtin());
         let telemetry = TelemetryService::new(
             repository,
             Arc::new(SqlxTelemetryRepository::new(db.clone())),
@@ -90,9 +97,11 @@ impl ApiContext {
             devices: devices.clone(),
             telemetry: telemetry.clone(),
             commands: commands.clone(),
+            releases: releases.clone(),
             polls: polls.clone(),
         });
-        let device_app = create_device_app(agent, devices.clone(), telemetry.clone(), polls);
+        let device_app =
+            create_device_app(agent, devices.clone(), telemetry.clone(), releases, polls);
 
         Ok(Self {
             config,
@@ -106,6 +115,39 @@ impl ApiContext {
             commands,
         })
     }
+}
+
+/// Imports the agent release in `directory` (a GitHub release downloaded as it is): checks
+/// `release.json` against the release keys built into this hub, and stores it with every artifact
+/// it lists that the directory holds. Leave out the files of platforms no device uses. Returns the
+/// release's version and how many artifacts were stored.
+pub async fn import_release(directory: &Path) -> Result<(String, usize), BoxError> {
+    let read = |name: &str| {
+        fs::read(directory.join(name))
+            .map_err(|error| format!("api.release.unreadable {name}: {error}"))
+    };
+    let manifest = read(MANIFEST)?;
+    let signature = String::from_utf8(read(SIGNATURE)?)?;
+    let listed: headquarter_protocol::Manifest = serde_json::from_slice(&manifest)?;
+    let mut files = Vec::new();
+    for artifact in &listed.artifacts {
+        let path = directory.join(&artifact.file);
+        if path.is_file() {
+            files.push((artifact.file.clone(), read(&artifact.file)?));
+        }
+    }
+    let env = Env::load();
+    let config = AppConfig::parse(&env)?;
+    let db = headquarter_database::create_pool(&config.db);
+    let releases = ReleaseService::new(
+        Arc::new(SqlxDeviceRepository::new(db.clone())),
+        Arc::new(SystemClock),
+        Keys::builtin(),
+    );
+    let release = releases.import(manifest, signature, files).await;
+    db.close().await;
+    let release = release?;
+    Ok((release.version().to_owned(), release.files.len()))
 }
 
 /// The telemetry storage jobs of ADR-011 while the server runs: every 5 minutes the next days'

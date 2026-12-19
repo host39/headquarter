@@ -69,6 +69,12 @@ pub struct Config {
     pub buffer: Option<usize>,
     #[serde(default)]
     pub log: Verbosity,
+    /// Where the agent leaves downloads and the update request for the updater (ADR-012).
+    #[serde(default = "spool")]
+    pub spool: PathBuf,
+    /// The updater's own directory, which the agent reads the update's outcome from.
+    #[serde(default = "updater")]
+    pub updater: PathBuf,
 }
 
 /// `/var/lib/headquarter-agent`, or `/etc/headquarter-agent` on OpenWrt, where `/var` is in RAM
@@ -77,6 +83,22 @@ fn state() -> PathBuf {
     PathBuf::from(match platform() {
         Platform::OpenWrt => "/etc/headquarter-agent",
         Platform::Linux => "/var/lib/headquarter-agent",
+    })
+}
+
+/// `/var/lib/headquarter-agent/update`, or RAM on OpenWrt, where flash is small.
+fn spool() -> PathBuf {
+    PathBuf::from(match platform() {
+        Platform::OpenWrt => "/tmp/headquarter-agent",
+        Platform::Linux => "/var/lib/headquarter-agent/update",
+    })
+}
+
+/// The update unit's state directory, or RAM on OpenWrt.
+fn updater() -> PathBuf {
+    PathBuf::from(match platform() {
+        Platform::OpenWrt => "/tmp/headquarter-agent-update",
+        Platform::Linux => "/var/lib/headquarter-agent-update",
     })
 }
 
@@ -96,6 +118,15 @@ pub enum ConfigError {
 }
 
 impl Config {
+    /// The directories of an agent update.
+    #[cfg(feature = "update")]
+    pub fn updates(&self) -> crate::update::Paths {
+        crate::update::Paths {
+            spool: self.spool.clone(),
+            work: self.updater.clone(),
+        }
+    }
+
     /// Reads and checks the config file.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let text = fs::read_to_string(path).map_err(|error| ConfigError::Read {

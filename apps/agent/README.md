@@ -10,6 +10,7 @@ headquarter-agent [--config <path>] enroll [--token-file <path>]
 headquarter-agent [--config <path>] status
 headquarter-agent [--config <path>] sample
 headquarter-agent [--config <path>] apply <capability> <arguments>
+headquarter-agent [--config <path>] update-apply
 headquarter-agent --version
 ```
 
@@ -18,6 +19,7 @@ headquarter-agent --version
 - `status` prints the device id, key fingerprint, hub, settings version and report interval.
 - `sample` prints, as JSON, what the collectors read on this machine within the device policy, and the allowed fields it has no source for. It does not contact the hub and needs no enrollment, so a device owner can see what the agent would share before enrolling. The owner policy on the hub can narrow it further.
 - `apply` runs one change on this machine the way a command from the hub runs, within the device policy (the owner policy lives on the hub), and prints the outcome as JSON: `{"outcome":"applied"}`, `{"outcome":"failed","reason":"..."}` or `{"outcome":"refused","reason":"policy.device_off"}`. It exits with 1 unless the change was applied. The arguments are the command's JSON, for example `headquarter-agent apply hosts.entries '{"op": "put", "name": "tv.lan", "address": "192.168.1.40"}'`. It is for trying a capability on a device by hand and for the OpenWrt package check.
+- `update-apply` is the updater (see Updates). The update unit runs it as root; it prints the outcome as JSON, or that no update was requested.
 
 The config path defaults to `/etc/headquarter-agent/config.json`, and to `/etc/config/headquarter-agent` on OpenWrt (see OpenWrt Package). Logs go to standard error as `LEVEL key field=value` lines; systemd and procd add the time. Secrets (the token secret, private keys) are never logged.
 
@@ -151,7 +153,7 @@ Release binaries follow ADR-007 and ADR-012. `scripts/agent-build.sh <target>` b
 | `scripts/agent-size.sh <target> <binary>` | Fails when the binary is over its target's budget |
 | `scripts/agent-smoke.sh <target> <binary>` | Enrolls against a stand-in TLS hub under qemu-user: the handshake with the pinned key must work, and a wrong pin must be refused |
 | `scripts/agent-release.sh <version> <binaries> <output>` | One tarball per ISA (binary and LICENSE), `release.json` with each file's SHA-256 and size, `SHA256SUMS` |
-| `scripts/agent-sign.sh <output>` | Signs `release.json` with minisign and checks the signature against `apps/agent/release.pub` |
+| `scripts/agent-sign.sh <output>` | Signs `release.json` with minisign and checks the signature against a key in `packages/protocol/release.pub` |
 
 Locally they need rustup, `cargo install --locked cargo-zigbuild cargo-auditable`, Zig (`pip install ziglang` works), and for the smoke test `openssl`, `python3` and `qemu-user`.
 
@@ -162,7 +164,7 @@ Locally they need rustup, `cargo install --locked cargo-zigbuild cargo-auditable
 Before the first release the owner sets up the key (ADR-012 leaves the choice between this default and signing offline open):
 
 1. `minisign -G -W -p release.pub -s release.key` on a trusted machine (`-W` leaves the key unencrypted, so CI needs no password).
-2. Commit `release.pub` as `apps/agent/release.pub`; #31 embeds it in the agent.
+2. Replace the comment line in `packages/protocol/release.pub` with the key line of `release.pub` (one key per line; a second line during a key change). The agent and the hub compile it in, so only releases signed by it install. Until then an agent trusts no release and refuses every update.
 3. In the repository settings, create the `release` environment with required reviewers and tag rule `v*`, and add the text of `release.key` as its secret `AGENT_RELEASE_KEY`. Keep an offline copy of the key.
 
 Releases also carry the Linux packages and the OpenWrt packages below, built from the same binaries.
@@ -174,6 +176,7 @@ Releases also carry the Linux packages and the OpenWrt packages below, built fro
 | File | Installed as | Purpose |
 | --- | --- | --- |
 | `headquarter-agent.service` | `/usr/lib/systemd/system/` (tarball: `/usr/local/lib/systemd/system/`) | The hardened service |
+| `headquarter-agent-update.service`, `.path` | the same | The root updater (see Updates) and its trigger, which starts it when the agent leaves `/var/lib/headquarter-agent/update/request.json` |
 | `sysusers.conf` | `sysusers.d/headquarter-agent.conf` | System user and group `headquarter-agent` |
 | `tmpfiles.conf` | `tmpfiles.d/headquarter-agent.conf` | `/etc/headquarter-agent` (`0750 root:headquarter-agent`) and `/var/lib/headquarter-agent` (`0700`, the agent's) |
 | `config.example.json` | `/usr/share/doc/headquarter-agent/` (tarball: beside `install.sh`) | A config to start from |
@@ -205,8 +208,6 @@ The agent runs as its own user with an empty capability set, `NoNewPrivileges`, 
 
 On pull requests the x86_64 agent job installs the `.deb` and the tarball on the runner with `scripts/agent-install-check.sh`: it checks the user and directories, `systemd-analyze verify`, an exposure budget of 2.0, that the unit stays down before enrollment, that the sandbox reads the same fields and disks as an unsandboxed run, and that purge and `--uninstall` clean up.
 
-The root update unit of ADR-012 (`headquarter-agent-update.service` and its `.path` trigger) comes with `agent.update` in #31.
-
 ## OpenWrt Package
 
 [ADR-012](../../docs/adr/012-agent-packaging-signing-and-updates.md) picks apk-tools 3 packages in a signed feed for OpenWrt 25.12 and later. `scripts/agent-apk.sh <version> <target> <binary> <output>` builds one package per OpenWrt package architecture of the binary's ISA, each with the same static binary, using `apk mkpkg` from a pinned Alpine 3.23 image (OpenWrt's own apk has no `mkpkg`). Packages rebuild byte for byte from the same inputs.
@@ -222,6 +223,7 @@ The root update unit of ADR-012 (`headquarter-agent-update.service` and its `.pa
 | File from `packaging/openwrt` | Installed as | Purpose |
 | --- | --- | --- |
 | `headquarter-agent.init` | `/etc/init.d/headquarter-agent` | procd service: respawn after 5 seconds on a crash, `no_new_privs`, restart on a config change; does nothing until enrolled |
+| `headquarter-agent-update.init` | `/etc/init.d/headquarter-agent-update` | The updater (see Updates) as a procd service of its own; starts only when an update request waits in the spool |
 | `headquarter-agent.config` | `/etc/config/headquarter-agent` (`0600`) | The UCI config and device policy |
 | `keep.d` | `/lib/upgrade/keep.d/headquarter-agent` | Keeps the config, `/etc/headquarter-agent` (key and state), the feed key and feed line across `sysupgrade` |
 | `post-install`, `post-upgrade`, `pre-deinstall` | package scripts | OpenWrt's `default_postinst` and `default_prerm`: enable and start, restart on upgrade, stop and disable on removal |
@@ -264,6 +266,16 @@ Measured on 2026-12-19 with that script and the release build of this change:
 `sample` on x86_64 inside the OpenWrt root file system peaked at 1.1 MiB (`VmHWM`), one thread. The mips figure under QEMU (7.3 MiB) counts the emulator and is not the router's.
 
 Not measured: anything on real router hardware. Routing throughput with WireGuard running beside the agent, RAM on a 32-bit router, boot entropy waits, the real overlay use on JFFS2 or UBIFS, and `sysupgrade` itself still need one ath79 or MT7621 router and one ARM router; the acceptance check of #14 stays open until then.
+
+## Updates
+
+`agent.update` (#31, [ADR-012](../../docs/adr/012-agent-packaging-signing-and-updates.md)) moves a device to a newer signed release. An administrator sends it like any command, so the device policy, the owner policy, Read Only and Ask Me apply; the hub refuses it unless the release is on the hub and newer than the agent's version.
+
+1. The operator imports a release into the hub: `server release <directory>` with `release.json`, `release.json.minisig` and the artifacts. The hub checks the signature against the compiled-in keys and every file against the manifest, stores it in Postgres and keeps the three newest releases. `GET /api/v1/releases` lists them; a device's details say `needsUpdate` when the latest release is newer than its agent.
+2. The agent fetches `release.json` and its signature from `/agent/update`, checks the signature with its own compiled-in keys (the hub holds no key and cannot forge one), picks the artifact for its install (the `.deb` for its Debian architecture, the `.apk` for its OpenWrt architecture, else the tarball for its ISA), downloads it and checks its size and SHA-256. A package install also fetches the running release, the copy to roll back to. Then it writes `request.json` into its spool (`/var/lib/headquarter-agent/update`, `/tmp/headquarter-agent` on OpenWrt).
+3. The updater, a separate root unit that survives the agent's restart, checks the signature, the version and every hash again on its own, keeps the previous release, installs (`dpkg -i`, `apk add --no-network`, or replacing the binary and restarting the service), and waits up to ten minutes for the new agent's first successful poll. If it does not come, it installs the previous release again. It writes `outcome.json` into its state directory, and the agent reports it as the command's result.
+
+A tampered artifact, a signature by another key, an older or equal version and a release without an artifact for the device are refused before anything is installed. The updater never downgrades. Updates are on Linux and OpenWrt; `spool` and `updater` in the config move the two directories (the Linux `.path` unit watches the default spool).
 
 ## Tests
 

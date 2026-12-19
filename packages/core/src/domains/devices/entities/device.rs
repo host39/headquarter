@@ -359,36 +359,10 @@ mod tests {
     use super::*;
 
     fn device(state: DeviceState, owner: Option<Uuid>) -> Device {
-        let now = Utc::now();
         Device {
-            id: Uuid::now_v7(),
-            name: "router".to_owned(),
-            platform: Platform::OpenWrt,
             state,
             owner,
-            read_only: false,
-            replaces: None,
-            key: KeyHash([7; 32]),
-            hostname: "OpenWrt".to_owned(),
-            agent: "0.1.0".to_owned(),
-            address: None,
-            supported: BTreeSet::new(),
-            device_policy: DevicePolicy::default(),
-            owner_policy: Policy::default(),
-            ask: false,
-            interval: DEFAULT_INTERVAL,
-            history: BTreeMap::new(),
-            settings: 1,
-            settings_seen: 0,
-            next_key: None,
-            rotation_requested_at: None,
-            key_conflict_at: None,
-            created_at: now,
-            updated_at: now,
-            last_seen_at: now,
-            approved_at: None,
-            archived_at: None,
-            revision: 1,
+            ..crate::testing::device(Platform::OpenWrt)
         }
     }
 

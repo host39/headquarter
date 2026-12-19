@@ -21,6 +21,7 @@ pub use crate::domains::devices::{
     DeviceQuery, DeviceRepository, DeviceService, DeviceState, DeviceUpdate, Enroll, Enrollment,
     EnrollmentToken, Expiry, Forget, History, HubKey, NewToken,
 };
+pub use crate::domains::releases::{KEEP, Release, ReleaseRepository, ReleaseService};
 pub use crate::domains::telemetry::{
     Bucket, FieldChange, FieldState, Ingested, Overview, Point, RAW_WINDOW, Range, Reading, Series,
     SharedCapability, SharedField, Sharing, SharingUpdate, Status, Stored, TelemetryRepository,

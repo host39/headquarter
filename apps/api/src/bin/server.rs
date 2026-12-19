@@ -1,5 +1,5 @@
-//! HTTP server (the administration API and the device listener), one-shot migration command, and
-//! the generator of `AUTH_OPAQUE_SETUP`.
+//! HTTP server (the administration API and the device listener), one-shot migration command, the
+//! generator of `AUTH_OPAQUE_SETUP`, and the import of agent releases.
 
 use std::io::{self, Write};
 use std::net::SocketAddr;
@@ -27,7 +27,16 @@ async fn main() -> Result<ExitCode, BoxError> {
             writeln!(io::stdout(), "{}", headquarter_middleware::generate_setup())?;
             Ok(ExitCode::SUCCESS)
         }
-        _ => Err("usage: server [migrate | opaque-setup]".into()),
+        // Imports a downloaded agent release so agents can update through the hub (ADR-012).
+        (Some(command), Some(directory)) if command == "release" => {
+            let (version, files) = bootstrap::import_release(directory.as_ref()).await?;
+            writeln!(
+                io::stdout(),
+                "Imported agent release {version} with {files} artifacts"
+            )?;
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err("usage: server [migrate | opaque-setup | release <directory>]".into()),
     }
 }
 

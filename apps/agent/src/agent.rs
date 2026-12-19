@@ -13,15 +13,19 @@
 
 use std::collections::VecDeque;
 use std::io;
+#[cfg(feature = "update")]
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use headquarter_protocol::limits::{BODY_BYTES, POLL_COMMANDS, TEXT_BYTES};
+use headquarter_protocol::limits::{BODY_BYTES, POLL_BYTES, POLL_COMMANDS, TEXT_BYTES};
 use headquarter_protocol::{
-    Action, Capabilities, Command, CommandResult, DevicePolicy, Outcome, Platform, Poll,
+    Action, Capabilities, Command, CommandResult, DevicePolicy, Keys, Outcome, Platform, Poll,
     PollAnswer, Refusal, Report, Results, Rotate, Sample, Settings, State, paths,
 };
+#[cfg(feature = "update")]
+use headquarter_protocol::{Download, limits::ARTIFACT_BYTES};
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
@@ -34,6 +38,8 @@ use crate::modules::Modules;
 use crate::store::{KEY, NEXT_KEY, Saved, Store};
 use crate::system::{now, platform, random};
 use crate::tls;
+#[cfg(feature = "update")]
+use crate::update;
 use crate::{VERSION, backoff::Backoff};
 
 /// Time the hub gets to answer a request other than a poll.
@@ -46,6 +52,9 @@ const BATCH_BYTES: usize = BODY_BYTES - 4 * 1024;
 const SEEN: usize = 1024;
 /// Results kept while the hub is unreachable.
 const RESULTS: usize = 256;
+/// Time one release file may take to download.
+#[cfg(feature = "update")]
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// A refusal by the hub is logged at most this often.
 const QUIET: Duration = Duration::from_secs(60 * 60);
 
@@ -102,11 +111,29 @@ pub struct Agent {
     backoff: Backoff,
     timing: Timing,
     quiet_until: Option<Instant>,
+    /// The release keys updates are checked with.
+    #[cfg_attr(
+        not(feature = "update"),
+        expect(dead_code, reason = "used by updates only")
+    )]
+    keys: Keys,
+    /// This run told the updater it polled the hub.
+    #[cfg(feature = "update")]
+    healthy: bool,
+    /// The update command whose outcome waits to reach the hub.
+    #[cfg(feature = "update")]
+    reporting: Option<Uuid>,
 }
 
 impl Agent {
     /// Loads the enrollment from the state directory.
-    pub fn start(config: Config, modules: Modules, timing: Timing) -> Result<Self, Failure> {
+    /// `keys` are the release keys updates are checked with ([`Keys::builtin`] outside tests).
+    pub fn start(
+        config: Config,
+        modules: Modules,
+        timing: Timing,
+        keys: Keys,
+    ) -> Result<Self, Failure> {
         let platform = platform();
         let store = Store::open(&config.state).map_err(Failure::State)?;
         let saved = store
@@ -146,6 +173,11 @@ impl Agent {
             backoff: Backoff::new(timing.backoff),
             timing,
             quiet_until: None,
+            keys,
+            #[cfg(feature = "update")]
+            healthy: false,
+            #[cfg(feature = "update")]
+            reporting: None,
         })
     }
 
@@ -216,12 +248,23 @@ impl Agent {
     fn request(
         &mut self,
         path: &str,
+        body: (Vec<u8>, bool),
+        timeout: Duration,
+    ) -> Result<Vec<u8>, Failure> {
+        self.exchange(path, body, timeout, POLL_BYTES)
+    }
+
+    /// [`Self::request`] with an answer of at most `limit` bytes.
+    fn exchange(
+        &mut self,
+        path: &str,
         (body, gzip): (Vec<u8>, bool),
         timeout: Duration,
+        limit: usize,
     ) -> Result<Vec<u8>, Failure> {
         let open = self.connection.as_mut().ok_or(Failure::Closed)?;
         let next = open.next;
-        let response = open.http.post(path, &body, gzip, timeout)?;
+        let response = open.http.post_limited(path, &body, gzip, timeout, limit)?;
         if response.close {
             self.connection = None;
         }
@@ -380,6 +423,12 @@ impl Agent {
             Err(failure) => return Err(failure),
         }
         self.results.clear();
+        #[cfg(feature = "update")]
+        if let Some(command) = self.reporting.take()
+            && let Err(error) = update::reported(&self.config.updates(), command)
+        {
+            tracing::warn!(error = %error, "agent.update.report-not-recorded");
+        }
         Ok(())
     }
 
@@ -403,6 +452,10 @@ impl Agent {
             tracing::info!(state = ?answer.state, "agent.state.changed");
         }
         self.state = Some(answer.state);
+        #[cfg(feature = "update")]
+        if answer.state == State::Active {
+            self.check_update();
+        }
         self.settings_due = answer.settings != self.saved.settings.version;
         for command in answer.commands.iter().take(POLL_COMMANDS) {
             if let Some(result) = self.command(command) {
@@ -457,6 +510,8 @@ impl Agent {
         self.seen.push_back(command.id);
         let outcome = match self.permit(command) {
             Err(reason) => Outcome::Refused { reason },
+            #[cfg(feature = "update")]
+            Ok(Action::AgentUpdate(update)) => self.update(command.id, &update.version)?,
             Ok(action) => self.modules.apply(&action),
         };
         tracing::info!(
@@ -469,6 +524,80 @@ impl Agent {
             id: command.id,
             outcome,
         })
+    }
+
+    /// Fetches and checks release `version` and hands it to the updater, whose outcome becomes
+    /// the result later; `None` once handed over, the failure otherwise.
+    #[cfg(feature = "update")]
+    fn update(&mut self, command: Uuid, version: &str) -> Option<Outcome> {
+        let paths = self.config.updates();
+        let keys = self.keys.clone();
+        let handed = update::Install::detect(self.platform, Path::new("/"))
+            .and_then(|install| {
+                let mut fetch = |version: &str, file: &str| self.download(version, file);
+                update::prepare(&mut fetch, &keys, &install, &paths, command, version)
+            })
+            .and_then(|()| match self.platform {
+                // A procd service of its own, so the agent's restart does not end it. `restart`,
+                // because procd ignores `start` for an instance it already holds unchanged.
+                Platform::OpenWrt => crate::process::run(
+                    "/etc/init.d/headquarter-agent-update",
+                    &["restart"],
+                    crate::process::TIMEOUT,
+                )
+                .map(drop),
+                // The `.path` unit starts the update unit when the request appears.
+                Platform::Linux => Ok(()),
+            });
+        match handed {
+            Ok(()) => {
+                tracing::info!(command = %command, version, "agent.update.requested");
+                None
+            }
+            Err(reason) => Some(Outcome::Failed {
+                reason: clean(&reason),
+            }),
+        }
+    }
+
+    /// One file of a release from the hub's update endpoint.
+    #[cfg(feature = "update")]
+    fn download(&mut self, version: &str, file: &str) -> Result<Vec<u8>, String> {
+        let message = Download {
+            version: version.to_owned(),
+            file: file.to_owned(),
+            sent: now(),
+        };
+        self.exchange(
+            paths::UPDATE,
+            encode(&message),
+            DOWNLOAD_TIMEOUT,
+            ARTIFACT_BYTES,
+        )
+        .map_err(|failure| format!("{file} of {version} did not download: {failure}"))
+    }
+
+    /// After a successful poll: tells a waiting updater that this version came back, once per
+    /// run, and queues the outcome of an update the updater finished.
+    #[cfg(feature = "update")]
+    fn check_update(&mut self) {
+        let paths = self.config.updates();
+        if !self.healthy {
+            match update::healthy(&paths) {
+                Ok(()) => self.healthy = true,
+                Err(error) => tracing::warn!(error = %error, "agent.update.health-not-written"),
+            }
+        }
+        if self.reporting.is_none()
+            && let Some(done) = update::outcome(&paths)
+        {
+            tracing::info!(command = %done.command, outcome = ?done.outcome, "agent.update.outcome");
+            self.reporting = Some(done.command);
+            self.results.push(CommandResult {
+                id: done.command,
+                outcome: done.outcome,
+            });
+        }
     }
 
     /// The typed action, if this build can run it and both policies allow it now.
@@ -555,19 +684,20 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::PathBuf;
 
-    use headquarter_protocol::{CapabilityId, FieldId, KeyHash, Policy, Update, Value};
+    use headquarter_protocol::{CapabilityId, DnsServers, FieldId, KeyHash, Policy, Value};
     use serde_json::json;
 
     use super::*;
     use crate::modules::{Actuator, Collector};
 
-    struct Updater {
+    /// The DNS actuator of a router, answering `result`.
+    struct Dns {
         result: Result<(), String>,
     }
 
-    impl Actuator for Updater {
+    impl Actuator for Dns {
         fn capability(&self) -> CapabilityId {
-            CapabilityId::AgentUpdate
+            CapabilityId::DnsServers
         }
 
         fn apply(&mut self, _action: &Action) -> Result<(), String> {
@@ -590,7 +720,7 @@ mod tests {
     }
 
     /// An enrolled agent with `config` (JSON fields besides the hub and state), the owner
-    /// policy `owner`, and an updater that answers `result`.
+    /// policy `owner`, and a DNS actuator that answers `result`, as on a router.
     fn enrolled(config: serde_json::Value, owner: Policy, result: Result<(), String>) -> Agent {
         let state = std::env::temp_dir().join(format!("hq-agent-loop-{}", Uuid::now_v7()));
         let store = Store::open(&state).expect("store");
@@ -616,9 +746,13 @@ mod tests {
         let config: Config = serde_json::from_value(config).expect("config");
         let modules = Modules {
             collectors: vec![Box::new(Health)],
-            actuators: vec![Box::new(Updater { result })],
+            actuators: vec![Box::new(Dns { result })],
         };
-        Agent::start(config, modules, Timing::default()).expect("start")
+        let mut agent =
+            Agent::start(config, modules, Timing::default(), Keys::builtin()).expect("start");
+        agent.platform = Platform::OpenWrt;
+        agent.policy = agent.modules.policy(&agent.config, Platform::OpenWrt);
+        agent
     }
 
     fn owner(fields: &[FieldId], capabilities: &[CapabilityId]) -> Policy {
@@ -628,11 +762,11 @@ mod tests {
         }
     }
 
-    fn update(id: u128) -> Command {
+    fn change(id: u128) -> Command {
         Command::new(
             Uuid::from_u128(id),
-            &Action::AgentUpdate(Update {
-                version: "0.2.0".to_owned(),
+            &Action::DnsServers(DnsServers {
+                servers: Vec::new(),
             }),
         )
     }
@@ -647,14 +781,14 @@ mod tests {
 
     #[test]
     fn runs_permitted_commands_once() {
-        let allowed = json!({ "capabilities": ["agent.update"] });
+        let allowed = json!({ "capabilities": ["dns.servers"] });
         let mut agent = enrolled(
             allowed.clone(),
-            owner(&[], &[CapabilityId::AgentUpdate]),
+            owner(&[], &[CapabilityId::DnsServers]),
             Ok(()),
         );
-        assert_eq!(outcome(&mut agent, &update(1)), Some(Outcome::Applied));
-        assert_eq!(outcome(&mut agent, &update(1)), None);
+        assert_eq!(outcome(&mut agent, &change(1)), Some(Outcome::Applied));
+        assert_eq!(outcome(&mut agent, &change(1)), None);
 
         let unknown = Command {
             id: Uuid::from_u128(2),
@@ -663,8 +797,8 @@ mod tests {
         };
         let invalid = Command {
             id: Uuid::from_u128(3),
-            capability: "agent.update".to_owned(),
-            arguments: json!({ "version": "not a version!" }),
+            capability: "dns.servers".to_owned(),
+            arguments: json!({ "servers": ["not an address"] }),
         };
         assert_eq!(
             outcome(&mut agent, &unknown),
@@ -682,7 +816,7 @@ mod tests {
 
         let mut failing = agent_with_failure(allowed);
         assert_eq!(
-            outcome(&mut failing, &update(4)),
+            outcome(&mut failing, &change(4)),
             Some(Outcome::Failed {
                 reason: "signature check failed".to_owned()
             })
@@ -693,7 +827,7 @@ mod tests {
     fn agent_with_failure(config: serde_json::Value) -> Agent {
         enrolled(
             config,
-            owner(&[], &[CapabilityId::AgentUpdate]),
+            owner(&[], &[CapabilityId::DnsServers]),
             Err("signature check\nfailed".to_owned()),
         )
     }
@@ -703,24 +837,24 @@ mod tests {
         let cases = [
             (
                 json!({}),
-                &[CapabilityId::AgentUpdate][..],
+                &[CapabilityId::DnsServers][..],
                 Refusal::DeviceOff,
             ),
             (
-                json!({ "capabilities": ["agent.update"] }),
+                json!({ "capabilities": ["dns.servers"] }),
                 &[][..],
                 Refusal::OwnerOff,
             ),
             (
-                json!({ "capabilities": ["agent.update"], "read_only": true }),
-                &[CapabilityId::AgentUpdate][..],
+                json!({ "capabilities": ["dns.servers"], "read_only": true }),
+                &[CapabilityId::DnsServers][..],
                 Refusal::ReadOnly,
             ),
         ];
         for (config, capabilities, reason) in cases {
             let mut agent = enrolled(config, owner(&[], capabilities), Ok(()));
             assert_eq!(
-                outcome(&mut agent, &update(1)),
+                outcome(&mut agent, &change(1)),
                 Some(Outcome::Refused { reason })
             );
             fs_cleanup(&state(&agent));

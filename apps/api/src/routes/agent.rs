@@ -1,4 +1,5 @@
-//! The device listener's routes (`/agent/v1`, ADR-008, [`headquarter_protocol::paths`]).
+//! The device listener's routes (`/agent/v1`, ADR-008, [`headquarter_protocol::paths`]) and the
+//! update endpoint outside the versioned prefix (`/agent/update`, ADR-012).
 //!
 //! The listener ([`crate::helpers::listener`]) names the device by its client certificate's key;
 //! no route reads RSAuth headers or cookies. Enroll is the only route an unknown key may call.
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::header::RETRY_AFTER;
+use axum::http::header::{CONTENT_TYPE, RETRY_AFTER};
 use axum::http::{HeaderValue, StatusCode, Uri};
 use axum::middleware::from_fn;
 use axum::response::{IntoResponse, Response};
@@ -21,12 +22,12 @@ use axum::routing::post;
 use axum::{Extension, Json, Router};
 use headquarter_contracts::ErrorResponse;
 use headquarter_core::{
-    AgentService, Device, DeviceService, DomainError, Enroll, TelemetryService,
+    AgentService, Device, DeviceService, DomainError, Enroll, ReleaseService, TelemetryService,
 };
 use headquarter_middleware::{HttpError, JsonBody, not_found, request_id, request_logger};
 use headquarter_protocol::limits::{BODY_BYTES, INFLATED_BYTES};
 use headquarter_protocol::{
-    Capabilities, Enrolled, Poll, PollAnswer, Report, Results, Rotate, Settings, VERSION,
+    Capabilities, Download, Enrolled, Poll, PollAnswer, Report, Results, Rotate, Settings, VERSION,
     VersionMismatch, paths,
 };
 use tower_http::decompression::RequestDecompressionLayer;
@@ -51,6 +52,7 @@ pub struct AgentState {
     agent: AgentService,
     devices: DeviceService,
     telemetry: TelemetryService,
+    releases: ReleaseService,
     polls: Arc<Polls>,
     requests: Arc<Buckets<Uuid>>,
     enrollments: Arc<Buckets<IpAddr>>,
@@ -62,6 +64,7 @@ impl AgentState {
         agent: AgentService,
         devices: DeviceService,
         telemetry: TelemetryService,
+        releases: ReleaseService,
         polls: Arc<Polls>,
     ) -> Self {
         // Online means a request within twice the wait plus 15 seconds (ADR-008).
@@ -70,6 +73,7 @@ impl AgentState {
             agent,
             devices,
             telemetry,
+            releases,
             polls,
             requests: Arc::new(Buckets::new(REQUESTS, REQUEST_EVERY)),
             enrollments: Arc::new(Buckets::new(ENROLLS, ENROLL_EVERY)),
@@ -88,6 +92,7 @@ pub fn router(state: AgentState) -> Router {
         .route(paths::REPORTS, post(reports))
         .route(paths::RESULTS, post(results))
         .route(paths::ROTATE, post(rotate))
+        .route(paths::UPDATE, post(update))
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(INFLATED_BYTES))
         .layer(RequestDecompressionLayer::new())
@@ -264,6 +269,27 @@ async fn rotate(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// One file of a release the hub holds, for an active device: the agent verifies it against the
+/// signed manifest, so the hub serves it as stored.
+async fn update(
+    State(state): State<AgentState>,
+    Extension(peer): Extension<Peer>,
+    JsonBody(message): JsonBody<Download>,
+) -> Answer<Response> {
+    message
+        .validate()
+        .map_err(|error| DomainError::validation(error.to_string()))?;
+    let device = limited(&state, peer).await?;
+    let bytes = state.releases.download(&device, &message).await?;
+    tracing::info!(
+        device = %device.id,
+        version = message.version,
+        file = message.file,
+        "api.agent.update.download"
+    );
+    Ok(([(CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+}
+
 /// Another protocol version gets 426 with the one the hub speaks; anything else is not found.
 async fn fallback(uri: Uri) -> Response {
     let version = uri
@@ -337,7 +363,7 @@ mod tests {
     use headquarter_core::{
         AgentService, Caller, DeviceService, HubKeys, Level, NewToken, TelemetryService,
     };
-    use headquarter_protocol::{FieldId, KeyHash, Platform, Token, paths};
+    use headquarter_protocol::{FieldId, KeyHash, Keys, Platform, Token, paths};
     use http_body_util::{BodyExt, Full};
     use hyper::client::conn::http1::SendRequest;
     use hyper_util::rt::TokioIo;
@@ -390,9 +416,11 @@ mod tests {
         let devices = DeviceService::new(repository.clone(), clock.clone(), keys.clone());
         // A one second wait keeps idle polls short.
         let agent = AgentService::new(repository.clone(), clock.clone(), keys.clone(), 1);
-        let telemetry = TelemetryService::new(repository.clone(), repository.clone(), clock, 1);
+        let telemetry =
+            TelemetryService::new(repository.clone(), repository.clone(), clock.clone(), 1);
+        let releases = ReleaseService::new(repository.clone(), clock, Keys::builtin());
         let polls = Arc::new(Polls::default());
-        let app = create_device_app(agent, devices.clone(), telemetry, polls.clone());
+        let app = create_device_app(agent, devices.clone(), telemetry, releases, polls.clone());
         let tls = Arc::new(listener::tls(provider(), keys.clone()).expect("tls"));
         let socket = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = socket.local_addr().expect("address");

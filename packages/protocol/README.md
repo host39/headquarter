@@ -2,7 +2,7 @@
 
 `headquarter-protocol` is the wire protocol between the Headquarter agent and the hub. Both sides compile against the same types, so a message the agent writes is a message the hub reads. It follows [ADR-008](../../docs/adr/008-agent-transport-and-wire-protocol.md) (transport and messages), [ADR-009](../../docs/adr/009-device-enrollment-identity-and-trust.md) (tokens and keys) and [ADR-010](../../docs/adr/010-consent-and-permission-model.md) (catalog and policy).
 
-The crate does no IO and reads no clock or random generator: callers pass times and random bytes in. Its dependencies are serde, serde_json, base64, uuid and thiserror, and it builds for the hub and for every agent target of [ADR-007](../../docs/adr/007-agent-language-and-footprint.md), MIPS musl included (`make boundaries` keeps runtime, HTTP, TLS and database crates out). It has no Cargo features: the agent's size comes from its own capability modules (#27), and LTO drops whatever part of the catalog an agent never uses.
+The crate does no IO and reads no clock or random generator: callers pass times and random bytes in. Its dependencies are serde, serde_json, base64, uuid, thiserror and minisign-verify (release signatures, pure Rust), and it builds for the hub and for every agent target of [ADR-007](../../docs/adr/007-agent-language-and-footprint.md), MIPS musl included (`make boundaries` keeps runtime, HTTP, TLS and database crates out). It has no Cargo features: the agent's size comes from its own capability modules (#27), and LTO drops whatever part of the catalog an agent never uses.
 
 ## Routes and Messages
 
@@ -17,7 +17,13 @@ Every route is a `POST` under `/agent/v1` on the device listener, with a JSON bo
 | `/agent/v1/reports` | `Report`: samples, each a time and values by field id | 204 |
 | `/agent/v1/results` | `Results`: one `CommandResult` per command (Applied, Failed with a reason, Refused with a reason id) | 204 |
 
-A request for another protocol version gets 426 with `VersionMismatch { version }`. The log message (#36) and the update endpoint `/agent/update` (#31) are added by their issues; the update endpoint stays outside the versioned prefix.
+A request for another protocol version gets 426 with `VersionMismatch { version }`. The log message (#36) is added by its issue.
+
+`/agent/update` stays outside the versioned prefix, so an agent of any protocol version can fetch the release that speaks the hub's: `Download { version, file }` answers the bytes of `release.json`, `release.json.minisig` or an artifact of a release on the hub (up to `ARTIFACT_BYTES`).
+
+## Releases
+
+`release` reads the signed release manifest of [ADR-012](../../docs/adr/012-agent-packaging-signing-and-updates.md). `Keys::builtin` holds the minisign public keys compiled in from `release.pub` (empty until the owner adds the release key, so nothing verifies); `Keys::verify` checks `release.json` against `release.json.minisig` (Ed25519 or the post-quantum SLH-DSA keys of minisign 0.12, never legacy signatures) and then the manifest: name, semantic version, safe unique file names, SHA-256 and size of each artifact. `newer` compares versions by semver precedence. The hub and the agent both use it.
 
 `limits` holds the shared numbers: body sizes, the gzip threshold, poll answer size, wait and interval bounds.
 

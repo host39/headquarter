@@ -21,12 +21,14 @@ pub mod log;
 pub mod modules;
 #[cfg(any(feature = "network", feature = "router"))]
 pub mod netlink;
-#[cfg(feature = "router")]
+#[cfg(any(feature = "router", feature = "update"))]
 pub mod process;
 pub mod store;
 pub mod system;
 pub mod tls;
 pub mod uci;
+#[cfg(feature = "update")]
+pub mod update;
 #[cfg(feature = "router")]
 pub mod wireguard;
 

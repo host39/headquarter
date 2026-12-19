@@ -24,6 +24,7 @@ thiserror = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v7"] }
 
 [dev-dependencies]
+minisign = { workspace = true }
 tokio = { workspace = true }
 
 [lints]

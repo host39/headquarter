@@ -834,9 +834,12 @@ mod tests {
     use headquarter_core::testing::MemoryHubKeys;
     use headquarter_core::{
         AgentService, BoxError, Caller, CommandRepository, CommandService, CommandState,
-        DeviceService, DeviceUpdate, Enroll, Level, NewToken, PaginationOptions, SystemClock,
+        DeviceService, DeviceUpdate, Enroll, Level, NewToken, PaginationOptions, Release,
+        ReleaseRepository, SystemClock,
     };
-    use headquarter_protocol::{Action, CommandResult, FieldId, Outcome, Rotate, Token, Update};
+    use headquarter_protocol::{
+        Action, CommandResult, FieldId, Manifest, Outcome, Rotate, Token, Update,
+    };
 
     use super::*;
     use crate::{DbConfig, Env, create_pool};
@@ -977,8 +980,23 @@ mod tests {
             Arc::new(SqlxDeviceRepository::new(setup.pool.clone())),
             Arc::new(SystemClock),
         );
+        // The release must be on the hub; a version no other test uses.
+        let version = format!("0.2.0-test{}", Uuid::now_v7().simple());
+        let manifest = Manifest {
+            name: "headquarter-agent".to_owned(),
+            version: version.clone(),
+            artifacts: Vec::new(),
+        };
+        let release = Release {
+            raw: serde_json::to_vec(&manifest)?,
+            manifest,
+            signature: String::new(),
+            files: BTreeSet::new(),
+            imported: Utc::now(),
+        };
+        setup.repository.insert_release(&release, &[]).await?;
         let update = Action::AgentUpdate(Update {
-            version: "0.2.0".to_owned(),
+            version: version.clone(),
         });
         let waiting = commands
             .send(&setup.admin, &[device.id], update.clone())
@@ -1050,6 +1068,7 @@ mod tests {
             })
             .await?;
         assert_eq!(none.total, 0);
+        setup.repository.delete_release(&version).await?;
         Ok(())
     }
 

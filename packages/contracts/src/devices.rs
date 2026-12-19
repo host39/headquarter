@@ -90,6 +90,8 @@ pub struct CreatedEnrollmentTokenDto {
 pub struct DeviceDetailsDto {
     pub hostname: String,
     pub agent_version: String,
+    /// The hub holds a newer agent release than this agent runs.
+    pub needs_update: bool,
     /// The address of the device's latest request.
     pub address: Option<String>,
     /// The key fingerprint to compare with `headquarter-agent status` before approving.

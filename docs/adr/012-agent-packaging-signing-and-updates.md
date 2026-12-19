@@ -90,6 +90,17 @@ The package manager path and the hub-driven path install the same signed artifac
 - An update needs room for the new package next to the old one only briefly: the download goes to RAM (`/tmp`), and apk writes the new files over the old ones. The rollback copy stays in RAM, not on flash. Peak extra flash use is expected to be about one compressed binary (roughly 0.5 MB), not measured on a real overlay.
 - If the overlay lacks that space, the agent refuses the update before downloading and reports Not Enough Space with the numbers.
 
+### As Built in #31
+
+These defaults were taken while building the update path; the owner may change them.
+
+- **Releases reach the hub by an operator command,** `server release <directory>` with the manifest, its signature and the artifacts. The daily check of GitHub Releases and the portal upload come later (no portal in this phase). The hub stores the bundle in Postgres and keeps the three newest releases.
+- **The public keys live in `packages/protocol/release.pub`,** compiled into the agent and the hub. It holds no key until the owner adds one, so until then every manifest is refused. The verifier also accepts minisign's post-quantum SLH-DSA keys and never legacy (unhashed) signatures.
+- **The rollback copy of a package is the running release from the hub.** The agent fetches and checks it with the new one; an update is refused when the hub no longer holds the running release. Tarball installs keep a copy of the binary. On OpenWrt both copies stay in `/tmp`.
+- **The OpenWrt updater is a procd service of its own,** `/etc/init.d/headquarter-agent-update`, which the agent restarts after writing its request. A separate service, not a child of the agent's instance, so procd does not stop it with the agent.
+- **No progress results.** Adding Downloading or Installing to `Outcome` bumps the protocol version (ADR-008); the agent reports one result after the health gate: Applied, or Failed with the reason (rolled back, tampered, not newer). The hub's No Result timer of 15 minutes covers the 10-minute gate, and a late result still finishes the command.
+- **Not built:** the free space check (Not Enough Space). The download is bounded by `ARTIFACT_BYTES` (16 MiB).
+
 ## Consequences
 
 ### Positive

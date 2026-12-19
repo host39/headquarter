@@ -106,11 +106,13 @@ impl Modules {
             .collect()
     }
 
-    /// Capabilities some module carries out on `platform`.
+    /// Capabilities some module carries out on `platform`, and `agent.update` when the build has
+    /// the updater, which the agent core runs itself since it needs the hub connection.
     pub fn capabilities(&self, platform: Platform) -> BTreeSet<CapabilityId> {
-        self.actuators
-            .iter()
-            .map(|actuator| actuator.capability())
+        let actuators = self.actuators.iter().map(|actuator| actuator.capability());
+        #[cfg(feature = "update")]
+        let actuators = actuators.chain([CapabilityId::AgentUpdate]);
+        actuators
             .filter(|capability| capability.supports(platform))
             .collect()
     }
