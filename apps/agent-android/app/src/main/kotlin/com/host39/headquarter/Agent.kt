@@ -60,15 +60,8 @@ internal class Agent(private val context: Context) {
     /** The App Standby bucket and the battery exemption, which the portal shows (ADR-013). */
     private fun background(): JSONObject? {
         val bucket =
-            when (context.getSystemService(UsageStatsManager::class.java).appStandbyBucket) {
-                BUCKET_EXEMPTED -> "exempted"
-                UsageStatsManager.STANDBY_BUCKET_ACTIVE -> "active"
-                UsageStatsManager.STANDBY_BUCKET_WORKING_SET -> "working_set"
-                UsageStatsManager.STANDBY_BUCKET_FREQUENT -> "frequent"
-                UsageStatsManager.STANDBY_BUCKET_RARE -> "rare"
-                UsageStatsManager.STANDBY_BUCKET_RESTRICTED -> "restricted"
-                else -> return null
-            }
+            BUCKETS[context.getSystemService(UsageStatsManager::class.java).appStandbyBucket]
+                ?: return null
         val exempt =
             context.getSystemService(PowerManager::class.java)
                 .isIgnoringBatteryOptimizations(context.packageName)
@@ -79,7 +72,15 @@ internal class Agent(private val context: Context) {
         const val TAG = "Headquarter"
         const val NOT_ENROLLED = "Not enrolled"
 
-        /** `UsageStatsManager.STANDBY_BUCKET_EXEMPTED`, a system API constant. */
-        private const val BUCKET_EXEMPTED = 5
+        /** App Standby buckets by value; 5 is `STANDBY_BUCKET_EXEMPTED`, a system API constant. */
+        private val BUCKETS =
+            mapOf(
+                5 to "exempted",
+                UsageStatsManager.STANDBY_BUCKET_ACTIVE to "active",
+                UsageStatsManager.STANDBY_BUCKET_WORKING_SET to "working_set",
+                UsageStatsManager.STANDBY_BUCKET_FREQUENT to "frequent",
+                UsageStatsManager.STANDBY_BUCKET_RARE to "rare",
+                UsageStatsManager.STANDBY_BUCKET_RESTRICTED to "restricted",
+            )
     }
 }

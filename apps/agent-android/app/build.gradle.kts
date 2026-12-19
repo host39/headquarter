@@ -34,6 +34,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             // Android installs only signed APKs. App signing is out of scope (DotMCP app
             // distribution), so release builds carry the build machine's throwaway debug key: an
