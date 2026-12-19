@@ -79,7 +79,7 @@ jobs:
           echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
           if [ "$COPY" = first ] && [ "$TARGET" != x86_64-unknown-linux-musl ]; then
             sudo apt-get update -q
-            sudo apt-get install -y -q --no-install-recommends qemu-user-static
+            sudo apt-get install -y -q --no-install-recommends qemu-user
           fi
 
       # No Cargo cache: each copy builds from a clean tree, so the comparison means something.

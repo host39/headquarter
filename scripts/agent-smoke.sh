@@ -6,17 +6,17 @@
 #
 #   scripts/agent-smoke.sh <target> <binary>
 #
-# Needs openssl, python3 and, for other architectures, qemu-user-static.
+# Needs openssl, python3 and, for other architectures, qemu-user.
 set -euo pipefail
 
 target=${1-}
 binary=$(realpath "${2-}")
 case "$target" in
-  x86_64-*) emulator=() ;;
-  aarch64-*) emulator=(qemu-aarch64-static) ;;
-  armv7-*) emulator=(qemu-arm-static) ;;
-  mipsel-*) emulator=(qemu-mipsel-static) ;;
-  mips-*) emulator=(qemu-mips-static) ;;
+  x86_64-*) machine= ;;
+  aarch64-*) machine=aarch64 ;;
+  armv7-*) machine=arm ;;
+  mipsel-*) machine=mipsel ;;
+  mips-*) machine=mips ;;
   *)
     echo "Usage: $0 <target> <binary>" >&2
     exit 2
@@ -26,6 +26,20 @@ esac
   echo "Run the smoke test on an x86_64 host" >&2
   exit 2
 }
+emulator=()
+if [[ -n "$machine" ]]; then
+  # Debian and Ubuntu name it qemu-<machine> (package qemu-user) or qemu-<machine>-static.
+  for name in "qemu-$machine" "qemu-$machine-static"; do
+    if command -v "$name" >/dev/null; then
+      emulator=("$name")
+      break
+    fi
+  done
+  if [[ ${#emulator[@]} -eq 0 ]]; then
+    echo "No qemu-$machine; install qemu-user" >&2
+    exit 2
+  fi
+fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work=$(mktemp -d)
