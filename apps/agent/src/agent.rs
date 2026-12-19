@@ -19,7 +19,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use headquarter_protocol::limits::{BODY_BYTES, POLL_BYTES, POLL_COMMANDS, TEXT_BYTES};
+use headquarter_protocol::limits::{
+    BODY_BYTES, MAX_RESULTS, POLL_BYTES, POLL_COMMANDS, TEXT_BYTES,
+};
 use headquarter_protocol::{
     Action, Capabilities, Command, CommandResult, DevicePolicy, Keys, Outcome, Platform, Poll,
     PollAnswer, Refusal, Report, Results, Rotate, Sample, Settings, State, paths,
@@ -50,8 +52,6 @@ const POLL_SLACK: Duration = Duration::from_secs(30);
 const BATCH_BYTES: usize = BODY_BYTES - 4 * 1024;
 /// Command ids remembered since start, so a repeated id is ignored.
 const SEEN: usize = 1024;
-/// Results kept while the hub is unreachable.
-const RESULTS: usize = 256;
 /// Time one release file may take to download.
 #[cfg(feature = "update")]
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -459,10 +459,7 @@ impl Agent {
         self.settings_due = answer.settings != self.saved.settings.version;
         for command in answer.commands.iter().take(POLL_COMMANDS) {
             if let Some(result) = self.command(command) {
-                if self.results.len() == RESULTS {
-                    self.results.remove(0);
-                }
-                self.results.push(result);
+                self.keep(result);
             }
         }
         if answer.rotate {
@@ -593,11 +590,19 @@ impl Agent {
         {
             tracing::info!(command = %done.command, outcome = ?done.outcome, "agent.update.outcome");
             self.reporting = Some(done.command);
-            self.results.push(CommandResult {
+            self.keep(CommandResult {
                 id: done.command,
                 outcome: done.outcome,
             });
         }
+    }
+
+    /// Queues a result for the hub, dropping the oldest once [`MAX_RESULTS`] wait.
+    fn keep(&mut self, result: CommandResult) {
+        if self.results.len() == MAX_RESULTS {
+            self.results.remove(0);
+        }
+        self.results.push(result);
     }
 
     /// The typed action, if this build can run it and both policies allow it now.

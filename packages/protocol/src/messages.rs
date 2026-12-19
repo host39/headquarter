@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::command::ArgumentError;
 use crate::error::Invalid;
 use crate::ids::{ids, known_map, known_set};
-use crate::limits::{MAX_INTERVAL, MAX_PINS, MAX_WAIT, MIN_INTERVAL};
+use crate::limits::{MAX_INTERVAL, MAX_PINS, MAX_RESULTS, MAX_WAIT, MIN_INTERVAL};
 use crate::policy::supported;
 use crate::value::{text, version};
 use crate::{
@@ -215,6 +215,9 @@ pub struct Results {
 
 impl Results {
     pub fn validate(&self) -> Result<(), Invalid> {
+        if self.results.len() > MAX_RESULTS {
+            return Err(Invalid::TooMany("results"));
+        }
         self.results
             .iter()
             .try_for_each(|result| match &result.outcome {
