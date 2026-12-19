@@ -12,10 +12,15 @@ image="system-images;android-31;default;x86_64"
 sdk=${ANDROID_HOME:?set ANDROID_HOME}
 tools="$sdk/cmdline-tools/latest/bin"
 log="${RUNNER_TEMP:-/tmp}/emulator.log"
-yes | timeout 120 "$tools/sdkmanager" --licenses > /dev/null || true
+yes 2>/dev/null | timeout 120 "$tools/sdkmanager" --licenses > /dev/null || true
 echo "Installing the emulator and $image"
-yes | timeout 900 "$tools/sdkmanager" --install emulator platform-tools "$image" | tail -3
-echo no | timeout 120 "$tools/avdmanager" create avd --force --name headquarter --package "$image"
+if ! timeout 900 "$tools/sdkmanager" --install emulator platform-tools "$image" > "$log" 2>&1; then
+  tr '\r' '\n' < "$log" | tail -20 >&2
+  exit 1
+fi
+# A here-string, not a pipe: avdmanager may not read the answer, and pipefail would fail on it.
+timeout 120 "$tools/avdmanager" create avd --force --name headquarter --package "$image" <<< no ||
+  { echo "avdmanager could not create the device" >&2; exit 1; }
 
 export PATH="$sdk/platform-tools:$PATH"
 nohup "$sdk/emulator/emulator" -avd headquarter -no-window -no-audio -no-boot-anim -no-snapshot \
