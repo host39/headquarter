@@ -29,6 +29,7 @@ export default {
         "headquarter-database",
         "headquarter-logger",
         "headquarter-middleware",
+        "rsauth",
         "axum",
         "hyper",
         "sqlx",

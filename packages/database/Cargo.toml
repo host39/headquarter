@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 headquarter-core = { workspace = true }
 headquarter-logger = { workspace = true }
+rsauth = { workspace = true, features = ["migrate"] }
 sqlx = { workspace = true, features = [
   "chrono",
   "json",

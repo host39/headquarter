@@ -24,6 +24,8 @@ use crate::request_id;
 
 #[derive(Debug)]
 pub enum HttpError {
+    /// An RSAuth rejection: keeps its error body, `WWW-Authenticate` and `Retry-After` intact.
+    Auth(Box<rsauth::HttpError>),
     /// A domain or infrastructure failure from a service.
     Domain(DomainError),
     /// A transport-level rejection (for example an oversized body) with a ready-made body.
@@ -41,12 +43,15 @@ impl From<DomainError> for HttpError {
 
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
-        let (status, mut body) = match &self {
-            Self::Domain(error) => (status_code(error), format_error(error)),
-            Self::Status { status, body } => (*status, body.clone()),
+        let (status, mut body, domain) = match self {
+            Self::Auth(error) => {
+                return error.with_request_id(request_id::current()).into_response();
+            }
+            Self::Domain(error) => (status_code(&error), format_error(&error), Some(error)),
+            Self::Status { status, body } => (status, body, None),
         };
         body.request_id = request_id::current();
-        log(&self, status, &body);
+        log(domain.as_ref(), status, &body);
         (status, Json(body)).into_response()
     }
 }
@@ -102,17 +107,15 @@ fn format_error(error: &DomainError) -> ErrorResponse {
     }
 }
 
-fn log(error: &HttpError, status: StatusCode, body: &ErrorResponse) {
+fn log(domain: Option<&DomainError>, status: StatusCode, body: &ErrorResponse) {
     let status_code = status.as_u16();
     let code = body.code.as_deref();
     let request_id = body.request_id.as_deref();
 
     if status.is_server_error() {
-        let (reason, source) = match error {
-            HttpError::Domain(error) => {
-                (error.to_string(), error.source().map(ToString::to_string))
-            }
-            HttpError::Status { body, .. } => (body.error.clone(), None),
+        let (reason, source) = match domain {
+            Some(error) => (error.to_string(), error.source().map(ToString::to_string)),
+            None => (body.error.clone(), None),
         };
         tracing::error!(
             status = status_code,

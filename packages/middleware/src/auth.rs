@@ -1,63 +1,54 @@
-//! Authentication guard backed by the core `TokenVerifier` port.
+//! The one adapter to RSAuth ([ADR-005](../../../docs/adr/005-authentication-with-rsauth.md)).
 //!
-//! Wire it with `axum::middleware::from_fn_with_state(verifier, auth)`. Paths in [`PUBLIC_PATHS`]
-//! skip verification; every other request must pass the verifier or gets a `401`.
-//!
-//! Projects that need real authentication use rsauth's router and guard in place of this module,
-//! with one adapter here for the caller and error mapping (`docs/adr/005-authentication-with-rsauth.md`).
+//! People sign in through RSAuth's routes; devices never use RSAuth sessions (ADR-009). Each
+//! route group sits behind [`guard`] for its access level, and handlers read the caller with
+//! [`Identity`], so no handler names an RSAuth type.
 
-use std::sync::Arc;
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
+use headquarter_core::{Caller, Level};
+pub use rsauth::opaque::generate_setup;
+pub use rsauth::{AuthConfig, Guard, RsAuth};
+use rsauth::{OptionalAuthUser, Role};
 
-use axum::Json;
-use axum::extract::{Request, State};
-use axum::http::StatusCode;
-use axum::http::header::AUTHORIZATION;
-use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
-use headquarter_contracts::ErrorResponse;
-use headquarter_core::TokenVerifier;
+use crate::HttpError;
 
-use crate::request_id;
-
-/// Routes that never require a token.
-pub const PUBLIC_PATHS: [&str; 5] = ["/", "/health", "/health/ready", "/doc", "/ui"];
-
-/// The verified caller, available to handlers as `Extension<UserId>`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct UserId(pub String);
-
-pub async fn auth(
-    State(verifier): State<Arc<dyn TokenVerifier>>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    if PUBLIC_PATHS.contains(&request.uri().path()) {
-        return next.run(request).await;
+/// The guard layer for routes open from `level` up. Signed-out guests pass the `Guest` guard
+/// without a caller; the other guards answer `401` without a session and `403` below the level.
+pub fn guard(auth: &RsAuth, level: Level) -> Guard {
+    match level {
+        Level::Guest => auth.guard().optional(),
+        Level::User => auth.guard(),
+        Level::Manager => auth.guard().require(Role::Manager),
+        Level::Administrator => auth.guard().require(Role::Administrator),
     }
+}
 
-    let header = request
-        .headers()
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok());
+/// The caller of a request behind [`guard`]. Answers `500` on a route without a guard, a wiring
+/// mistake.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Identity(pub Caller);
 
-    match verifier.verify(header).await {
-        Ok(principal) => {
-            request.extensions_mut().insert(UserId(principal.user_id));
-            next.run(request).await
-        }
-        Err(error) => {
-            tracing::warn!(
-                path = request.uri().path(),
-                reason = %error,
-                request_id = request_id::current().as_deref(),
-                "middleware.auth.rejected"
-            );
-            let body = ErrorResponse {
-                request_id: request_id::current(),
-                ..ErrorResponse::new("Unauthorized", "UNAUTHORIZED")
-            };
-            (StatusCode::UNAUTHORIZED, Json(body)).into_response()
-        }
+impl<S: Send + Sync> FromRequestParts<S> for Identity {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let OptionalAuthUser(user) = OptionalAuthUser::from_request_parts(parts, state)
+            .await
+            .map_err(|error| HttpError::Auth(Box::new(error)))?;
+        Ok(Self(user.map_or(Caller::Guest, |user| Caller::Account {
+            id: user.user_id.as_uuid(),
+            level: level(user.role),
+        })))
+    }
+}
+
+fn level(role: Role) -> Level {
+    match role {
+        Role::Administrator => Level::Administrator,
+        Role::Manager => Level::Manager,
+        // A role added to RSAuth later gets the least access until Headquarter maps it.
+        _ => Level::User,
     }
 }
 
@@ -65,55 +56,222 @@ pub async fn auth(
 mod tests {
     use axum::Router;
     use axum::body::Body;
+    use axum::http::header::AUTHORIZATION;
+    use axum::http::{Request, StatusCode};
+    use axum::response::IntoResponse;
     use axum::routing::get;
-    use headquarter_core::{NoopTokenVerifier, RejectingTokenVerifier};
+    use http_body_util::BodyExt;
+    use rsauth::testing::{FakeOpaque, Fakes};
+    use rsauth::{ClientInfo, Invitee};
     use tower::ServiceExt;
 
     use super::*;
 
-    fn app(verifier: Arc<dyn TokenVerifier>) -> Router {
-        Router::new()
-            .route("/health", get(|| async { "ok" }))
-            .route(
-                "/private",
-                get(|axum::Extension(user): axum::Extension<UserId>| async move { user.0 }),
-            )
-            .layer(axum::middleware::from_fn_with_state(verifier, auth))
-    }
+    const SETUP_TOKEN: &str = "test-only-setup-token";
 
-    async fn status(verifier: Arc<dyn TokenVerifier>, uri: &str) -> StatusCode {
-        let request = Request::builder()
-            .uri(uri)
-            .body(Body::empty())
-            .expect("request");
-        app(verifier)
-            .oneshot(request)
+    async fn auth() -> RsAuth {
+        let config = AuthConfig::builder()
+            .setup_token(SETUP_TOKEN)
+            .opaque_setup(Fakes::SETUP)
+            .build()
+            .expect("test config");
+        RsAuth::builder()
+            .ports(Fakes::new().ports())
+            .config(config)
+            .build()
             .await
-            .expect("response")
-            .status()
+            .expect("in-memory RSAuth")
+    }
+
+    /// Registers the first account (an administrator) and returns its session token.
+    async fn administrator(auth: &RsAuth) -> String {
+        let opaque = auth.opaque().expect("password sign-in");
+        let registration = opaque
+            .register_start("admin", &FakeOpaque::request())
+            .await
+            .expect("registration");
+        let signed = opaque
+            .register_finish(
+                registration.token.expose(),
+                "Admin",
+                Some(SETUP_TOKEN),
+                &FakeOpaque::upload("test passphrase"),
+                &ClientInfo::default(),
+            )
+            .await
+            .expect("first administrator");
+        signed.token.expose().to_owned()
+    }
+
+    async fn whoami(Identity(caller): Identity) -> String {
+        format!("{:?}", caller.level())
+    }
+
+    fn app(auth: &RsAuth) -> Router {
+        let open = |level| {
+            Router::new()
+                .route("/", get(whoami))
+                .layer(guard(auth, level))
+        };
+        Router::new()
+            .nest("/guest", open(Level::Guest))
+            .nest("/user", open(Level::User))
+            .nest("/manager", open(Level::Manager))
+            .nest("/administrator", open(Level::Administrator))
+            .route("/unguarded", get(whoami))
+    }
+
+    async fn call(app: &Router, path: &str, token: Option<&str>) -> (StatusCode, String) {
+        let mut request = Request::builder().uri(path);
+        if let Some(token) = token {
+            request = request.header(AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).expect("request"))
+            .await
+            .expect("infallible");
+        let status = response.status();
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
     }
 
     #[tokio::test]
-    async fn public_paths_skip_the_verifier() {
+    async fn guests_reach_only_the_guest_level() {
+        let auth = auth().await;
+        let app = app(&auth);
         assert_eq!(
-            status(Arc::new(RejectingTokenVerifier), "/health").await,
-            StatusCode::OK
+            call(&app, "/guest", None).await,
+            (StatusCode::OK, "Guest".to_owned())
+        );
+        // A stale or forged token on a public route is a guest, not an error.
+        assert_eq!(
+            call(&app, "/guest", Some("forged")).await,
+            (StatusCode::OK, "Guest".to_owned())
+        );
+        for path in ["/user", "/manager", "/administrator"] {
+            assert_eq!(
+                call(&app, path, None).await.0,
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn administrators_reach_every_level() {
+        let auth = auth().await;
+        let token = administrator(&auth).await;
+        let app = app(&auth);
+        for path in ["/guest", "/user", "/manager", "/administrator"] {
+            assert_eq!(
+                call(&app, path, Some(&token)).await,
+                (StatusCode::OK, "Administrator".to_owned()),
+                "{path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn users_are_refused_above_their_level() {
+        let auth = auth().await;
+        let admin = administrator(&auth).await;
+        let token = account(&auth, &admin, "someone", Role::User).await;
+        let app = app(&auth);
+        for path in ["/guest", "/user"] {
+            assert_eq!(
+                call(&app, path, Some(&token)).await,
+                (StatusCode::OK, "User".to_owned()),
+                "{path}"
+            );
+        }
+        for path in ["/manager", "/administrator"] {
+            assert_eq!(
+                call(&app, path, Some(&token)).await.0,
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn managers_are_refused_administrator_routes() {
+        let auth = auth().await;
+        let admin = administrator(&auth).await;
+        let token = account(&auth, &admin, "lead", Role::Manager).await;
+        let app = app(&auth);
+        assert_eq!(
+            call(&app, "/manager", Some(&token)).await,
+            (StatusCode::OK, "Manager".to_owned())
+        );
+        assert_eq!(
+            call(&app, "/administrator", Some(&token)).await.0,
+            StatusCode::FORBIDDEN
         );
     }
 
     #[tokio::test]
-    async fn rejects_when_the_verifier_fails() {
+    async fn an_unguarded_route_is_a_wiring_error() {
+        let auth = auth().await;
         assert_eq!(
-            status(Arc::new(RejectingTokenVerifier), "/private").await,
-            StatusCode::UNAUTHORIZED
+            call(&app(&auth), "/unguarded", None).await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
         );
     }
 
-    #[tokio::test]
-    async fn passes_the_user_to_handlers() {
-        assert_eq!(
-            status(Arc::new(NoopTokenVerifier), "/private").await,
-            StatusCode::OK
-        );
+    #[test]
+    fn maps_every_role_to_its_level() {
+        assert_eq!(level(Role::User), Level::User);
+        assert_eq!(level(Role::Manager), Level::Manager);
+        assert_eq!(level(Role::Administrator), Level::Administrator);
+    }
+
+    #[test]
+    fn keeps_the_bearer_challenge() {
+        let error = HttpError::Auth(Box::new(rsauth::AuthError::Unauthorized.into()));
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers()["www-authenticate"], "Bearer");
+    }
+
+    /// Invites and enrolls an account with `role`, signs it in, and returns its session token.
+    async fn account(auth: &RsAuth, admin: &str, username: &str, role: Role) -> String {
+        let principal = auth.service().verify(admin).await.expect("administrator");
+        let invitee = Invitee::new(username, username, role).expect("invitee");
+        let enrollment = auth
+            .admin()
+            .invite(&principal, invitee)
+            .await
+            .expect("invited");
+        let opaque = auth.opaque().expect("password sign-in");
+        let step = opaque
+            .enroll_start(enrollment.token.expose(), &FakeOpaque::request())
+            .await
+            .expect("enrollment");
+        opaque
+            .enroll_finish(step.token.expose(), &FakeOpaque::upload("test passphrase"))
+            .await
+            .expect("enrolled");
+        let client = ClientInfo::default();
+        let login = opaque
+            .login_start(username, &FakeOpaque::request(), &client)
+            .await
+            .expect("login");
+        let signed = opaque
+            .login_finish(
+                login.token.expose(),
+                &FakeOpaque::finalization("test passphrase"),
+                &client,
+            )
+            .await
+            .expect("signed in")
+            .session()
+            .expect("no second factor");
+        signed.token.expose().to_owned()
     }
 }

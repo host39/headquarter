@@ -37,6 +37,10 @@ rsauth is pinned to a release tag, or to a commit (`rev`) until rsauth publishes
 
 The step-by-step wiring lives in rsauth's [integration guide](https://github.com/atb00ker/rsauth/blob/main/docs/integration.md); projects follow it rather than a copy in this repository.
 
+### In Headquarter
+
+Headquarter adopted RSAuth in #24: password sign-in only, the router under `/api`, and the template's `auth` middleware, `TokenVerifier` port, its two adapters, and `AUTH_DISABLED` removed. RSAuth's three roles plus signed-out guests are the four access levels of [ADR-010](./010-consent-and-permission-model.md) (`headquarter_core::Level`); `headquarter_middleware::guard` picks the RSAuth guard for a level and the `Identity` extractor gives handlers a `Caller`. Devices never use RSAuth sessions ([ADR-009](./009-device-enrollment-identity-and-trust.md)).
+
 ## Consequences
 
 ### Positive

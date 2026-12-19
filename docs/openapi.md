@@ -9,7 +9,7 @@ With the API running locally:
 - **OpenAPI JSON**: <http://localhost:3000/doc>
 - **Swagger UI**: <http://localhost:3000/ui> (assets load from the jsDelivr CDN, pinned by Subresource Integrity and allowed by the page's own content security policy; a new Swagger UI version needs new `integrity` hashes, and a changed inline script a new hash in `SWAGGER_UI_POLICY`)
 
-Both endpoints are public (no token required).
+Both endpoints are public (no token required). The document also lists RSAuth's sign-in and account routes under `/api/auth` and `/api/admin` (schemas named `rsauth.*`) with the `bearerAuth` security scheme.
 
 ## Adding a Documented Route
 
@@ -49,7 +49,7 @@ Both endpoints are public (no token required).
    }
    ```
 
-3. Merge the router in `apps/api/src/routes/mod.rs` (`.merge(widgets::router())`) and add a tag to `ApiDoc` in `apps/api/src/routes/docs.rs`.
+3. Merge the router in `apps/api/src/routes/mod.rs` behind the guard of its [access level](./env.md#access-levels) (`.nest("/api/v1", widgets::router().layer(guard(auth, Level::User)))`), read the caller with the `Identity` extractor where the answer depends on it, and add a tag to `ApiDoc` in `apps/api/src/routes/docs.rs`.
 4. Restart the API and refresh `/ui` to see the new operation.
 
 Routes registered with `routes!` share one handler function per path and method, and `split_for_parts` turns the collected router into the axum `Router` plus the OpenAPI document.

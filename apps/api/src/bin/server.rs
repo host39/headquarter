@@ -1,8 +1,10 @@
-//! HTTP server and one-shot migration command.
+//! HTTP server, one-shot migration command, and the generator of `AUTH_OPAQUE_SETUP`.
 
+use std::io::{self, Write};
+use std::net::SocketAddr;
 use std::process::ExitCode;
 
-use headquarter_api::helpers::bootstrap::ApiContext;
+use headquarter_api::helpers::bootstrap::{ApiContext, purge};
 use headquarter_core::BoxError;
 use headquarter_database::operations::migrate;
 use tokio::net::TcpListener;
@@ -13,7 +15,12 @@ async fn main() -> Result<ExitCode, BoxError> {
     match (args.next(), args.next()) {
         (None, None) => Ok(run().await),
         (Some(command), None) if command == "migrate" => Ok(migrate::execute().await),
-        _ => Err("usage: server [migrate]".into()),
+        // Prints a new OPAQUE server setup for the secret store; every instance must share it.
+        (Some(command), None) if command == "opaque-setup" => {
+            writeln!(io::stdout(), "{}", headquarter_middleware::generate_setup())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err("usage: server [migrate | opaque-setup]".into()),
     }
 }
 
@@ -42,7 +49,12 @@ async fn run() -> ExitCode {
 }
 
 async fn serve(context: ApiContext) -> Result<(), BoxError> {
-    let ApiContext { config, app, db } = context;
+    let ApiContext {
+        config,
+        app,
+        db,
+        auth,
+    } = context;
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
     tracing::info!(
         host = config.host,
@@ -51,9 +63,16 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         "api.server.listening"
     );
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    let cleanup = tokio::spawn(purge(auth));
+    // The peer address feeds RSAuth's per-IP limits and `AUTH_TRUSTED_PROXIES`.
+    let served = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown())
+    .await;
+    cleanup.abort();
+    served?;
 
     db.close().await;
     tracing::info!("api.server.stopped");

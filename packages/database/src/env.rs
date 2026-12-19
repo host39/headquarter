@@ -41,6 +41,12 @@ impl FromIterator<(String, String)> for Env {
     }
 }
 
+impl AsRef<HashMap<String, String>> for Env {
+    fn as_ref(&self) -> &HashMap<String, String> {
+        &self.0
+    }
+}
+
 impl<const N: usize> From<[(&str, &str); N]> for Env {
     fn from(pairs: [(&str, &str); N]) -> Self {
         pairs

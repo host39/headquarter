@@ -1,4 +1,5 @@
-//! PostgreSQL schema migrations shared by startup and the manual commands.
+//! PostgreSQL schema migrations shared by startup and the manual commands: RSAuth's `auth` schema
+//! first, since Headquarter's tables reference `auth.users`, then Headquarter's own.
 
 mod command;
 pub mod seed;
@@ -12,6 +13,11 @@ use crate::types::DbPool;
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
 pub async fn prepare(pool: &DbPool, auto_migrate: bool) -> Result<(), BoxError> {
+    if auto_migrate {
+        rsauth::migrate(pool).await?;
+    } else if !rsauth::schema_status(pool).await?.is_current() {
+        return Err("database.migrations.auth-out-of-date".into());
+    }
     reconcile(pool, &MIGRATOR, auto_migrate).await?;
     tracing::info!(auto_migrate, "database.migrations.ready");
     Ok(())
@@ -94,6 +100,25 @@ mod tests {
                 .expect_err("stale history");
             assert_eq!(error.to_string(), "database.migrations.out-of-date");
         }
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres via make test-db"]
+    async fn auth_schema_comes_first() -> Result<(), BoxError> {
+        let config = DbConfig::parse(&Env::load())?;
+        let pool = pool_options(&config)
+            .max_connections(1)
+            .connect_with(connect_options(&config))
+            .await?;
+        prepare(&pool, true).await?;
+        prepare(&pool, false).await?;
+        assert!(rsauth::schema_status(&pool).await?.is_current());
+        let users: bool = sqlx::query_scalar("SELECT to_regclass('auth.users') IS NOT NULL")
+            .fetch_one(&pool)
+            .await?;
+        assert!(users);
         pool.close().await;
         Ok(())
     }
