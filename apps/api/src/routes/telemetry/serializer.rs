@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use headquarter_contracts::{
     FieldCategory, FieldClass, FieldStatus, HistoryChoice, HistoryPointDto, HistoryRange,
-    HistorySeriesDto, SharingDto, SharingFieldChange, SharingFieldDto, TelemetryDto,
-    TelemetryFieldDto, TelemetryHistoryDto, TelemetryValue, UpdateSharingRequest,
+    HistorySeriesDto, SharingCapabilityDto, SharingDto, SharingFieldChange, SharingFieldDto,
+    TelemetryDto, TelemetryFieldDto, TelemetryHistoryDto, TelemetryValue, UpdateSharingRequest,
 };
 use headquarter_core::{
     FieldChange, History, Overview, Range, Series, Sharing, SharingUpdate, Status,
@@ -64,8 +64,19 @@ pub fn sharing(sharing: Sharing) -> SharingDto {
     SharingDto {
         device_id: sharing.device.id.to_string(),
         interval: sharing.device.interval,
-        read_only: sharing.device.read_only,
+        read_only: sharing.device.read_only || sharing.device.device_policy.read_only,
         editable: sharing.editable,
+        ask_before_change: sharing.device.ask,
+        capabilities: sharing
+            .capabilities
+            .into_iter()
+            .map(|capability| SharingCapabilityDto {
+                id: capability.capability.id().to_owned(),
+                supported: capability.supported,
+                allowed_on_device: capability.allowed,
+                on: capability.on,
+            })
+            .collect(),
         fields: sharing
             .fields
             .into_iter()
@@ -102,6 +113,8 @@ pub fn update(request: UpdateSharingRequest) -> SharingUpdate {
                 (id, change)
             })
             .collect::<BTreeMap<_, _>>(),
+        capabilities: request.capabilities.unwrap_or_default(),
+        ask: request.ask_before_change,
     }
 }
 

@@ -142,7 +142,8 @@ pub struct HubKeyDto {
     pub behind: Vec<String>,
 }
 
-/// `PATCH /api/v1/devices/{deviceId}`: rename a device or assign its owner.
+/// `PATCH /api/v1/devices/{deviceId}`: rename a device, assign its owner or set Read Only on the
+/// hub.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
@@ -150,6 +151,9 @@ pub struct UpdateDeviceRequest {
     pub name: Option<String>,
     /// An account id.
     pub owner_id: Option<String>,
+    /// Read Only on the hub: no change reaches the device. Clearing it takes effect once the
+    /// device's own configuration allows changes too.
+    pub read_only: Option<bool>,
 }
 
 #[cfg(test)]

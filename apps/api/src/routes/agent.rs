@@ -172,7 +172,7 @@ async fn poll(
     let hold = state.polls.hold(device.id);
     let mut woken = pin!(hold.notify.notified());
     woken.as_mut().enable();
-    let (answer, ready) = state.agent.answer(&device, message.settings)?;
+    let (answer, ready) = state.agent.answer(&device, message.settings).await?;
     if ready {
         return Ok(Json(answer));
     }
@@ -190,7 +190,7 @@ async fn poll(
         return Ok(Json(answer));
     }
     device = state.agent.reload(device.id).await?;
-    Ok(Json(state.agent.answer(&device, message.settings)?.0))
+    Ok(Json(state.agent.answer(&device, message.settings).await?.0))
 }
 
 async fn settings(
@@ -239,14 +239,18 @@ async fn reports(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Checks command results. Recording them is #8.
+/// Records command results. A result for a command the device was not sent, or one that already
+/// ended, is skipped and logged.
 async fn results(
     State(state): State<AgentState>,
     Extension(peer): Extension<Peer>,
     JsonBody(results): JsonBody<Results>,
 ) -> Answer<StatusCode> {
     let device = limited(&state, peer).await?;
-    state.agent.results(&device, &results)?;
+    let skipped = state.agent.results(&device, results).await?;
+    if skipped > 0 {
+        tracing::warn!(device = %device.id, skipped, "api.agent.results.skipped");
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

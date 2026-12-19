@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, TimeDelta, Utc};
 use headquarter_protocol::limits::DEFAULT_INTERVAL;
 use headquarter_protocol::{
-    CapabilityId, DevicePolicy, FieldId, KeyHash, Platform, Policy, Settings, State,
+    CapabilityId, DevicePolicy, FieldId, KeyHash, Platform, Policy, Refusal, Settings, State,
 };
 use uuid::Uuid;
 
@@ -67,8 +67,12 @@ pub struct Device {
     pub supported: BTreeSet<CapabilityId>,
     /// The agent's local policy: the ceiling of what it collects and runs (ADR-010).
     pub device_policy: DevicePolicy,
-    /// What the owner shares (ADR-010). Starts at the catalog defaults.
+    /// What the owner shares and which capabilities are on (ADR-010). Starts at the catalog
+    /// defaults.
     pub owner_policy: Policy,
+    /// Ask Me Before Each Change: a command from anyone but the owner waits for the owner's
+    /// approval (ADR-010). Set by the owner, off by default.
+    pub ask: bool,
     /// Seconds between reports, set by the owner.
     pub interval: u32,
     /// How long each field keeps history; a field left out keeps its latest value only.
@@ -109,11 +113,38 @@ impl Device {
     /// What the agent may collect and run: the intersection of both policies. Read Only from the
     /// enrollment token allows no capability, whatever the agent's own setting says.
     pub fn effective(&self) -> Policy {
+        self.ceiling().effective(&self.owner_policy)
+    }
+
+    /// Whether the hub may send a `capability` command now, and if not, why (ADR-010,
+    /// "Enforcement"): the device must be active, the platform and the agent build must have the
+    /// capability, and Read Only, the device policy and the owner policy must allow it.
+    pub fn permit(&self, capability: CapabilityId) -> Result<(), Refusal> {
+        if !capability.supports(self.platform) || !self.supported.contains(&capability) {
+            return Err(Refusal::Unsupported);
+        }
+        self.ceiling().permit(&self.owner_policy, capability)
+    }
+
+    /// The capabilities whose commands may still wait to be sent: none unless the device is
+    /// active.
+    pub fn permitted(&self) -> BTreeSet<CapabilityId> {
+        if self.state != DeviceState::Active {
+            return BTreeSet::new();
+        }
+        CapabilityId::ALL
+            .iter()
+            .copied()
+            .filter(|capability| self.permit(*capability).is_ok())
+            .collect()
+    }
+
+    /// The device policy with Read Only from the enrollment token added.
+    fn ceiling(&self) -> DevicePolicy {
         DevicePolicy {
             read_only: self.read_only || self.device_policy.read_only,
             ..self.device_policy.clone()
         }
-        .effective(&self.owner_policy)
     }
 
     /// The state an agent sees; `None` for a rejected or revoked device, which is refused.
@@ -188,6 +219,7 @@ impl Device {
     pub(crate) fn reset_sharing(self, owner_chose: bool) -> Self {
         Self {
             owner_policy: default_policy(self.platform, owner_chose),
+            ask: false,
             interval: DEFAULT_INTERVAL,
             history: default_history(self.platform),
             ..self
@@ -343,6 +375,7 @@ mod tests {
             supported: BTreeSet::new(),
             device_policy: DevicePolicy::default(),
             owner_policy: Policy::default(),
+            ask: false,
             interval: DEFAULT_INTERVAL,
             history: BTreeMap::new(),
             settings: 1,

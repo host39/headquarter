@@ -12,8 +12,8 @@ pub use crate::domains::devices::entities::{
     Audit, AuditAction, Device, DeviceState, EnrollmentToken, Expiry, Forget, History,
 };
 pub use crate::domains::devices::repositories::{
-    Announcement, DeviceQuery, DeviceRepository, Enrollment,
+    ActivityQuery, Announcement, DeviceQuery, DeviceRepository, Enrollment,
 };
 pub use crate::domains::devices::services::{
-    AgentService, DeviceService, DeviceUpdate, Enroll, HubKey, NewToken,
+    ActivityFilter, AgentService, DeviceService, DeviceUpdate, Enroll, HubKey, NewToken,
 };

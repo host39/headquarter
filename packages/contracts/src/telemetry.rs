@@ -167,7 +167,23 @@ pub struct SharingFieldDto {
     pub history: HistoryChoice,
 }
 
-/// `GET /api/v1/devices/{deviceId}/sharing`: what the device shares and how often it reports.
+/// One write capability on one device.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct SharingCapabilityDto {
+    /// `agent.update`, `dns.servers`, `hosts.entries` or `routes.static`.
+    pub id: String,
+    /// The device's platform and agent have it; otherwise shown as Not Supported.
+    pub supported: bool,
+    /// The agent's configuration on the device allows it and the device is not Read Only.
+    pub allowed_on_device: bool,
+    /// The owner turned it on.
+    pub on: bool,
+}
+
+/// `GET /api/v1/devices/{deviceId}/sharing`: what the device shares, which changes it takes and
+/// how often it reports.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
@@ -179,6 +195,9 @@ pub struct SharingDto {
     /// Only the owner may change it.
     pub editable: bool,
     pub fields: Vec<SharingFieldDto>,
+    pub capabilities: Vec<SharingCapabilityDto>,
+    /// Ask Me Before Each Change: changes from others wait for the owner's approval.
+    pub ask_before_change: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -200,6 +219,10 @@ pub struct UpdateSharingRequest {
     pub interval: Option<u32>,
     /// Changes by field id.
     pub fields: Option<BTreeMap<String, SharingFieldChange>>,
+    /// Write capabilities on or off, by id. Turning one off cancels its waiting changes.
+    pub capabilities: Option<BTreeMap<String, bool>>,
+    /// Ask Me Before Each Change.
+    pub ask_before_change: Option<bool>,
 }
 
 #[cfg(test)]

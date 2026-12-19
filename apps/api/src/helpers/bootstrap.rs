@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use headquarter_core::{AgentService, BoxError, DeviceService, SystemClock, TelemetryService};
+use headquarter_core::{
+    AgentService, BoxError, CommandService, DeviceService, SystemClock, TelemetryService,
+};
 use headquarter_database::operations::migrate;
 use headquarter_database::repositories::{SqlxDeviceRepository, SqlxTelemetryRepository};
 use headquarter_database::{DbPool, Env};
@@ -29,6 +31,7 @@ pub struct ApiContext {
     pub auth: RsAuth,
     pub devices: DeviceService,
     pub telemetry: TelemetryService,
+    pub commands: CommandService,
 }
 
 impl ApiContext {
@@ -67,6 +70,7 @@ impl ApiContext {
             keys,
             DEFAULT_WAIT,
         );
+        let commands = CommandService::new(repository.clone(), Arc::new(SystemClock));
         let telemetry = TelemetryService::new(
             repository,
             Arc::new(SqlxTelemetryRepository::new(db.clone())),
@@ -85,6 +89,7 @@ impl ApiContext {
             auth: auth.clone(),
             devices: devices.clone(),
             telemetry: telemetry.clone(),
+            commands: commands.clone(),
             polls: polls.clone(),
         });
         let device_app = create_device_app(agent, devices.clone(), telemetry.clone(), polls);
@@ -98,6 +103,7 @@ impl ApiContext {
             auth,
             devices,
             telemetry,
+            commands,
         })
     }
 }
@@ -119,6 +125,16 @@ pub async fn telemetry(telemetry: TelemetryService) {
             cleanup("api.telemetry", telemetry.expire()).await;
         }
         runs = runs.wrapping_add(1);
+    }
+}
+
+/// Ends commands whose time ran out every minute while the server runs: Expired while waiting,
+/// No Result once sent (ADR-010).
+pub async fn commands(commands: CommandService) {
+    let mut every = tokio::time::interval(Duration::from_secs(60));
+    loop {
+        every.tick().await;
+        cleanup("api.commands", commands.expire()).await;
     }
 }
 

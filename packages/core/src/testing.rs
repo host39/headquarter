@@ -9,14 +9,16 @@ use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Utc};
 use headquarter_protocol::{FieldId, KeyHash, TokenId};
 use uuid::Uuid;
 
+use crate::domains::commands::{Command, CommandRepository, CommandState};
 use crate::domains::devices::{
-    Announcement, Audit, Device, DeviceQuery, DeviceRepository, Enrollment, EnrollmentToken, Forget,
+    ActivityQuery, Announcement, Audit, Device, DeviceQuery, DeviceRepository, Enrollment,
+    EnrollmentToken, Forget,
 };
 use crate::domains::telemetry::{Bucket, Point, Reading, Series, Stored, TelemetryRepository};
 use crate::ports::clock::Clock;
 use crate::ports::hub_keys::{HubKeys, Pins};
 use crate::shared::errors::{BoxError, DomainResult};
-use crate::shared::types::PaginatedResult;
+use crate::shared::types::{PaginatedResult, PaginationOptions};
 
 /// A clock that stands still until a test moves it.
 #[derive(Debug)]
@@ -56,9 +58,10 @@ struct Store {
     audit: Vec<Audit>,
     readings: HashMap<(Uuid, FieldId), Reading>,
     points: Vec<(Uuid, Point)>,
+    commands: HashMap<Uuid, Command>,
 }
 
-/// [`DeviceRepository`] and [`TelemetryRepository`] in memory, with the same transaction and
+/// [`DeviceRepository`], [`CommandRepository`] and [`TelemetryRepository`] in memory, with the same transaction and
 /// revision rules as Postgres. Owners are not checked against accounts. Rollups are computed
 /// from the raw samples when read, which are never dropped.
 #[derive(Default)]
@@ -134,6 +137,7 @@ impl Store {
             settings: stored.settings,
             settings_seen: stored.settings_seen,
             owner_policy: stored.owner_policy.clone(),
+            ask: stored.ask,
             interval: stored.interval,
             history: stored.history.clone(),
             ..device.clone()
@@ -295,6 +299,9 @@ impl DeviceRepository for MemoryDevices {
             return Ok(false);
         }
         store.devices.remove(&device.id);
+        store
+            .commands
+            .retain(|_, command| command.device != device.id);
         store.readings.retain(|(id, _), _| *id != device.id);
         store.points.retain(|(id, _)| *id != device.id);
         // Deleting a device deletes the pending enrollments that would replace it.
@@ -384,6 +391,145 @@ impl DeviceRepository for MemoryDevices {
         behind.sort();
         Ok(behind)
     }
+
+    async fn activity(&self, query: ActivityQuery) -> DomainResult<PaginatedResult<Audit>> {
+        let store = self.store();
+        let owned = |device: Option<Uuid>| {
+            device.is_some_and(|id| {
+                store
+                    .devices
+                    .get(&id)
+                    .is_some_and(|device| device.owner == query.owner)
+            })
+        };
+        let mut entries: Vec<_> = store
+            .audit
+            .iter()
+            .filter(|entry| query.owner.is_none() || owned(entry.device))
+            .filter(|entry| query.device.is_none() || entry.device == query.device)
+            .filter(|entry| query.actor.is_none() || entry.actor == query.actor)
+            .filter(|entry| query.actions.is_empty() || query.actions.contains(&entry.action))
+            .filter(|entry| query.from.is_none_or(|from| entry.at >= from))
+            .filter(|entry| query.to.is_none_or(|to| entry.at < to))
+            .cloned()
+            .collect();
+        entries.sort_by_key(|entry| std::cmp::Reverse((entry.at, entry.id)));
+        Ok(page(entries, query.page))
+    }
+}
+
+#[async_trait]
+impl CommandRepository for MemoryDevices {
+    async fn insert_commands(&self, commands: &[Command], audits: &[Audit]) -> DomainResult<()> {
+        let mut store = self.store();
+        for command in commands {
+            store.commands.insert(command.id, command.clone());
+        }
+        store.audit.extend_from_slice(audits);
+        Ok(())
+    }
+
+    async fn command(&self, id: Uuid) -> DomainResult<Option<Command>> {
+        Ok(self.store().commands.get(&id).cloned())
+    }
+
+    async fn commands(
+        &self,
+        device: Uuid,
+        page_options: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<Command>> {
+        let mut commands = self.device_commands(device, |_| true);
+        commands.reverse();
+        Ok(page(commands, page_options))
+    }
+
+    async fn waiting(&self, device: Uuid) -> DomainResult<Vec<Command>> {
+        Ok(self.device_commands(device, CommandState::waiting))
+    }
+
+    async fn queued(&self, device: Uuid, limit: usize) -> DomainResult<Vec<Command>> {
+        let mut queued = self.device_commands(device, |state| state == CommandState::Queued);
+        queued.truncate(limit);
+        Ok(queued)
+    }
+
+    async fn transition(
+        &self,
+        command: &Command,
+        from: CommandState,
+        audit: &Audit,
+    ) -> DomainResult<bool> {
+        let mut store = self.store();
+        let Some(stored) = store.commands.get_mut(&command.id) else {
+            return Ok(false);
+        };
+        if stored.state != from {
+            return Ok(false);
+        }
+        *stored = command.clone();
+        store.audit.push(audit.clone());
+        Ok(true)
+    }
+
+    async fn send(&self, commands: &[Command]) -> DomainResult<Vec<Uuid>> {
+        let mut store = self.store();
+        let mut sent = Vec::new();
+        for command in commands {
+            if let Some(stored) = store
+                .commands
+                .get_mut(&command.id)
+                .filter(|stored| stored.state == CommandState::Queued)
+            {
+                *stored = command.clone();
+                sent.push(command.id);
+            }
+        }
+        Ok(sent)
+    }
+
+    async fn overdue(&self, now: DateTime<Utc>, limit: usize) -> DomainResult<Vec<Command>> {
+        let mut overdue: Vec<_> = self
+            .store()
+            .commands
+            .values()
+            .filter(|command| {
+                matches!(
+                    command.state,
+                    CommandState::AwaitingOwner | CommandState::Queued | CommandState::Sent
+                ) && command.expires_at.is_some_and(|at| at < now)
+            })
+            .cloned()
+            .collect();
+        overdue.sort_by_key(|command| (command.created_at, command.id));
+        overdue.truncate(limit);
+        Ok(overdue)
+    }
+}
+
+impl MemoryDevices {
+    /// The device's commands in `states`, oldest first.
+    fn device_commands(&self, device: Uuid, states: impl Fn(CommandState) -> bool) -> Vec<Command> {
+        let mut commands: Vec<_> = self
+            .store()
+            .commands
+            .values()
+            .filter(|command| command.device == device && states(command.state))
+            .cloned()
+            .collect();
+        commands.sort_by_key(|command| (command.created_at, command.id));
+        commands
+    }
+}
+
+/// One page of `items`, with their total.
+fn page<T>(items: Vec<T>, options: PaginationOptions) -> PaginatedResult<T> {
+    let total = items.len() as u64;
+    let items = items
+        .into_iter()
+        .skip(options.offset as usize)
+        .take(options.limit as usize)
+        .collect();
+    PaginatedResult { items, total }
 }
 
 #[async_trait]

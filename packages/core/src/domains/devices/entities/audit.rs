@@ -33,9 +33,67 @@ pub enum AuditAction {
     HubRotationStarted,
     HubRotationCompleted,
     HubRotationCancelled,
+    /// The agent reported a different device policy: changed on the device.
+    DevicePolicyChanged,
+    /// An administrator set or cleared Read Only.
+    ReadOnlyChanged,
+    /// A command was queued for the device.
+    CommandQueued,
+    /// A command waits for the owner's approval (Ask Me Before Each Change).
+    CommandAwaitingOwner,
+    CommandApproved,
+    /// The owner declined a command; it is cancelled.
+    CommandDeclined,
+    /// The hub or the agent refused a command; `details.reason` says why.
+    CommandRefused,
+    CommandApplied,
+    CommandFailed,
+    /// A command was not sent, or not approved, in time.
+    CommandExpired,
+    /// The agent sent no result in time.
+    CommandNoResult,
+    /// A waiting command lost its permission and was cancelled.
+    CommandCancelled,
 }
 
 impl AuditAction {
+    pub const ALL: [Self; 30] = [
+        Self::TokenCreated,
+        Self::TokenCancelled,
+        Self::DeviceEnrolled,
+        Self::DeviceApproved,
+        Self::DeviceReplaced,
+        Self::DeviceRejected,
+        Self::DeviceRevoked,
+        Self::DeviceRenamed,
+        Self::OwnerChanged,
+        Self::SharingChanged,
+        Self::DeviceDeleted,
+        Self::KeyRotationRequested,
+        Self::KeyAnnounced,
+        Self::KeyRotated,
+        Self::KeyConflict,
+        Self::HubRotationStarted,
+        Self::HubRotationCompleted,
+        Self::HubRotationCancelled,
+        Self::DevicePolicyChanged,
+        Self::ReadOnlyChanged,
+        Self::CommandQueued,
+        Self::CommandAwaitingOwner,
+        Self::CommandApproved,
+        Self::CommandDeclined,
+        Self::CommandRefused,
+        Self::CommandApplied,
+        Self::CommandFailed,
+        Self::CommandExpired,
+        Self::CommandNoResult,
+        Self::CommandCancelled,
+    ];
+
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|action| action.id() == id)
+    }
+
     pub const fn id(self) -> &'static str {
         match self {
             Self::TokenCreated => "token.created",
@@ -56,6 +114,18 @@ impl AuditAction {
             Self::HubRotationStarted => "hub-key.rotation-started",
             Self::HubRotationCompleted => "hub-key.rotation-completed",
             Self::HubRotationCancelled => "hub-key.rotation-cancelled",
+            Self::DevicePolicyChanged => "device.policy-changed",
+            Self::ReadOnlyChanged => "device.read-only-changed",
+            Self::CommandQueued => "command.queued",
+            Self::CommandAwaitingOwner => "command.awaiting-owner",
+            Self::CommandApproved => "command.approved",
+            Self::CommandDeclined => "command.declined",
+            Self::CommandRefused => "command.refused",
+            Self::CommandApplied => "command.applied",
+            Self::CommandFailed => "command.failed",
+            Self::CommandExpired => "command.expired",
+            Self::CommandNoResult => "command.no-result",
+            Self::CommandCancelled => "command.cancelled",
         }
     }
 }
@@ -87,5 +157,18 @@ impl Audit {
             action,
             details,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actions_round_trip() {
+        for action in AuditAction::ALL {
+            assert_eq!(AuditAction::parse(action.id()), Some(action));
+        }
+        assert_eq!(AuditAction::parse("command"), None);
     }
 }

@@ -8,7 +8,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use headquarter_core::testing::{FixedClock, MemoryDevices, MemoryHubKeys};
-use headquarter_core::{DeviceService, Environment, LogLevel, TelemetryService};
+use headquarter_core::{CommandService, DeviceService, Environment, LogLevel, TelemetryService};
 use headquarter_database::{DbConfig, DbSsl};
 use headquarter_middleware::{AuthConfig, RsAuth};
 use headquarter_protocol::KeyHash;
@@ -69,11 +69,12 @@ pub async fn auth() -> RsAuth {
 /// The pin every test token carries.
 pub const PIN: KeyHash = KeyHash([5; 32]);
 
-/// The device and telemetry services on one in-memory repository and a fixed clock.
+/// The device, telemetry and command services on one in-memory repository and a fixed clock.
 #[derive(Clone)]
 pub struct Services {
     pub devices: DeviceService,
     pub telemetry: TelemetryService,
+    pub commands: CommandService,
     pub repository: Arc<MemoryDevices>,
     pub clock: Arc<FixedClock>,
 }
@@ -88,6 +89,7 @@ pub fn services() -> Services {
             Arc::new(MemoryHubKeys::new(PIN)),
         ),
         telemetry: TelemetryService::new(repository.clone(), repository.clone(), clock.clone(), 45),
+        commands: CommandService::new(repository.clone(), clock.clone()),
         repository,
         clock,
     }
@@ -105,6 +107,7 @@ pub fn with_services(config: AppConfig, auth: RsAuth, services: Services) -> Rou
         auth,
         devices: services.devices,
         telemetry: services.telemetry,
+        commands: services.commands,
         polls: Arc::default(),
     })
 }

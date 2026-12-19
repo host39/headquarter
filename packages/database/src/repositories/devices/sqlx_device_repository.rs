@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use headquarter_core::{
-    Announcement, Audit, Device, DeviceQuery, DeviceRepository, DeviceState, DomainError,
-    DomainResult, Enrollment, EnrollmentToken, Forget, History, PaginatedResult,
+    ActivityQuery, Announcement, Audit, AuditAction, Device, DeviceQuery, DeviceRepository,
+    DeviceState, DomainError, DomainResult, Enrollment, EnrollmentToken, Forget, History,
+    PaginatedResult,
 };
 use headquarter_protocol::{
     CapabilityId, DevicePolicy, FieldId, KeyHash, Platform, Policy, TokenId,
@@ -20,7 +21,7 @@ use crate::types::DbPool;
 
 const DEVICE_COLUMNS: &str = "created_at, updated_at, last_seen_at, approved_at, archived_at, \
      rotation_requested_at, key_conflict_at, settings_version, settings_seen, revision, id, \
-     owner_id, replaces, read_only, state, platform, name, hostname, agent_version, address, \
+     owner_id, replaces, read_only, ask_before_change, state, platform, name, hostname, agent_version, address, \
      key_hash, next_key_hash, supported, device_policy, owner_policy, report_interval, \
      field_history";
 
@@ -31,7 +32,7 @@ const TOKEN_COLUMNS: &str = "created_at, expires_at, used_at, created_by, owner_
 const TOKEN_LIST_LIMIT: i64 = 500;
 
 pub struct SqlxDeviceRepository {
-    pool: DbPool,
+    pub(crate) pool: DbPool,
 }
 
 impl SqlxDeviceRepository {
@@ -39,7 +40,10 @@ impl SqlxDeviceRepository {
         Self { pool }
     }
 
-    async fn begin(&self, key: &'static str) -> DomainResult<Transaction<'static, Postgres>> {
+    pub(crate) async fn begin(
+        &self,
+        key: &'static str,
+    ) -> DomainResult<Transaction<'static, Postgres>> {
         self.pool.begin().await.map_err(failed(key))
     }
 }
@@ -60,6 +64,7 @@ struct DeviceRow {
     owner_id: Option<Uuid>,
     replaces: Option<Uuid>,
     read_only: bool,
+    ask_before_change: bool,
     state: String,
     platform: String,
     name: String,
@@ -98,6 +103,7 @@ impl TryFrom<DeviceRow> for Device {
                 .collect::<DomainResult<_>>()?,
             device_policy: row.device_policy.0,
             owner_policy: row.owner_policy.0,
+            ask: row.ask_before_change,
             interval: u32::try_from(row.report_interval)
                 .map_err(|_| invalid("devices.report-interval"))?,
             history: stored_history(row.field_history.0)?,
@@ -202,7 +208,7 @@ fn hash(bytes: Vec<u8>, column: &str) -> DomainResult<[u8; 32]> {
 }
 
 /// A stored value this build cannot read.
-fn invalid(column: &str) -> DomainError {
+pub(crate) fn invalid(column: &str) -> DomainError {
     DomainError::internal(
         format!("database.{column}.invalid"),
         "stored value out of range",
@@ -210,7 +216,7 @@ fn invalid(column: &str) -> DomainError {
 }
 
 /// Maps a driver error under `key`, and a missing owner account to a validation error.
-fn failed(key: &'static str) -> impl Fn(sqlx::Error) -> DomainError {
+pub(crate) fn failed(key: &'static str) -> impl Fn(sqlx::Error) -> DomainError {
     move |error| match &error {
         sqlx::Error::Database(database)
             if database.is_foreign_key_violation()
@@ -229,13 +235,13 @@ fn interval(device: &Device, key: &'static str) -> DomainResult<i32> {
 }
 
 /// A value that does not fit its column.
-fn failed_value<E: std::error::Error + Send + Sync + 'static>(
+pub(crate) fn failed_value<E: std::error::Error + Send + Sync + 'static>(
     key: &'static str,
 ) -> impl Fn(E) -> DomainError {
     move |error| DomainError::internal(key, error)
 }
 
-async fn record(
+pub(crate) async fn record(
     tx: &mut Transaction<'_, Postgres>,
     audits: &[Audit],
     key: &'static str,
@@ -335,7 +341,7 @@ async fn known(
     .map_err(failed(error))
 }
 
-async fn commit(tx: Transaction<'_, Postgres>, key: &'static str) -> DomainResult<()> {
+pub(crate) async fn commit(tx: Transaction<'_, Postgres>, key: &'static str) -> DomainResult<()> {
     tx.commit().await.map_err(failed(key))
 }
 
@@ -453,9 +459,10 @@ impl DeviceRepository for SqlxDeviceRepository {
             "INSERT INTO devices (created_at, updated_at, last_seen_at, approved_at, \
              archived_at, revision, id, owner_id, replaces, read_only, state, platform, name, \
              hostname, agent_version, address, key_hash, settings_version, settings_seen, \
-             supported, device_policy, owner_policy, report_interval, field_history) \
+             supported, device_policy, owner_policy, report_interval, field_history, \
+             ask_before_change) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
-             $18, $19, $20, $21, $22, $23, $24) \
+             $18, $19, $20, $21, $22, $23, $24, $25) \
              ON CONFLICT (key_hash) DO NOTHING",
         )
         .bind(device.created_at)
@@ -482,6 +489,7 @@ impl DeviceRepository for SqlxDeviceRepository {
         .bind(Json(&device.owner_policy))
         .bind(interval(device, KEY)?)
         .bind(Json(history(device)))
+        .bind(device.ask)
         .execute(&mut *tx)
         .await
         .map_err(failed(KEY))?
@@ -559,12 +567,13 @@ impl DeviceRepository for SqlxDeviceRepository {
         }
         sqlx::query(
             "UPDATE devices SET owner_policy = $2, report_interval = $3, field_history = $4, \
-             settings_version = settings_version + 1 WHERE id = $1",
+             ask_before_change = $5, settings_version = settings_version + 1 WHERE id = $1",
         )
         .bind(device.id)
         .bind(Json(&device.owner_policy))
         .bind(interval(device, KEY)?)
         .bind(Json(history(device)))
+        .bind(device.ask)
         .execute(&mut *tx)
         .await
         .map_err(failed(KEY))?;
@@ -748,6 +757,74 @@ impl DeviceRepository for SqlxDeviceRepository {
         .await
         .map_err(failed("database.devices.behind.failed"))
     }
+
+    async fn activity(&self, query: ActivityQuery) -> DomainResult<PaginatedResult<Audit>> {
+        const KEY: &str = "database.audit-log.list.failed";
+        const FILTER: &str = "WHERE ($1::uuid IS NULL OR device_id IN \
+             (SELECT id FROM devices WHERE owner_id = $1)) \
+             AND ($2::uuid IS NULL OR device_id = $2) \
+             AND ($3::uuid IS NULL OR actor_id = $3) \
+             AND (cardinality($4::text[]) = 0 OR action = ANY($4)) \
+             AND ($5::timestamptz IS NULL OR created_at >= $5) \
+             AND ($6::timestamptz IS NULL OR created_at < $6)";
+        let actions: Vec<&str> = query.actions.iter().map(|action| action.id()).collect();
+        let rows_sql = format!(
+            "SELECT created_at, id, actor_id, device_id, action, details FROM audit_log {FILTER} \
+             ORDER BY created_at DESC, id DESC LIMIT $7 OFFSET $8"
+        );
+        let count_sql = format!("SELECT count(*) FROM audit_log {FILTER}");
+        let rows = sqlx::query_as::<_, AuditRow>(sqlx::AssertSqlSafe(rows_sql))
+            .bind(query.owner)
+            .bind(query.device)
+            .bind(query.actor)
+            .bind(&actions)
+            .bind(query.from)
+            .bind(query.to)
+            .bind(i64::from(query.page.limit))
+            .bind(i64::from(query.page.offset))
+            .fetch_all(&self.pool);
+        let total = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql))
+            .bind(query.owner)
+            .bind(query.device)
+            .bind(query.actor)
+            .bind(&actions)
+            .bind(query.from)
+            .bind(query.to)
+            .fetch_one(&self.pool);
+        let (rows, total) = tokio::try_join!(rows, total).map_err(failed(KEY))?;
+        Ok(PaginatedResult {
+            items: rows
+                .into_iter()
+                .map(Audit::try_from)
+                .collect::<DomainResult<_>>()?,
+            total: u64::try_from(total).unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct AuditRow {
+    created_at: DateTime<Utc>,
+    id: Uuid,
+    actor_id: Option<Uuid>,
+    device_id: Option<Uuid>,
+    action: String,
+    details: serde_json::Value,
+}
+
+impl TryFrom<AuditRow> for Audit {
+    type Error = DomainError;
+
+    fn try_from(row: AuditRow) -> DomainResult<Self> {
+        Ok(Self {
+            id: row.id,
+            at: row.created_at,
+            actor: row.actor_id,
+            device: row.device_id,
+            action: AuditAction::parse(&row.action).ok_or_else(|| invalid("audit-log.action"))?,
+            details: row.details,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -756,10 +833,10 @@ mod tests {
 
     use headquarter_core::testing::MemoryHubKeys;
     use headquarter_core::{
-        AgentService, BoxError, Caller, DeviceService, DeviceUpdate, Enroll, Level, NewToken,
-        PaginationOptions, SystemClock,
+        AgentService, BoxError, Caller, CommandRepository, CommandService, CommandState,
+        DeviceService, DeviceUpdate, Enroll, Level, NewToken, PaginationOptions, SystemClock,
     };
-    use headquarter_protocol::{FieldId, Rotate, Token};
+    use headquarter_protocol::{Action, CommandResult, FieldId, Outcome, Rotate, Token, Update};
 
     use super::*;
     use crate::{DbConfig, Env, create_pool};
@@ -862,6 +939,113 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires Postgres: run `make test-db`"]
+    async fn runs_commands_and_lists_activity() -> Result<(), BoxError> {
+        let setup = setup().await?;
+        let owner = account(&setup.pool).await?;
+        let token = setup.token(Some(owner), false).await?;
+        let device = setup.service.enroll(enroll(&token, key())).await?;
+        // The owner turns the agent update on and asks to approve each change.
+        let shared = Device {
+            owner_policy: Policy {
+                capabilities: [CapabilityId::AgentUpdate].into(),
+                ..device.owner_policy.clone()
+            },
+            ask: true,
+            revision: device.revision + 1,
+            ..device.clone()
+        };
+        assert!(
+            setup
+                .repository
+                .share(&shared, &Forget::default(), &[])
+                .await?
+        );
+        let device = setup.repository.get(device.id).await?.expect("device");
+        assert!(device.ask);
+        assert_eq!(device.permit(CapabilityId::AgentUpdate), Ok(()));
+
+        let commands = CommandService::new(
+            Arc::new(SqlxDeviceRepository::new(setup.pool.clone())),
+            Arc::new(SystemClock),
+        );
+        let update = Action::AgentUpdate(Update {
+            version: "0.2.0".to_owned(),
+        });
+        let waiting = commands
+            .send(&setup.admin, &[device.id], update.clone())
+            .await?
+            .remove(0);
+        assert_eq!(waiting.state, CommandState::AwaitingOwner);
+        assert_eq!(
+            setup.repository.command(waiting.id).await?,
+            Some(waiting.clone())
+        );
+        let caller = Caller::Account {
+            id: owner,
+            level: Level::User,
+        };
+        let queued = commands.approve(&caller, waiting.id).await?;
+        assert_eq!(queued.state, CommandState::Queued);
+        assert_eq!(
+            setup.repository.waiting(device.id).await?,
+            std::slice::from_ref(&queued)
+        );
+
+        let sent = commands.deliver(&device, device.settings).await?;
+        assert_eq!(sent.len(), 1);
+        assert!(commands.deliver(&device, device.settings).await?.is_empty());
+        let result = CommandResult {
+            id: queued.id,
+            outcome: Outcome::Failed {
+                reason: "disk full".to_owned(),
+            },
+        };
+        assert_eq!(commands.record(&device, vec![result]).await?, 0);
+        let failed = setup.repository.command(queued.id).await?.expect("command");
+        assert_eq!(
+            (failed.state, failed.reason.as_deref(), failed.expires_at),
+            (CommandState::Failed, Some("disk full"), None)
+        );
+        let page = PaginationOptions::default();
+        assert_eq!(setup.repository.commands(device.id, page).await?.total, 1);
+
+        // A second change waits; it is overdue a day later.
+        let second = commands
+            .send(&setup.admin, &[device.id], update)
+            .await?
+            .remove(0);
+        let later = Utc::now() + chrono::TimeDelta::days(2);
+        let overdue = setup.repository.overdue(later, 500).await?;
+        assert!(overdue.iter().any(|command| command.id == second.id));
+
+        let activity = setup
+            .repository
+            .activity(ActivityQuery {
+                owner: Some(owner),
+                actions: vec![AuditAction::CommandApproved, AuditAction::CommandFailed],
+                page,
+                ..ActivityQuery::default()
+            })
+            .await?;
+        let actions: Vec<_> = activity.items.iter().map(|entry| entry.action).collect();
+        assert_eq!(
+            actions,
+            [AuditAction::CommandFailed, AuditAction::CommandApproved]
+        );
+        let none = setup
+            .repository
+            .activity(ActivityQuery {
+                owner: Some(account(&setup.pool).await?),
+                page,
+                ..ActivityQuery::default()
+            })
+            .await?;
+        assert_eq!(none.total, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres: run `make test-db`"]
     async fn enrolls_and_administers_a_device() -> Result<(), BoxError> {
         let setup = setup().await?;
         let owner = account(&setup.pool).await?;
@@ -898,6 +1082,7 @@ mod tests {
         let changes = DeviceUpdate {
             name: Some("Storage".to_owned()),
             owner: Some(other),
+            read_only: None,
         };
         let updated = setup
             .service
@@ -912,6 +1097,7 @@ mod tests {
         let unknown = DeviceUpdate {
             name: None,
             owner: Some(Uuid::now_v7()),
+            read_only: None,
         };
         let error = setup.service.update(&setup.admin, active.id, unknown).await;
         assert!(matches!(

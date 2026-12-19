@@ -4,14 +4,17 @@
 //! in the body. Every request reloads the device, so a rejected or revoked device is refused at
 //! once. A pending device may only poll and fetch its settings.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use headquarter_protocol::{
-    Capabilities, Enrolled, KeyHash, PollAnswer, Report, Results, Rotate, Sample, Settings,
+    Capabilities, CapabilityId, Command as Wire, DevicePolicy, Enrolled, FieldId, KeyHash,
+    PollAnswer, Report, Results, Rotate, Sample, Settings,
 };
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::domains::commands::{CommandService, withdraw};
 use crate::domains::devices::entities::{Audit, AuditAction, Device, DeviceState};
 use crate::domains::devices::repositories::{Announcement, DeviceRepository};
 use crate::domains::devices::services::device_service::changed;
@@ -24,6 +27,7 @@ pub struct AgentService {
     devices: Arc<dyn DeviceRepository>,
     clock: Arc<dyn Clock>,
     keys: Arc<dyn HubKeys>,
+    commands: CommandService,
     /// Long poll wait in seconds, sent in the settings and held by the listener.
     wait: u32,
 }
@@ -36,6 +40,7 @@ impl AgentService {
         wait: u32,
     ) -> Self {
         Self {
+            commands: CommandService::new(devices.clone(), clock.clone()),
             devices,
             clock,
             keys,
@@ -110,16 +115,25 @@ impl AgentService {
     }
 
     /// The answer to a poll from an agent that holds settings version `held`, and whether it
-    /// should go out at once instead of after the wait.
-    pub fn answer(&self, device: &Device, held: u64) -> DomainResult<(PollAnswer, bool)> {
+    /// should go out at once instead of after the wait. Commands go out once the agent holds the
+    /// latest settings; the ones in the answer are marked sent, so call this only for an answer
+    /// that is sent right away, or once the wait is over.
+    pub async fn answer(&self, device: &Device, held: u64) -> DomainResult<(PollAnswer, bool)> {
+        let state = device.wire_state().ok_or_else(archived)?;
+        let commands: Vec<Wire> = self
+            .commands
+            .deliver(device, held)
+            .await?
+            .iter()
+            .map(|command| Wire::new(command.id, &command.action))
+            .collect();
         let answer = PollAnswer {
-            state: device.wire_state().ok_or_else(archived)?,
+            state,
             settings: device.settings,
-            // Commands arrive with #8.
-            commands: Vec::new(),
             rotate: device.rotation_due(),
+            commands,
         };
-        let ready = answer.settings != held || answer.rotate;
+        let ready = answer.settings != held || answer.rotate || !answer.commands.is_empty();
         Ok((answer, ready))
     }
 
@@ -139,17 +153,28 @@ impl AgentService {
         {
             return Ok(());
         }
+        let now = self.clock.now();
+        let audits = if device.device_policy == message.policy {
+            Vec::new()
+        } else {
+            vec![Audit::new(
+                now,
+                None,
+                Some(device.id),
+                AuditAction::DevicePolicyChanged,
+                difference(&device.device_policy, &message.policy),
+            )]
+        };
         let device = Device {
             agent: message.agent,
             supported: message.supported,
             device_policy: message.policy,
-            ..device.changed(self.clock.now())
+            ..device.changed(now)
         };
-        if self.devices.update(&device, &[]).await? {
-            Ok(())
-        } else {
-            Err(changed())
+        if !self.devices.update(&device, &audits).await? {
+            return Err(changed());
         }
+        withdraw(self.devices.as_ref(), &device, now).await
     }
 
     /// Checks a report and returns the values the owner shares. A field outside the device
@@ -183,12 +208,14 @@ impl AgentService {
             .collect())
     }
 
-    /// Checks command results. The hub sends no commands before #8, which records them.
-    pub fn results(&self, device: &Device, results: &Results) -> DomainResult<()> {
+    /// Records command results; returns how many were skipped (unknown, another device's, or
+    /// already ended).
+    pub async fn results(&self, device: &Device, results: Results) -> DomainResult<u64> {
         active(device)?;
         results
             .validate()
-            .map_err(|error| DomainError::validation(error.to_string()))
+            .map_err(|error| DomainError::validation(error.to_string()))?;
+        self.commands.record(device, results.results).await
     }
 
     /// Records the next key the agent generated after an administrator asked for one.
@@ -252,6 +279,26 @@ impl AgentService {
         self.devices.update(&device, &[audit]).await?;
         Ok(())
     }
+}
+
+/// What changed between two device policies, for the audit log ("changed on the device").
+fn difference(before: &DevicePolicy, after: &DevicePolicy) -> serde_json::Value {
+    json!({
+        "readOnly": { "from": before.read_only, "to": after.read_only },
+        "fieldsAllowed": missing(&after.fields, &before.fields, FieldId::id),
+        "fieldsRemoved": missing(&before.fields, &after.fields, FieldId::id),
+        "capabilitiesAllowed": missing(&after.capabilities, &before.capabilities, CapabilityId::id),
+        "capabilitiesRemoved": missing(&before.capabilities, &after.capabilities, CapabilityId::id),
+    })
+}
+
+/// The ids in `from` that `to` lacks.
+fn missing<T: Ord + Copy>(
+    from: &BTreeSet<T>,
+    to: &BTreeSet<T>,
+    id: fn(T) -> &'static str,
+) -> Vec<&'static str> {
+    from.difference(to).map(|item| id(*item)).collect()
 }
 
 fn refuse_archived(device: &Device) -> DomainResult<()> {
@@ -459,7 +506,7 @@ mod tests {
     async fn a_pending_device_may_only_poll() {
         let setup = setup();
         let device = setup.device(1, false).await;
-        let (answer, ready) = setup.agent.answer(&device, 1).expect("answer");
+        let (answer, ready) = setup.agent.answer(&device, 1).await.expect("answer");
         assert_eq!(answer.state, headquarter_protocol::State::Pending);
         assert!(!ready);
         assert_eq!(setup.agent.settings(&device).pins, [PIN]);
@@ -470,11 +517,12 @@ mod tests {
                 .agent
                 .results(
                     &device,
-                    &Results {
+                    Results {
                         results: vec![],
                         sent: 0
                     }
                 )
+                .await
                 .is_err()
         );
     }
@@ -486,8 +534,8 @@ mod tests {
         let enrolled = setup.agent.enrolled(&device).expect("enrolled");
         assert_eq!(enrolled.settings.version, 1);
         assert_eq!(enrolled.settings.wait, 45);
-        assert!(!setup.agent.answer(&device, 1).expect("answer").1);
-        assert!(setup.agent.answer(&device, 0).expect("answer").1);
+        assert!(!setup.agent.answer(&device, 1).await.expect("answer").1);
+        assert!(setup.agent.answer(&device, 0).await.expect("answer").1);
     }
 
     #[tokio::test]
@@ -537,8 +585,16 @@ mod tests {
             }],
             sent: 0,
         };
-        assert!(setup.agent.results(&device, &results("disk full")).is_ok());
-        assert!(setup.agent.results(&device, &results("")).is_err());
+        // A result for a command the hub never sent is skipped.
+        assert_eq!(
+            setup
+                .agent
+                .results(&device, results("disk full"))
+                .await
+                .expect("valid"),
+            1
+        );
+        assert!(setup.agent.results(&device, results("")).await.is_err());
     }
 
     #[tokio::test]
@@ -602,7 +658,15 @@ mod tests {
             .rotate_key(&setup.admin, device.id)
             .await
             .expect("requested");
-        assert!(setup.agent.answer(&device, 1).expect("answer").0.rotate);
+        assert!(
+            setup
+                .agent
+                .answer(&device, 1)
+                .await
+                .expect("answer")
+                .0
+                .rotate
+        );
         let known = setup
             .agent
             .rotate(device.clone(), rotate(other.key.0[0]))
@@ -615,7 +679,15 @@ mod tests {
             .await
             .expect("announced");
         let announced = setup.repository.device(device.id);
-        assert!(!setup.agent.answer(&announced, 1).expect("answer").0.rotate);
+        assert!(
+            !setup
+                .agent
+                .answer(&announced, 1)
+                .await
+                .expect("answer")
+                .0
+                .rotate
+        );
 
         // The old key still works until the agent uses the new one.
         assert!(setup.login(1).await.expect("old key").is_some());
@@ -669,6 +741,6 @@ mod tests {
         let device = setup.repository.device(device.id);
         assert_eq!(device.settings, 2);
         assert_eq!(setup.agent.settings(&device).pins, [PIN, next]);
-        assert!(setup.agent.answer(&device, 1).expect("answer").1);
+        assert!(setup.agent.answer(&device, 1).await.expect("answer").1);
     }
 }

@@ -1,0 +1,673 @@
+//! Command use cases (ADR-010): administrators send changes to one or several devices, owners
+//! approve or decline them under Ask Me Before Each Change, agents fetch them with their poll and
+//! report results, and a job ends commands whose time ran out.
+//!
+//! The hub checks first so the portal can say why at once; the agent decides last. Every state a
+//! command reaches is written to the audit log.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use headquarter_protocol::limits::POLL_COMMANDS;
+use headquarter_protocol::{Action, CommandResult};
+use uuid::Uuid;
+
+use crate::domains::commands::entities::{Command, CommandState};
+use crate::domains::devices::{Audit, AuditAction, Device, DeviceRepository, DeviceState};
+use crate::ports::clock::Clock;
+use crate::shared::errors::{DomainError, DomainResult};
+use crate::shared::types::{Caller, Level, PaginatedResult, PaginationOptions};
+
+/// Most devices one change goes to.
+pub const MAX_TARGETS: usize = 50;
+
+/// Most commands a device may have waiting at once.
+pub const MAX_WAITING: usize = 100;
+
+/// Commands the expiry job ends in one run.
+const OVERDUE_BATCH: usize = 500;
+
+#[derive(Clone)]
+pub struct CommandService {
+    devices: Arc<dyn DeviceRepository>,
+    clock: Arc<dyn Clock>,
+}
+
+impl CommandService {
+    pub fn new(devices: Arc<dyn DeviceRepository>, clock: Arc<dyn Clock>) -> Self {
+        Self { devices, clock }
+    }
+
+    /// Sends `action` to each of `targets`, for administrators. Every target must be active.
+    /// Each device gets its own command: refused at once when its policy does not allow the
+    /// change, waiting for its owner under Ask Me, queued otherwise.
+    pub async fn send(
+        &self,
+        caller: &Caller,
+        targets: &[Uuid],
+        action: Action,
+    ) -> DomainResult<Vec<Command>> {
+        let actor = administrator(caller)?;
+        action
+            .validate()
+            .map_err(|error| DomainError::validation(error.to_string()).with_field("arguments"))?;
+        let mut seen = BTreeSet::new();
+        let targets: Vec<Uuid> = targets
+            .iter()
+            .copied()
+            .filter(|id| seen.insert(*id))
+            .collect();
+        if targets.is_empty() || targets.len() > MAX_TARGETS {
+            return Err(
+                DomainError::validation(format!("Choose 1 to {MAX_TARGETS} devices."))
+                    .with_field("deviceIds"),
+            );
+        }
+        let now = self.clock.now();
+        let mut commands = Vec::with_capacity(targets.len());
+        for id in targets {
+            let device = self.device(id).await?;
+            if device.state != DeviceState::Active {
+                return Err(DomainError::business_rule(
+                    format!(
+                        "{} is not active. Only active devices take changes.",
+                        device.name
+                    ),
+                    "DEVICE_STATE",
+                )
+                .with_context("deviceId", id.to_string()));
+            }
+            if self.devices.waiting(id).await?.len() >= MAX_WAITING {
+                return Err(DomainError::business_rule(
+                    format!(
+                        "{} has {MAX_WAITING} changes waiting. Wait for them to finish.",
+                        device.name
+                    ),
+                    "TOO_MANY_COMMANDS",
+                )
+                .with_context("deviceId", id.to_string()));
+            }
+            commands.push(Command::new(&device, action.clone(), actor, now));
+        }
+        let audits: Vec<_> = commands
+            .iter()
+            .map(|command| command.recorded(Some(actor), now))
+            .collect();
+        self.devices.insert_commands(&commands, &audits).await?;
+        Ok(commands)
+    }
+
+    /// A command, for its device's owner and administrators.
+    pub async fn get(&self, caller: &Caller, id: Uuid) -> DomainResult<Command> {
+        let command = self.find(id).await?;
+        self.readable(caller, command.device).await?;
+        Ok(command)
+    }
+
+    /// A device's commands, newest first, for its owner and administrators.
+    pub async fn list(
+        &self,
+        caller: &Caller,
+        device: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<Command>> {
+        self.readable(caller, device).await?;
+        self.devices.commands(device, page).await
+    }
+
+    /// The owner approves a command that waits for them. It is queued, or refused when the
+    /// device no longer permits it.
+    pub async fn approve(&self, caller: &Caller, id: Uuid) -> DomainResult<Command> {
+        let (owner, command, device) = self.awaiting(caller, id).await?;
+        let now = self.clock.now();
+        let approved = command.approve(&device, owner, now);
+        let action = if approved.state == CommandState::Refused {
+            AuditAction::CommandRefused
+        } else {
+            AuditAction::CommandApproved
+        };
+        let audit = approved.audit(action, Some(owner), now);
+        self.store(&approved, CommandState::AwaitingOwner, &audit)
+            .await?;
+        Ok(approved)
+    }
+
+    /// The owner declines a command that waits for them: it is cancelled.
+    pub async fn decline(&self, caller: &Caller, id: Uuid) -> DomainResult<Command> {
+        let (owner, command, _) = self.awaiting(caller, id).await?;
+        let now = self.clock.now();
+        let declined = command.decline(owner, now);
+        let audit = declined.audit(AuditAction::CommandDeclined, Some(owner), now);
+        self.store(&declined, CommandState::AwaitingOwner, &audit)
+            .await?;
+        Ok(declined)
+    }
+
+    /// The commands to hand to the agent with its poll answer, marked sent. Only for an active
+    /// device whose agent holds its latest settings, so it judges them by the policy the hub
+    /// judged them by. A queued command the device no longer permits is refused here instead.
+    pub async fn deliver(&self, device: &Device, held: u64) -> DomainResult<Vec<Command>> {
+        if device.state != DeviceState::Active || held != device.settings {
+            return Ok(Vec::new());
+        }
+        let now = self.clock.now();
+        let mut ready = Vec::new();
+        for command in self.devices.queued(device.id, POLL_COMMANDS).await? {
+            match device.permit(command.capability()) {
+                Ok(()) => ready.push(command.send(now)),
+                Err(refusal) => {
+                    let refused = command.refuse(refusal, now);
+                    let audit = refused.recorded(None, now);
+                    self.devices
+                        .transition(&refused, CommandState::Queued, &audit)
+                        .await?;
+                }
+            }
+        }
+        if ready.is_empty() {
+            return Ok(ready);
+        }
+        let sent = self.devices.send(&ready).await?;
+        ready.retain(|command| sent.contains(&command.id));
+        Ok(ready)
+    }
+
+    /// Records the agent's results. A result for an unknown command, another device's, or one
+    /// that already ended is skipped; returns how many were skipped.
+    pub async fn record(&self, device: &Device, results: Vec<CommandResult>) -> DomainResult<u64> {
+        let mut skipped = 0;
+        for result in results {
+            let command = self
+                .devices
+                .command(result.id)
+                .await?
+                .filter(|command| command.device == device.id)
+                .filter(|command| {
+                    matches!(command.state, CommandState::Sent | CommandState::NoResult)
+                });
+            let Some(command) = command else {
+                skipped += 1;
+                continue;
+            };
+            let now = self.clock.now();
+            let from = command.state;
+            let finished = command.finish(result.outcome, now);
+            let audit = finished.recorded(None, now);
+            if !self.devices.transition(&finished, from, &audit).await? {
+                skipped += 1;
+            }
+        }
+        Ok(skipped)
+    }
+
+    /// Ends commands whose time ran out: Expired while waiting, No Result once sent. Returns how
+    /// many ended.
+    pub async fn expire(&self) -> DomainResult<u64> {
+        let now = self.clock.now();
+        let mut ended = 0;
+        for command in self.devices.overdue(now, OVERDUE_BATCH).await? {
+            let from = command.state;
+            let lapsed = command.lapse(now);
+            let audit = lapsed.recorded(None, now);
+            if self.devices.transition(&lapsed, from, &audit).await? {
+                ended += 1;
+            }
+        }
+        Ok(ended)
+    }
+
+    /// The caller (the owner), the command and its device, while the command awaits the owner.
+    async fn awaiting(&self, caller: &Caller, id: Uuid) -> DomainResult<(Uuid, Command, Device)> {
+        let command = self.find(id).await?;
+        let device = self.readable(caller, command.device).await?;
+        let Some(owner) = caller.id().filter(|_| device.owned_by(caller)) else {
+            return Err(DomainError::forbidden(
+                "Only the device's owner can approve or decline its changes.",
+            ));
+        };
+        command.expect(
+            CommandState::AwaitingOwner,
+            "Only a change that waits for the owner can be approved or declined.",
+        )?;
+        Ok((owner, command, device))
+    }
+
+    async fn store(
+        &self,
+        command: &Command,
+        from: CommandState,
+        audit: &Audit,
+    ) -> DomainResult<()> {
+        if self.devices.transition(command, from, audit).await? {
+            Ok(())
+        } else {
+            Err(DomainError::business_rule(
+                "The change moved on while this request ran. Reload it and try again.",
+                "COMMAND_CHANGED",
+            ))
+        }
+    }
+
+    async fn find(&self, id: Uuid) -> DomainResult<Command> {
+        self.devices
+            .command(id)
+            .await?
+            .ok_or_else(|| DomainError::not_found("Command", id.to_string()))
+    }
+
+    async fn device(&self, id: Uuid) -> DomainResult<Device> {
+        self.devices
+            .get(id)
+            .await?
+            .ok_or_else(|| DomainError::not_found("Device", id.to_string()))
+    }
+
+    /// The device when the caller may see its commands: its owner or an administrator. Others
+    /// who may see the device get 403; anyone else 404.
+    async fn readable(&self, caller: &Caller, id: Uuid) -> DomainResult<Device> {
+        let device = self.device(id).await?;
+        if !device.visible_to(caller) {
+            return Err(DomainError::not_found("Device", id.to_string()));
+        }
+        if !device.details_visible_to(caller) {
+            return Err(DomainError::forbidden(
+                "Only the device's owner and administrators can see its changes.",
+            ));
+        }
+        Ok(device)
+    }
+}
+
+/// Cancels the device's waiting commands whose capability it no longer permits, after a change
+/// to its policy, Read Only, owner or state (ADR-010, "Revocation of Consent"). A command queued
+/// meanwhile is still checked when it is delivered or approved.
+pub(crate) async fn withdraw(
+    devices: &dyn DeviceRepository,
+    device: &Device,
+    now: DateTime<Utc>,
+) -> DomainResult<()> {
+    let permitted = device.permitted();
+    for command in devices.waiting(device.id).await? {
+        if permitted.contains(&command.capability()) {
+            continue;
+        }
+        let from = command.state;
+        let cancelled = command.cancel(now);
+        let audit = cancelled.recorded(None, now);
+        devices.transition(&cancelled, from, &audit).await?;
+    }
+    Ok(())
+}
+
+fn administrator(caller: &Caller) -> DomainResult<Uuid> {
+    match caller {
+        Caller::Account {
+            id,
+            level: Level::Administrator,
+        } => Ok(*id),
+        _ => Err(DomainError::forbidden(
+            "Only administrators can send changes to devices.",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use chrono::TimeDelta;
+    use headquarter_protocol::{
+        CapabilityId, DevicePolicy, FieldId, HostChange, KeyHash, Outcome, Platform, Refusal,
+    };
+
+    use super::*;
+    use crate::domains::commands::{DECLINED, RESULT_WAIT, WAIT};
+    use crate::domains::devices::{DeviceService, DeviceUpdate, Enroll, NewToken};
+    use crate::domains::telemetry::{SharingUpdate, TelemetryService};
+    use crate::testing::{FixedClock, MemoryDevices, MemoryHubKeys};
+
+    struct Setup {
+        commands: CommandService,
+        devices: DeviceService,
+        telemetry: TelemetryService,
+        repository: Arc<MemoryDevices>,
+        clock: Arc<FixedClock>,
+        admin: Caller,
+        owner: Caller,
+    }
+
+    fn account(level: Level) -> Caller {
+        Caller::Account {
+            id: Uuid::now_v7(),
+            level,
+        }
+    }
+
+    fn setup() -> Setup {
+        let repository = Arc::new(MemoryDevices::default());
+        let clock = Arc::new(FixedClock::new());
+        let keys = Arc::new(MemoryHubKeys::new(KeyHash([3; 32])));
+        Setup {
+            commands: CommandService::new(repository.clone(), clock.clone()),
+            devices: DeviceService::new(repository.clone(), clock.clone(), keys),
+            telemetry: TelemetryService::new(
+                repository.clone(),
+                repository.clone(),
+                clock.clone(),
+                45,
+            ),
+            repository,
+            clock,
+            admin: account(Level::Administrator),
+            owner: account(Level::User),
+        }
+    }
+
+    fn host(name: &str) -> Action {
+        Action::HostsEntries(HostChange::Put {
+            name: name.to_owned(),
+            address: "192.168.1.20".parse().expect("address"),
+        })
+    }
+
+    impl Setup {
+        /// An active router owned by `owner` whose agent allows host entries (or nothing, when
+        /// `read_only`), with host entries turned on by the owner unless it is Read Only.
+        async fn router(&self, key: u8, read_only: bool) -> Device {
+            let (token, _) = self
+                .devices
+                .create_token(
+                    &self.admin,
+                    NewToken {
+                        name: Some("Router".to_owned()),
+                        platform: Some(Platform::OpenWrt),
+                        owner: self.owner.id(),
+                        read_only: Some(read_only),
+                        ..NewToken::default()
+                    },
+                )
+                .await
+                .expect("token");
+            let capabilities = if read_only {
+                BTreeSet::new()
+            } else {
+                BTreeSet::from([CapabilityId::HostsEntries])
+            };
+            let device = self
+                .devices
+                .enroll(Enroll {
+                    message: headquarter_protocol::Enroll {
+                        token: token.id,
+                        secret: token.secret,
+                        platform: Platform::OpenWrt,
+                        hostname: "OpenWrt".to_owned(),
+                        agent: "0.1.0".to_owned(),
+                        supported: BTreeSet::from([CapabilityId::HostsEntries]),
+                        policy: DevicePolicy {
+                            read_only,
+                            fields: BTreeSet::from([FieldId::Cpu]),
+                            unavailable: BTreeSet::new(),
+                            capabilities,
+                        },
+                        sent: 0,
+                    },
+                    key: KeyHash([key; 32]),
+                    address: None,
+                })
+                .await
+                .expect("enrolled");
+            let device = self
+                .devices
+                .approve(&self.admin, device.id)
+                .await
+                .expect("approved");
+            if !read_only {
+                self.share(
+                    &device,
+                    SharingUpdate {
+                        capabilities: BTreeMap::from([("hosts.entries".to_owned(), true)]),
+                        ..SharingUpdate::default()
+                    },
+                )
+                .await;
+            }
+            self.repository.device(device.id)
+        }
+
+        async fn share(&self, device: &Device, update: SharingUpdate) {
+            self.telemetry
+                .share(&self.owner, device.id, update)
+                .await
+                .expect("shared");
+        }
+
+        async fn send(&self, devices: &[Uuid]) -> Vec<Command> {
+            self.commands
+                .send(&self.admin, devices, host("nas"))
+                .await
+                .expect("sent")
+        }
+
+        async fn state(&self, id: Uuid) -> CommandState {
+            self.commands
+                .get(&self.admin, id)
+                .await
+                .expect("command")
+                .state
+        }
+
+        fn actions(&self) -> Vec<&'static str> {
+            self.repository
+                .audit()
+                .iter()
+                .map(|entry| entry.action.id())
+                .filter(|id| id.starts_with("command."))
+                .collect()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_only_device_refuses_and_an_allowed_change_reports_its_outcome() {
+        let setup = setup();
+        let router = setup.router(1, false).await;
+        let locked = setup.router(2, true).await;
+        let sent = setup.send(&[router.id, locked.id]).await;
+        assert_eq!(sent[0].state, CommandState::Queued);
+        assert_eq!(sent[1].state, CommandState::Refused);
+        assert_eq!(sent[1].reason.as_deref(), Some(Refusal::ReadOnly.id()));
+
+        // Nothing goes out to an agent behind on its settings.
+        let behind = setup.commands.deliver(&router, router.settings - 1).await;
+        assert!(behind.expect("delivered").is_empty());
+        let delivered = setup
+            .commands
+            .deliver(&router, router.settings)
+            .await
+            .expect("delivered");
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].state, CommandState::Sent);
+        // Each command is handed out once.
+        let again = setup.commands.deliver(&router, router.settings).await;
+        assert!(again.expect("delivered").is_empty());
+
+        let result = CommandResult {
+            id: sent[0].id,
+            outcome: Outcome::Applied,
+        };
+        // Another device cannot report it.
+        let skipped = setup.commands.record(&locked, vec![result.clone()]).await;
+        assert_eq!(skipped.expect("recorded"), 1);
+        let skipped = setup.commands.record(&router, vec![result]).await;
+        assert_eq!(skipped.expect("recorded"), 0);
+        assert_eq!(setup.state(sent[0].id).await, CommandState::Applied);
+        assert_eq!(
+            setup.actions(),
+            ["command.queued", "command.refused", "command.applied"]
+        );
+    }
+
+    #[tokio::test]
+    async fn only_administrators_send_to_active_devices() {
+        let setup = setup();
+        let router = setup.router(1, false).await;
+        let error = setup
+            .commands
+            .send(&setup.owner, &[router.id], host("nas"))
+            .await;
+        assert_eq!(error.expect_err("owner").code(), "FORBIDDEN");
+        let invalid = setup
+            .commands
+            .send(&setup.admin, &[router.id], host("-bad-"))
+            .await;
+        assert_eq!(invalid.expect_err("invalid").code(), "VALIDATION_ERROR");
+        assert!(
+            setup
+                .commands
+                .send(&setup.admin, &[], host("nas"))
+                .await
+                .is_err()
+        );
+        setup
+            .devices
+            .revoke(&setup.admin, router.id)
+            .await
+            .expect("revoked");
+        let revoked = setup
+            .commands
+            .send(&setup.admin, &[router.id], host("nas"))
+            .await;
+        assert_eq!(revoked.expect_err("revoked").code(), "DEVICE_STATE");
+    }
+
+    #[tokio::test]
+    async fn the_owner_approves_or_declines_when_asked() {
+        let setup = setup();
+        let router = setup.router(1, false).await;
+        setup
+            .share(
+                &router,
+                SharingUpdate {
+                    ask: Some(true),
+                    ..SharingUpdate::default()
+                },
+            )
+            .await;
+        let first = setup.send(&[router.id]).await.remove(0);
+        let second = setup.send(&[router.id]).await.remove(0);
+        assert_eq!(first.state, CommandState::AwaitingOwner);
+        let router = setup.repository.device(router.id);
+        let waiting = setup.commands.deliver(&router, router.settings).await;
+        assert!(waiting.expect("delivered").is_empty());
+
+        // Only the owner decides.
+        let admin = setup.commands.approve(&setup.admin, first.id).await;
+        assert_eq!(admin.expect_err("not the owner").code(), "FORBIDDEN");
+        let approved = setup
+            .commands
+            .approve(&setup.owner, first.id)
+            .await
+            .expect("approved");
+        assert_eq!(approved.state, CommandState::Queued);
+        assert_eq!(approved.approved_by, setup.owner.id());
+        let declined = setup
+            .commands
+            .decline(&setup.owner, second.id)
+            .await
+            .expect("declined");
+        assert_eq!(declined.state, CommandState::Cancelled);
+        assert_eq!(declined.reason.as_deref(), Some(DECLINED));
+        let twice = setup.commands.approve(&setup.owner, second.id).await;
+        assert_eq!(twice.expect_err("cancelled").code(), "COMMAND_STATE");
+        assert_eq!(
+            setup.actions(),
+            [
+                "command.awaiting-owner",
+                "command.awaiting-owner",
+                "command.approved",
+                "command.declined"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn removing_a_permission_cancels_waiting_commands() {
+        let setup = setup();
+        let router = setup.router(1, false).await;
+        let other = setup.router(2, false).await;
+        let queued = setup.send(&[router.id, other.id]).await;
+        setup
+            .share(
+                &router,
+                SharingUpdate {
+                    capabilities: BTreeMap::from([("hosts.entries".to_owned(), false)]),
+                    ..SharingUpdate::default()
+                },
+            )
+            .await;
+        assert_eq!(setup.state(queued[0].id).await, CommandState::Cancelled);
+        let before = setup.repository.device(other.id).settings;
+        setup
+            .devices
+            .update(
+                &setup.admin,
+                other.id,
+                DeviceUpdate {
+                    read_only: Some(true),
+                    ..DeviceUpdate::default()
+                },
+            )
+            .await
+            .expect("read only");
+        assert_eq!(setup.state(queued[1].id).await, CommandState::Cancelled);
+        // The agent learns Read Only with its next settings.
+        assert!(setup.repository.device(other.id).settings > before);
+        let refused = setup.send(&[other.id]).await.remove(0);
+        assert_eq!(refused.reason.as_deref(), Some(Refusal::ReadOnly.id()));
+    }
+
+    #[tokio::test]
+    async fn unanswered_commands_expire() {
+        let setup = setup();
+        let router = setup.router(1, false).await;
+        let sent = setup.send(&[router.id]).await.remove(0);
+        let unanswered = setup.send(&[router.id]).await.remove(0);
+        let router = setup.repository.device(router.id);
+        let delivered = setup.commands.deliver(&router, router.settings).await;
+        assert_eq!(delivered.expect("delivered").len(), 2);
+        setup.clock.advance(RESULT_WAIT + TimeDelta::seconds(1));
+        assert_eq!(setup.commands.expire().await.expect("expired"), 2);
+        assert_eq!(setup.state(sent.id).await, CommandState::NoResult);
+        // A late result still counts.
+        let late = CommandResult {
+            id: sent.id,
+            outcome: Outcome::Failed {
+                reason: "uci commit returned exit code 1".to_owned(),
+            },
+        };
+        assert_eq!(
+            setup
+                .commands
+                .record(&router, vec![late])
+                .await
+                .expect("recorded"),
+            0
+        );
+        let failed = setup
+            .commands
+            .get(&setup.admin, sent.id)
+            .await
+            .expect("command");
+        assert_eq!(failed.state, CommandState::Failed);
+        assert_eq!(
+            failed.reason.as_deref(),
+            Some("uci commit returned exit code 1")
+        );
+        assert_eq!(setup.state(unanswered.id).await, CommandState::NoResult);
+
+        let queued = setup.send(&[router.id]).await.remove(0);
+        setup.clock.advance(WAIT + TimeDelta::seconds(1));
+        assert_eq!(setup.commands.expire().await.expect("expired"), 1);
+        assert_eq!(setup.state(queued.id).await, CommandState::Expired);
+    }
+}

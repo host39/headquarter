@@ -11,8 +11,8 @@ pub mod repositories;
 pub mod services;
 
 pub use crate::domains::telemetry::entities::{
-    Bucket, FieldState, Ingested, Overview, Point, Range, Reading, Series, SharedField, Sharing,
-    Status,
+    Bucket, FieldState, Ingested, Overview, Point, Range, Reading, Series, SharedCapability,
+    SharedField, Sharing, Status,
 };
 pub use crate::domains::telemetry::repositories::{Stored, TelemetryRepository};
 pub use crate::domains::telemetry::services::{
