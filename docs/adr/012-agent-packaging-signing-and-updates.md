@@ -24,7 +24,7 @@ Issue #23 asks for the package formats per platform, the oldest OpenWrt release,
 
 | Platform | Format | Contents | Service |
 | --- | --- | --- | --- |
-| Debian, Ubuntu, Raspberry Pi OS | `.deb` for `amd64`, `arm64`, `armhf` (cargo-deb) | Binary, systemd units, default config, system user | Hardened systemd unit |
+| Debian, Ubuntu, Raspberry Pi OS | `.deb` for `amd64`, `arm64`, `armhf` (`dpkg-deb`, `scripts/agent-deb.sh`) | Binary, systemd units, example config, system user | Hardened systemd unit |
 | Other Linux distributions with systemd | `.tar.gz` per ISA (`x86_64`, `aarch64`, `armv7`) | Binary, the same systemd units, `install.sh` | Same unit, installed by the script |
 | OpenWrt 25.12 and newer | `.apk` (apk-tools 3) per OpenWrt package architecture, in a signed feed | Binary, procd init script, UCI config, `keep.d` entry | procd with respawn |
 
@@ -35,7 +35,7 @@ Issue #23 asks for the package formats per platform, the oldest OpenWrt release,
 
 ### Service Files
 
-- **systemd (Linux).** The agent runs as its own system user, not root: `DynamicUser=no` with a `sysusers.d` entry, `StateDirectory` for the key and state file (mode `0700`), `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `NoNewPrivileges=yes`, an empty `CapabilityBoundingSet` (collectors that need more add only what they need in #28), `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK`, `SystemCallFilter=@system-service`, `MemoryDenyWriteExecute=yes`, `LockPersonality=yes`, `Restart=on-failure`. #13 measures what the collectors in #28 actually need and documents each exception in the unit.
+- **systemd (Linux).** The agent runs as its own system user, not root: `DynamicUser=no` with a `sysusers.d` entry, `StateDirectory` for the key and state file (mode `0700`), `ProtectSystem=strict`, `ProtectHome=read-only` (`yes` would hide `/home` from disk use), `PrivateTmp=yes`, `NoNewPrivileges=yes`, an empty `CapabilityBoundingSet` (collectors that need more add only what they need in #28), `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK`, `SystemCallFilter=@system-service`, `MemoryDenyWriteExecute=yes`, `LockPersonality=yes`, `Restart=on-failure`. #13 measured what the collectors in #28 need: no capability at all; the exceptions are documented in the unit and in the [agent README](../../apps/agent/README.md#hardening).
 - **Updates run in a separate root unit.** An unprivileged agent cannot install packages. The agent writes a request into its state directory; a `.path` unit starts `headquarter-agent-update.service`, a root oneshot that runs `headquarter-agent update-apply`. That process verifies the request again on its own (it trusts nothing the unprivileged agent says), installs, checks health and rolls back. Being its own unit, it survives the restart of the agent's service.
 - **procd (OpenWrt).** `USE_PROCD=1`, `procd_set_param respawn` with a threshold, config in `/etc/config/headquarter-agent` (UCI), which is also the device policy ceiling from ADR-010. The agent runs as root on OpenWrt in the first release because the ubus and UCI collectors in #14 need it; #14 may move it to a dedicated user if procd jail and ubus ACLs allow. The updater runs as a separate procd instance or a detached process; #14 confirms which one survives the agent's restart.
 

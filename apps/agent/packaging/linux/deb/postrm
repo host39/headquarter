@@ -1,0 +1,9 @@
+#!/bin/sh
+# Purge deletes the config and the device identity; the system user stays, as Debian expects.
+set -e
+if [ "$1" = purge ]; then
+  rm -rf /etc/headquarter-agent /var/lib/headquarter-agent
+fi
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+  systemctl daemon-reload
+fi

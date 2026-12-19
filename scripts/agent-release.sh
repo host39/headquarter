@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Assembles an agent release (ADR-012) from built binaries: one tarball per ISA, the manifest
+# Assembles an agent release (ADR-012) from built binaries: one tarball per ISA (with the
+# systemd unit and install.sh, #13), a .deb for amd64, arm64 and armhf, the manifest
 # `release.json` that the release key signs, and SHA256SUMS. Timestamps follow
 # SOURCE_DATE_EPOCH, the time of the tagged commit by default, so archives can be rebuilt.
 #
@@ -44,15 +45,28 @@ for pair in "${pairs[@]}"; do
   install -d -m 0755 "$stage/$name"
   install -m 0755 "$binary" "$stage/$name/headquarter-agent"
   install -m 0644 "$ROOT/LICENSE" "$stage/$name/LICENSE"
+  install -m 0755 "$ROOT/apps/agent/packaging/linux/install.sh" "$stage/$name/install.sh"
+  for file in headquarter-agent.service sysusers.conf tmpfiles.conf config.example.json; do
+    install -m 0644 "$ROOT/apps/agent/packaging/linux/$file" "$stage/$name/$file"
+  done
   tar --sort=name --format=gnu --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
     -C "$stage" -cf - "$name" | gzip -n -9 > "$output/$name.tar.gz"
   entries+=("$(jq -cn --arg file "$name.tar.gz" --arg isa "$isa" --arg target "$target" \
     --arg sha256 "$(sha256sum "$output/$name.tar.gz" | cut -d' ' -f1)" \
     --argjson size "$(stat -c %s "$output/$name.tar.gz")" \
     '{file: $file, kind: "tarball", isa: $isa, target: $target, sha256: $sha256, size: $size}')")
+  case "$isa" in
+    x86_64 | aarch64 | armv7) ;;
+    *) continue ;;
+  esac
+  deb=$(SOURCE_DATE_EPOCH=$epoch bash "$ROOT/scripts/agent-deb.sh" "$version" "$target" "$binary" "$output")
+  entries+=("$(jq -cn --arg file "$(basename "$deb")" --arg isa "$isa" --arg target "$target" \
+    --arg arch "$(dpkg-deb -f "$deb" Architecture)" \
+    --arg sha256 "$(sha256sum "$deb" | cut -d' ' -f1)" --argjson size "$(stat -c %s "$deb")" \
+    '{file: $file, kind: "deb", isa: $isa, arch: $arch, target: $target, sha256: $sha256, size: $size}')")
 done
 
 printf '%s\n' "${entries[@]}" | jq -s --arg version "$version" \
   '{name: "headquarter-agent", version: $version, artifacts: .}' > "$output/release.json"
-(cd "$output" && sha256sum -- *.tar.gz *.json > SHA256SUMS)
+(cd "$output" && sha256sum -- *.tar.gz *.deb *.json > SHA256SUMS)
 echo "Assembled headquarter-agent $version in $output"

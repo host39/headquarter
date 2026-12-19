@@ -178,12 +178,15 @@ jobs:
         with:
           subject-path: |
             release/*.tar.gz
+            release/*.deb
             release/release.json
 
       - name: Attest the SBOM
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: release/*.tar.gz
+          subject-path: |
+            release/*.tar.gz
+            release/*.deb
           sbom-path: release/headquarter-agent-${{ needs.version.outputs.version }}.cdx.json
 
       - name: Publish
