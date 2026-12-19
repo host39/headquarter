@@ -21,6 +21,8 @@ pub mod log;
 pub mod modules;
 #[cfg(any(feature = "network", feature = "router"))]
 pub mod netlink;
+#[cfg(feature = "router")]
+pub mod process;
 pub mod store;
 pub mod system;
 pub mod tls;

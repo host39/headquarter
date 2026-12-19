@@ -5,6 +5,8 @@
 
 #[cfg(feature = "apps")]
 pub mod apps;
+#[cfg(feature = "router")]
+pub mod changes;
 #[cfg(feature = "device")]
 pub mod device;
 #[cfg(feature = "health")]
@@ -16,8 +18,11 @@ pub mod router;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use headquarter_protocol::{Action, CapabilityId, DevicePolicy, FieldId, Platform, Value};
+use headquarter_protocol::{
+    Action, CapabilityId, DevicePolicy, FieldId, Outcome, Platform, Refusal, Value,
+};
 
+use crate::agent::clean;
 use crate::config::Config;
 
 /// Reads catalog fields.
@@ -85,6 +90,10 @@ impl Modules {
                 "/",
                 crate::wireguard::peers,
             )));
+        #[cfg(feature = "router")]
+        for changes in crate::modules::changes::Changes::builtin() {
+            modules.actuators.push(Box::new(changes));
+        }
         modules
     }
 
@@ -121,6 +130,21 @@ impl Modules {
             .iter_mut()
             .find(|actuator| actuator.capability() == capability)
             .map(|actuator| &mut **actuator as &mut dyn Actuator)
+    }
+
+    /// Runs a permitted action on the actuator of its capability.
+    pub fn apply(&mut self, action: &Action) -> Outcome {
+        match self.actuator(action.capability()) {
+            None => Outcome::Refused {
+                reason: Refusal::Unsupported,
+            },
+            Some(actuator) => match actuator.apply(action) {
+                Ok(()) => Outcome::Applied,
+                Err(reason) => Outcome::Failed {
+                    reason: clean(&reason),
+                },
+            },
+        }
     }
 
     /// The device policy: what the config allows and this build can do. Entries the build

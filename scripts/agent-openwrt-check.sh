@@ -2,7 +2,8 @@
 # Installs an agent OpenWrt package in an OpenWrt 25.12 root file system (Docker) and
 # checks what a router would see (#14): the files and their modes, the service enabled but not
 # started before enrollment, the agent reading the UCI config and reporting the router fields,
-# an upgrade that keeps a changed config, and a removal that keeps the config and identity.
+# the host entry, DNS and route changes through the real uci (#30), an upgrade that keeps a
+# changed config, and a removal that keeps the config and identity.
 # Prints the installed size and the agent's peak memory while sampling. When run as root on a
 # kernel with WireGuard and `wg` installed, it also reads the peers of a throwaway WireGuard
 # interface over generic netlink, from the OpenWrt container on the host's network.
@@ -80,6 +81,50 @@ docker run --rm --network none -v "$package:/tmp/agent.apk:ro" "$image" sh -euc 
   done
   grep -q "\"net.dns\"" /tmp/sample.json && fail "sample has a field the config left out"
   echo "sample peak memory (VmHWM, last read): ${peak} KiB"
+
+  # Changes (#30) through the real uci. No procd or netifd runs in a container, so ubus and the
+  # dnsmasq init script are stand-ins that log their calls, and the kernel never gets the route.
+  cat > /bin/ubus << \STUB
+#!/bin/sh
+echo "ubus $*" >> /tmp/calls
+[ "$*" != "call network.interface dump" ] ||
+  echo "{\"interface\": [{\"interface\": \"lan\", \"up\": true, \"ipv4-address\": [{\"address\": \"192.168.1.1\", \"mask\": 24}]}]}"
+STUB
+  cat > /etc/init.d/dnsmasq << \STUB
+#!/bin/sh
+echo "dnsmasq $*" >> /tmp/calls
+STUB
+  chmod +x /bin/ubus /etc/init.d/dnsmasq
+  printf "config interface lan\n\toption device br-lan\n\toption proto static\n" > /etc/config/network
+  host="{\"op\": \"put\", \"name\": \"tv.lan\", \"address\": \"192.168.1.40\"}"
+  apply() { headquarter-agent apply "$@" 2> /dev/null || true; }
+  apply hosts.entries "$host" | grep -q "policy.device_off" || fail "a change the config does not allow ran"
+  for capability in dns.servers hosts.entries routes.static; do
+    uci add_list headquarter-agent.agent.capability=$capability
+  done
+  uci commit headquarter-agent
+  apply hosts.entries "$host" | grep -qx "{\"outcome\":\"applied\"}" || fail "host entry not applied"
+  uci show dhcp | grep -q "=domain" && [ "$(uci get dhcp.@domain[-1].ip)" = 192.168.1.40 ] ||
+    fail "host entry not in /etc/config/dhcp"
+  grep -qx "dnsmasq reload" /tmp/calls || fail "dnsmasq not reloaded"
+  apply dns.servers "{\"servers\": [\"9.9.9.9\"]}" | grep -q applied || fail "DNS servers not applied"
+  [ "$(uci get dhcp.@dnsmasq[0].server)" = 9.9.9.9 ] && [ "$(uci get dhcp.@dnsmasq[0].noresolv)" = 1 ] ||
+    fail "DNS servers not in /etc/config/dhcp"
+  outcome=$(apply routes.static "{\"op\": \"put\", \"target\": \"10.10.0.0/16\", \"gateway\": \"192.168.1.5\"}")
+  echo "$outcome" | grep -q "not in the routing table; is lan up" || fail "route outcome: $outcome"
+  [ "$(uci get network.@route[0].target) $(uci get network.@route[0].gateway) $(uci get network.@route[0].interface)" = \
+    "10.10.0.0/16 192.168.1.5 lan" ] || fail "route not in /etc/config/network"
+  grep -qx "ubus call network reload" /tmp/calls || fail "network not reloaded"
+  # Edits someone else staged are never committed along; a Read Only device runs nothing.
+  uci set dhcp.@dnsmasq[0].domain=staged
+  apply hosts.entries "$(echo "$host" | sed s/40/41/)" | grep -q "uncommitted uci changes" ||
+    fail "committed staged edits"
+  uci revert dhcp
+  [ "$(uci get dhcp.@dnsmasq[0].domain)" = lan ] || fail "staged edit reached the file"
+  uci set headquarter-agent.agent.read_only=1 && uci commit headquarter-agent
+  apply hosts.entries "$host" | grep -q "read_only" || fail "a Read Only device ran a change"
+  uci delete headquarter-agent.agent.read_only && uci commit headquarter-agent
+  echo "changes applied through uci"
 
   # An upgrade (the same package again) keeps the changed config; removal keeps config and state.
   mkdir -p /etc/headquarter-agent && echo "{}" > /etc/headquarter-agent/state.json
