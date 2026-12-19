@@ -21,6 +21,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::log::Verbosity;
+use crate::store::{Seal, Store};
 use crate::system::platform;
 use crate::uci;
 
@@ -92,6 +93,10 @@ pub struct Config {
     /// next batch says how many.
     #[serde(default)]
     pub log_buffer: Option<usize>,
+    /// The key that seals the state files; set by the Android app for each run, never read from
+    /// the file.
+    #[serde(skip)]
+    pub seal: Option<Seal>,
 }
 
 /// Where a container engine answers the Docker Engine API.
@@ -188,6 +193,11 @@ impl Config {
         }
     }
 
+    /// Opens the state directory, sealed when [`Self::seal`] is set.
+    pub fn store(&self) -> io::Result<Store> {
+        Store::open(&self.state, self.seal.clone())
+    }
+
     /// Reads and checks the config file.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let text = fs::read_to_string(path).map_err(|error| ConfigError::Read {
@@ -211,7 +221,7 @@ impl Config {
         Ok(config)
     }
 
-    fn check(&self) -> Result<(), ConfigError> {
+    pub fn check(&self) -> Result<(), ConfigError> {
         let hub = self.hub.trim();
         if hub.is_empty() || !hub.contains(':') {
             return Err(ConfigError::Value("hub must be host:port"));

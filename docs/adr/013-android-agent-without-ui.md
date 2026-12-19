@@ -161,6 +161,13 @@ Target: under 1% of a typical phone battery per day at 15 minutes. A run does on
 4. Move every host39 Android app under one package prefix.
 5. One app or two in #11 (default one; this ADR works with both).
 
+## Changes in the Build (#89)
+
+- **The Keystore key wraps a seal key, not the device key alone.** A 32-byte seal key, encrypted by the non-exportable Keystore AES-256-GCM key, seals every file of the state directory (device key, next key, settings, buffer) in the core. The protection is the same (nothing opens without that phone's Keystore), and key rotation and enrollment stay in the core with no call back into Kotlin.
+- **No boot receiver.** The persisted job comes back after a reboot by itself.
+- **`device.kernel` comes from Kotlin** (`os.version`, which is `uname`'s release), like every other field.
+- **`agent.update` is not offered.** The owner's later rule for app distribution (GitHub Actions builds and GitHub releases, no app signing or store work) leaves no stable signing key, and Android updates an app only with an APK signed by the same key. The self-update above waits for that rule to change; until then a newer APK installs after an uninstall and a new enrollment (`apps/agent-android/README.md`, "Updates").
+
 ## Alternatives Considered
 
 | Alternative | Why rejected |

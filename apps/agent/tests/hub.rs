@@ -16,9 +16,9 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use headquarter_agent::store::KEY;
+use headquarter_agent::store::{KEY, Seal};
 use headquarter_agent::update::{ISA, Install, Installer, Updater};
-use headquarter_agent::{Agent, Config, Modules, Store, Timing, enroll};
+use headquarter_agent::{Agent, Config, Modules, Timing, enroll};
 use headquarter_api::create_device_app;
 use headquarter_api::helpers::hub_keys::HubKeyFiles;
 use headquarter_api::helpers::limits::Network;
@@ -272,21 +272,15 @@ fn enrolls_reports_survives_a_restart_rotates_and_stops_when_revoked() {
     // A token that pins another hub fails the handshake and leaves nothing behind.
     let mut wrong = hub.token();
     wrong.pin = KeyHash([9; 32]);
-    assert!(enroll(&config, &Modules::builtin(&config), wrong).is_err());
-    assert_eq!(
-        Store::open(&config.state)
-            .expect("store")
-            .load()
-            .expect("load"),
-        None
-    );
+    assert!(enroll(&config, &mut Modules::builtin(&config), wrong).is_err());
+    assert_eq!(config.store().expect("store").load().expect("load"), None);
 
-    let enrolled = enroll(&config, &Modules::builtin(&config), hub.token()).expect("enrolled");
+    let enrolled = enroll(&config, &mut Modules::builtin(&config), hub.token()).expect("enrolled");
     assert_eq!(enrolled.state, State::Pending);
     assert_eq!(enrolled.settings.pins, vec![hub.pin()]);
     let id = enrolled.device;
     let device = hub.device(id);
-    let store = Store::open(&config.state).expect("store");
+    let store = config.store().expect("store");
     let key = store.read(KEY).expect("read").expect("key");
     let identity = headquarter_agent::identity::Identity::load(key).expect("identity");
     assert_eq!(device.key, identity.key);
@@ -381,7 +375,7 @@ fn updates_through_the_hub_refuses_a_tampered_artifact_and_a_read_only_device() 
         "capabilities": ["agent.update"],
     }));
     let paths = config.updates();
-    let enrolled = enroll(&config, &Modules::builtin(&config), hub.token()).expect("enrolled");
+    let enrolled = enroll(&config, &mut Modules::builtin(&config), hub.token()).expect("enrolled");
     let id = enrolled.device;
     assert!(
         hub.device(id)
@@ -512,6 +506,78 @@ impl Installer for Comes {
 }
 
 /// A release tarball holding one binary, as scripts/agent-release.sh packs it.
+/// A phone's runs (ADR-013): each run is a new agent that takes a sample, reports and ends. A run
+/// without the hub keeps its sample in the sealed state directory for the next one.
+#[test]
+fn phone_runs_report_and_keep_samples_while_the_hub_is_away() {
+    let directory = temporary();
+    fs::create_dir_all(&directory).expect("directory");
+    let mut hub = Hub::start(&directory);
+    let mut config = config(hub.address, &directory.join("state"));
+    config.seal = Some(Seal::new([5; 32]));
+    let cycle = |config: &Config| {
+        Agent::start(
+            config.clone(),
+            Modules::builtin(config),
+            timing(),
+            Keys::builtin(),
+        )
+        .expect("start")
+        .cycle()
+    };
+
+    let id = enroll(&config, &mut Modules::builtin(&config), hub.token())
+        .expect("enrolled")
+        .device;
+    let key = fs::read(config.state.join(KEY)).expect("key file");
+    assert!(headquarter_agent::identity::Identity::load(key).is_err());
+
+    // Pending: the run polls and ends without reporting.
+    assert!(cycle(&config).is_ok());
+    assert!(hub.repository.readings(id).is_empty());
+
+    hub.block_on(hub.devices.approve(&hub.admin, id))
+        .expect("approved");
+    // The first run after approval learns the owner policy; the next reports.
+    cycle(&config).expect("settings run");
+    let interval = cycle(&config).expect("report run");
+    assert_eq!(
+        interval,
+        Duration::from_secs(u64::from(hub.device(id).interval))
+    );
+    assert!(hub.repository.readings(id).contains_key(&FieldId::Uptime));
+
+    // Without the hub the run fails but keeps its sample; the next run sends it.
+    let reported = hub.device(id).last_seen_at;
+    if let Some(runtime) = hub.runtime.take() {
+        runtime.shutdown_timeout(Duration::from_secs(1));
+    }
+    assert!(cycle(&config).is_err());
+    let store = config.store().expect("store");
+    let buffer = store
+        .read(headquarter_agent::store::BUFFER)
+        .expect("read")
+        .expect("buffer");
+    assert_eq!(
+        serde_json::from_slice::<Vec<serde_json::Value>>(&buffer)
+            .expect("json")
+            .len(),
+        1
+    );
+    thread::sleep(Duration::from_millis(300));
+    hub.serve();
+    cycle(&config).expect("catch-up run");
+    assert!(hub.device(id).last_seen_at > reported);
+    let buffer = store
+        .read(headquarter_agent::store::BUFFER)
+        .expect("read")
+        .expect("buffer");
+    assert_eq!(buffer, b"[]");
+
+    drop(hub);
+    fs::remove_dir_all(&directory).expect("cleanup");
+}
+
 fn tarball(version: &str, binary: &[u8]) -> Vec<u8> {
     let mut header = [0u8; 512];
     let name = format!("headquarter-agent-{version}-{ISA}/headquarter-agent");

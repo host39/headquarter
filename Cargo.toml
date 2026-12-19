@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/agent", "apps/api", "apps/mcp", "packages/*"]
+members = ["apps/agent", "apps/agent-android", "apps/api", "apps/mcp", "packages/*"]
 # The Tauri apps and `packages/native` are their own workspace (`packages/native/README.md`).
 exclude = ["apps/apk", "apps/dap", "apps/ios", "packages/native"]
 
@@ -18,6 +18,7 @@ headquarter-core = { path = "packages/core" }
 headquarter-database = { path = "packages/database" }
 headquarter-logger = { path = "packages/logger" }
 headquarter-middleware = { path = "packages/middleware" }
+headquarter-agent = { path = "apps/agent", default-features = false }
 headquarter-protocol = { path = "packages/protocol" }
 headquarter-victorialogs = { path = "packages/victorialogs" }
 headquarter-api = { path = "apps/api" }
@@ -48,6 +49,8 @@ http-body-util = "0.1.3"
 # The device listener (ADR-009): HTTP/1.1 over its own TLS accept loop.
 hyper = "1.13.0"
 hyper-util = "0.1.21"
+# The Android agent's one JNI entry point (ADR-013): raw bindings, no runtime.
+jni-sys = "0.4.1"
 # The MCP server's HTTPS client to the API; rustls gets its provider explicitly.
 hyper-rustls = { version = "0.27.10", default-features = false }
 # Passwords read from the terminal without echo (`headquarter-mcp login`).

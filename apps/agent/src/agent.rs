@@ -24,8 +24,9 @@ use headquarter_protocol::limits::{
     BODY_BYTES, LOG_LINES, MAX_RESULTS, POLL_BYTES, POLL_COMMANDS, TEXT_BYTES,
 };
 use headquarter_protocol::{
-    Action, Capabilities, Command, CommandResult, DevicePolicy, Keys, Line, Logs, Outcome,
-    Platform, Poll, PollAnswer, Refusal, Report, Results, Rotate, Sample, Settings, State, paths,
+    Action, Background, Capabilities, Command, CommandResult, DevicePolicy, Keys, Line, Logs,
+    Outcome, Platform, Poll, PollAnswer, Refusal, Report, Results, Rotate, Sample, Settings, State,
+    paths,
 };
 #[cfg(feature = "update")]
 use headquarter_protocol::{Download, limits::ARTIFACT_BYTES};
@@ -38,7 +39,7 @@ use crate::error::Failure;
 use crate::http::{Connection, Route, encode};
 use crate::identity::Identity;
 use crate::modules::Modules;
-use crate::store::{KEY, NEXT_KEY, Saved, Store};
+use crate::store::{BUFFER, KEY, NEXT_KEY, Saved, Store};
 use crate::system::{now, platform, random};
 use crate::tls;
 #[cfg(feature = "update")]
@@ -60,6 +61,9 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const LOG_EVERY: Duration = Duration::from_secs(60);
 /// A refusal by the hub is logged at most this often.
 const QUIET: Duration = Duration::from_secs(60 * 60);
+/// Most turns of one phone run: the first learns the state, the next reports; settings, results
+/// and a rotation take a few more.
+const CYCLE_TURNS: usize = 8;
 
 /// Delays of the loop. Tests shorten them.
 #[derive(Clone, Copy, Debug)]
@@ -120,6 +124,8 @@ pub struct Agent {
     backoff: Backoff,
     timing: Timing,
     quiet_until: Option<Instant>,
+    /// How Android limits the app's background work, sent with the capabilities.
+    background: Option<Background>,
     /// The release keys updates are checked with.
     #[cfg_attr(
         not(feature = "update"),
@@ -144,7 +150,7 @@ impl Agent {
         keys: Keys,
     ) -> Result<Self, Failure> {
         let platform = platform();
-        let store = Store::open(&config.state).map_err(Failure::State)?;
+        let store = config.store().map_err(Failure::State)?;
         let saved = store
             .load()
             .map_err(Failure::State)?
@@ -185,6 +191,7 @@ impl Agent {
             backoff: Backoff::new(timing.backoff),
             timing,
             quiet_until: None,
+            background: None,
             keys,
             #[cfg(feature = "update")]
             healthy: false,
@@ -196,6 +203,51 @@ impl Agent {
     /// The device id.
     pub fn device(&self) -> Uuid {
         self.saved.device
+    }
+
+    /// Sets the background limits Android reports for the app (ADR-013).
+    pub fn set_background(&mut self, background: Background) {
+        self.background = Some(background);
+    }
+
+    /// One run of a phone's periodic job ([ADR-013]): the process ends between runs, so a sample
+    /// is taken at once, the buffer comes from and goes back to the state directory, and the run
+    /// ends once the hub has taken everything and has nothing more for it (with a poll wait of 0
+    /// the poll answers at once), or the device is not active. Returns the report interval.
+    ///
+    /// [ADR-013]: https://github.com/host39/headquarter/blob/main/docs/adr/013-android-agent-without-ui.md
+    pub fn cycle(mut self) -> Result<Duration, Failure> {
+        if let Some(bytes) = self.store.read(BUFFER).map_err(Failure::State)? {
+            // A buffer that does not parse is dropped rather than blocking every later run.
+            let samples: Vec<Sample> = serde_json::from_slice(&bytes).unwrap_or_default();
+            for sample in samples {
+                self.buffer.push(sample);
+            }
+        }
+        // Collected before the hub is reached, within the last agreed policy, so a run without a
+        // network still keeps its sample for the next.
+        self.report_at = Some(Instant::now());
+        self.collect();
+        let mut outcome = Ok(());
+        for _ in 0..CYCLE_TURNS {
+            match self.turn() {
+                Ok(pause) => {
+                    let waiting =
+                        !self.announced || !self.buffer.is_empty() || !self.results.is_empty();
+                    if self.state != Some(State::Active) || !(pause.is_zero() || waiting) {
+                        break;
+                    }
+                }
+                Err(failure) => {
+                    outcome = Err(failure);
+                    break;
+                }
+            }
+        }
+        let samples: Vec<&Sample> = self.buffer.items().collect();
+        let bytes = serde_json::to_vec(&samples).map_err(|error| Failure::State(error.into()))?;
+        self.store.write(BUFFER, &bytes).map_err(Failure::State)?;
+        outcome.map(|()| self.interval())
     }
 
     /// Runs until `stop` is set. Failures close the connection and back off; nothing ends the
@@ -353,7 +405,7 @@ impl Agent {
             agent: VERSION.to_owned(),
             supported: self.modules.capabilities(self.platform),
             policy: self.policy.clone(),
-            background: None,
+            background: self.background,
             sent: now(),
         };
         self.request(paths::CAPABILITIES, encode(&message), REQUEST_TIMEOUT)?;
@@ -687,6 +739,13 @@ impl Agent {
     /// The typed action, if this build can run it and both policies allow it now.
     fn permit(&self, command: &Command) -> Result<Action, Refusal> {
         let action = command.action(self.platform)?;
+        if !self
+            .modules
+            .capabilities(self.platform)
+            .contains(&action.capability())
+        {
+            return Err(Refusal::Unsupported);
+        }
         self.policy
             .permit(&self.saved.settings.policy, action.capability())?;
         Ok(action)
@@ -807,7 +866,7 @@ mod tests {
     /// policy `owner`, and a DNS actuator that answers `result`, as on a router.
     fn enrolled(config: serde_json::Value, owner: Policy, result: Result<(), String>) -> Agent {
         let state = std::env::temp_dir().join(format!("hq-agent-loop-{}", Uuid::now_v7()));
-        let store = Store::open(&state).expect("store");
+        let store = Store::open(&state, None).expect("store");
         let settings = Settings {
             version: 1,
             interval: 60,
