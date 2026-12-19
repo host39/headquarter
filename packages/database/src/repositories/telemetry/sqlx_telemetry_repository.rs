@@ -524,7 +524,9 @@ mod tests {
         };
         let sharing = setup.telemetry.share(&setup.owner, id, update).await?;
         assert_eq!(sharing.device.interval, 3600);
-        assert_eq!(sharing.device.settings, setup.device.settings + 1);
+        // Greater, not exactly one more: a hub key rotation in a test running beside this one
+        // bumps the settings of every device in the shared database.
+        assert!(sharing.device.settings > setup.device.settings);
         assert_eq!(count(&setup.pool, "telemetry_samples", id).await?, 0);
         assert_eq!(count(&setup.pool, "telemetry_hourly", id).await?, 0);
         // Disk keeps its latest value; CPU is gone.
