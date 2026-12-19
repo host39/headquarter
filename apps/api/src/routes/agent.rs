@@ -580,6 +580,7 @@ mod tests {
             "policy": {
                 "read_only": false,
                 "fields": ["health.cpu", "router.hosts"],
+                "unavailable": [],
                 "capabilities": ["hosts.entries"],
             },
             "sent": 1,
@@ -681,7 +682,7 @@ mod tests {
                 &json!({
                     "agent": "0.1.1",
                     "supported": [],
-                    "policy": { "read_only": true, "fields": ["health.cpu"], "capabilities": [] },
+                    "policy": { "read_only": true, "fields": ["health.cpu"], "unavailable": [], "capabilities": [] },
                     "sent": 4,
                 }),
             )

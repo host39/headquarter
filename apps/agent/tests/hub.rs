@@ -219,11 +219,20 @@ fn enrolls_reports_survives_a_restart_rotates_and_stops_when_revoked() {
     assert_eq!(device.agent, headquarter_agent::VERSION);
     assert!(device.device_policy.fields.contains(&FieldId::Uptime));
     assert!(device.device_policy.capabilities.is_empty());
+    // Only fields the device can read and the owner shares; nothing the machine lacks.
     let readings = hub.repository.readings(id);
+    let effective = device.effective();
     assert!(
         readings
             .keys()
-            .all(|field| [FieldId::Hostname, FieldId::Kernel, FieldId::Uptime].contains(field))
+            .all(|field| effective.fields.contains(field))
+    );
+    assert!(
+        device
+            .device_policy
+            .unavailable
+            .iter()
+            .all(|field| !readings.contains_key(field))
     );
 
     // The hub goes away and comes back on the same port; the agent reconnects by itself.

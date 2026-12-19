@@ -17,6 +17,7 @@ path = "src/main.rs"
 aws-lc-rs = { workspace = true }
 flate2 = { workspace = true }
 headquarter-protocol = { workspace = true }
+rustix = { workspace = true, optional = true }
 rustls = { workspace = true }
 rustls-webpki = { workspace = true }
 serde = { workspace = true }
@@ -27,9 +28,16 @@ tracing = { workspace = true }
 uuid = { workspace = true, features = ["serde"] }
 
 [features]
-default = ["device"]
-# Collector of the device fields: hostname, kernel, uptime.
+default = ["device", "health", "network", "apps"]
+# Collector of the device fields: hostname, OS, kernel, model, uptime.
 device = []
+# Collector of CPU, memory, load, disk, temperature and battery from /proc and /sys (statvfs
+# through rustix for disk use).
+health = ["dep:rustix"]
+# Collector of interface addresses (rtnetlink) and DNS servers.
+network = []
+# Collector of installed host39 app versions from the dpkg and apk databases.
+apps = []
 
 [dev-dependencies]
 headquarter-api = { workspace = true }

@@ -724,6 +724,7 @@ mod tests {
                 supported: Default::default(),
                 policy: DevicePolicy {
                     read_only: false,
+                    unavailable: Default::default(),
                     fields: [FieldId::Cpu].into(),
                     capabilities: Default::default(),
                 },

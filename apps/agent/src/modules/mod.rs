@@ -3,8 +3,14 @@
 //! agent core calls a collector only for fields in the effective policy and an actuator only for
 //! a command the policy permits; modules never see anything else.
 
+#[cfg(feature = "apps")]
+pub mod apps;
 #[cfg(feature = "device")]
 pub mod device;
+#[cfg(feature = "health")]
+pub mod health;
+#[cfg(feature = "network")]
+pub mod network;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,8 +23,14 @@ pub trait Collector {
     /// Fields this module can read on `platform`.
     fn fields(&self, platform: Platform) -> Vec<FieldId>;
 
-    /// Adds the values of the `wanted` fields it can read now. A field it cannot read (no
-    /// battery, a missing tool) is left out, never reported empty.
+    /// Fields of [`Self::fields`] this machine has no source for (no battery, no sensors, no
+    /// package database), checked once at start. They go to the hub as unavailable.
+    fn unavailable(&self, _platform: Platform) -> Vec<FieldId> {
+        Vec::new()
+    }
+
+    /// Adds the values of the `wanted` fields it can read now. A field it cannot read at this
+    /// moment is left out, never guessed or reported empty.
     fn collect(&mut self, wanted: &BTreeSet<FieldId>, values: &mut BTreeMap<FieldId, Value>);
 }
 
@@ -39,13 +51,31 @@ pub struct Modules {
 }
 
 impl Modules {
-    /// The modules of the enabled features.
+    /// The modules of the enabled features, reading the machine under `/`.
     pub fn builtin() -> Self {
         let mut modules = Self::default();
         #[cfg(feature = "device")]
         modules
             .collectors
-            .push(Box::new(crate::modules::device::Device::new("/proc")));
+            .push(Box::new(crate::modules::device::Device::new("/")));
+        #[cfg(feature = "health")]
+        modules
+            .collectors
+            .push(Box::new(crate::modules::health::Health::new(
+                "/",
+                crate::modules::health::usage,
+            )));
+        #[cfg(feature = "network")]
+        modules
+            .collectors
+            .push(Box::new(crate::modules::network::Network::new(
+                "/",
+                crate::netlink::addresses,
+            )));
+        #[cfg(feature = "apps")]
+        modules
+            .collectors
+            .push(Box::new(crate::modules::apps::Apps::new("/")));
         modules
     }
 
@@ -85,13 +115,19 @@ impl Modules {
     }
 
     /// The device policy: what the config allows and this build can do. Entries the build
-    /// cannot serve are left out, so the portal never offers a switch the device cannot honour.
+    /// cannot serve are left out, so the portal never offers a switch the device cannot honour;
+    /// allowed fields this machine has no source for are listed as unavailable instead.
     pub fn policy(&self, config: &Config, platform: Platform) -> DevicePolicy {
-        let fields = config
+        let missing: BTreeSet<FieldId> = self
+            .collectors
+            .iter()
+            .flat_map(|collector| collector.unavailable(platform))
+            .collect();
+        let (unavailable, fields): (BTreeSet<FieldId>, BTreeSet<FieldId>) = config
             .allowed(platform)
             .intersection(&self.fields(platform))
             .copied()
-            .collect();
+            .partition(|field| missing.contains(field));
         let supported = self.capabilities(platform);
         for capability in config.capabilities.difference(&supported) {
             tracing::warn!(capability = %capability, "agent.config.capability-unsupported");
@@ -108,9 +144,19 @@ impl Modules {
         DevicePolicy {
             read_only: config.read_only,
             fields,
+            unavailable,
             capabilities,
         }
     }
+}
+
+/// A fixture machine under `apps/agent/fixtures`: `laptop` (Debian, battery, sensors, WireGuard
+/// and Tailscale), `router` (OpenWrt) and `server` (a bare machine missing most sources).
+#[cfg(test)]
+pub fn fixture(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join(name)
 }
 
 #[cfg(test)]
@@ -131,6 +177,23 @@ mod tests {
             values.insert(FieldId::Cpu, Value::Number(5.0));
             values.insert(FieldId::Memory, Value::Number(500.0));
             values.insert(FieldId::Load, Value::Number(1.0));
+        }
+    }
+
+    /// Serves the battery on a machine without one.
+    struct Mains;
+
+    impl Collector for Mains {
+        fn fields(&self, _platform: Platform) -> Vec<FieldId> {
+            vec![FieldId::Battery, FieldId::Load]
+        }
+
+        fn unavailable(&self, _platform: Platform) -> Vec<FieldId> {
+            vec![FieldId::Battery]
+        }
+
+        fn collect(&mut self, _wanted: &BTreeSet<FieldId>, values: &mut BTreeMap<FieldId, Value>) {
+            values.insert(FieldId::Load, Value::Number(0.5));
         }
     }
 
@@ -184,6 +247,22 @@ mod tests {
         let linux = modules.policy(&config(r#"{ "hub": "h:1" }"#), Platform::Linux);
         assert_eq!(linux.fields, BTreeSet::from([FieldId::Cpu]));
         assert!(linux.capabilities.is_empty());
+
+        let mains = Modules {
+            collectors: vec![Box::new(Fixed), Box::new(Mains)],
+            actuators: Vec::new(),
+        };
+        let laptop = mains.policy(&config(r#"{ "hub": "h:1" }"#), Platform::Linux);
+        assert_eq!(laptop.fields, BTreeSet::from([FieldId::Cpu, FieldId::Load]));
+        assert_eq!(laptop.unavailable, BTreeSet::from([FieldId::Battery]));
+        assert!(laptop.validate(Platform::Linux).is_ok());
+        // A field the config does not allow is neither readable nor unavailable.
+        let narrow = mains.policy(
+            &config(r#"{ "hub": "h:1", "fields": ["health.cpu"] }"#),
+            Platform::Linux,
+        );
+        assert_eq!(narrow.fields, BTreeSet::from([FieldId::Cpu]));
+        assert!(narrow.unavailable.is_empty());
 
         let read_only = modules.policy(
             &config(r#"{ "hub": "h:1", "read_only": true, "capabilities": ["dns.servers"] }"#),

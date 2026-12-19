@@ -1,0 +1,13 @@
+C:Q1abc=
+P:busybox
+V:1.37.0-r5
+A:aarch64_cortex-a53
+U:http://busybox.net/
+L:GPL-2.0
+
+C:Q1def=
+P:headquarter-agent
+V:0.1.0-r1
+A:aarch64_cortex-a53
+U:https://github.com/host39/headquarter
+L:MIT

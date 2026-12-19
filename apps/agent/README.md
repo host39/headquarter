@@ -49,7 +49,7 @@ JSON, owned by root, mode `0600`. Only `hub` is required. Unknown keys and unkno
 | `buffer` | 64 KiB on OpenWrt, 1 MiB elsewhere | Offline buffer cap in bytes (at least 4096) |
 | `log` | `info` | `error`, `warn`, `info` or `debug` |
 
-The device policy sent to the hub is what the config allows and the build can serve: a field no compiled module collects, or a capability no compiled module carries out, is left out, so the portal never offers a switch the device cannot honour.
+The device policy sent to the hub is what the config allows and the build can serve: a field no compiled module collects, or a capability no compiled module carries out, is left out, so the portal never offers a switch the device cannot honour. Allowed fields this machine has no source for are sent as `unavailable` (see Capability Modules).
 
 ## State Directory
 
@@ -77,9 +77,16 @@ A module implements `Collector` (reads catalog fields) or `Actuator` (carries ou
 
 | Feature | Module | Fields or capabilities |
 | --- | --- | --- |
-| `device` (default) | `modules::device` | `device.hostname`, `device.kernel`, `device.uptime` from `/proc` |
+| `device` (default) | `modules::device` | `device.hostname`, `device.kernel`, `device.uptime` from `/proc`; `device.os` from `/etc/os-release`; `device.model` from the device tree, else DMI (placeholder strings such as "To Be Filled By O.E.M." are ignored) |
+| `health` (default) | `modules::health` | `health.cpu` (busy share of `/proc/stat` since the last sample), `health.memory` (`MemTotal` less `MemAvailable`), `health.load`, `health.disk` (per mount point of local filesystems, first mount of each source, `statvfs` through rustix), `health.temperature` (hwmon inputs keyed by sensor and label, else thermal zones), `health.battery` (system batteries only, averaged) |
+| `network` (default) | `modules::network`, `netlink` | `net.addresses` (one rtnetlink address dump; kind `wireguard`, `tailscale` or `local`; loopback and IPv6 link-local left out), `net.dns` (`/etc/resolv.conf`, or the upstream servers of systemd-resolved or OpenWrt's dnsmasq when it lists only local resolvers) |
+| `apps` (default) | `modules::apps` | `apps.host39`: installed packages in the dpkg or apk database whose homepage is under `github.com/host39/` |
 
-The Linux collectors (#28), the OpenWrt modules (#14, #30) and `agent.update` (#31) add their own modules.
+Collectors start no process and read under a root directory (`/` in the binary, a fixture tree under `fixtures/` in tests). Disk use covers ext2/3/4, xfs, btrfs, zfs, f2fs, vfat, exFAT, NTFS, jffs2 and ubifs; tmpfs, squashfs, overlays and network filesystems are left out, so a hung NFS mount cannot block the agent's thread. Temperatures outside -60 to 200 °C come from absent sensors and are dropped.
+
+**Unavailable, not guessed.** At start each collector reports the fields this machine has no source for: no system battery (peripheral batteries with scope `Device` do not count), no sensors, no `MemAvailable` (kernels before 3.14), no os-release, no model, no resolv.conf, no package database. They go to the hub in the device policy's `unavailable` list and show as Unavailable there; the owner cannot switch them on. A value that cannot be read at one moment (no CPU time passed, a file briefly missing) is left out of that sample, and the hub marks the old value stale. Packages for #13 and #14 must set their homepage to `https://github.com/host39/<repository>` to be listed under `apps.host39`.
+
+The OpenWrt modules (#14, #30), containers (#37) and `agent.update` (#31) add their own modules.
 
 ## Measurements
 
@@ -98,4 +105,4 @@ Not measured here: static musl builds with the size-optimized standard library a
 
 ## Tests
 
-`cargo test -p headquarter-agent` runs the unit tests and `tests/hub.rs`, which starts the hub's real device listener on in-memory services and drives the agent through enrollment (a wrong pin first), approval, a report, a hub restart on the same port, a device key rotation, and revocation.
+`cargo test -p headquarter-agent` runs the unit tests and `tests/hub.rs`, which starts the hub's real device listener on in-memory services and drives the agent through enrollment (a wrong pin first), approval, a report, a hub restart on the same port, a device key rotation, and revocation. The collectors are tested against fixture trees of `/proc`, `/sys` and `/etc` in `fixtures/`: `laptop` (Debian with a battery, a wireless mouse battery, CPU and NVMe sensors, WireGuard and Tailscale behind systemd-resolved), `router` (OpenWrt 25.12 with dnsmasq, a thermal zone and apk) and `server` (a bare machine missing most sources). Each also reads the real machine once.

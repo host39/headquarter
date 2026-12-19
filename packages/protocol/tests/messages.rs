@@ -27,6 +27,7 @@ where
 fn device_policy() -> DevicePolicy {
     DevicePolicy {
         read_only: false,
+        unavailable: Default::default(),
         fields: BTreeSet::from([FieldId::Hostname, FieldId::Cpu, FieldId::Hosts]),
         capabilities: BTreeSet::from([CapabilityId::AgentUpdate, CapabilityId::HostsEntries]),
     }
@@ -148,6 +149,7 @@ fn capabilities() {
         supported: BTreeSet::from([CapabilityId::AgentUpdate]),
         policy: DevicePolicy {
             read_only: true,
+            unavailable: Default::default(),
             fields: BTreeSet::from([FieldId::Hostname]),
             capabilities: BTreeSet::new(),
         },

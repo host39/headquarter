@@ -373,6 +373,7 @@ mod tests {
                     supported: BTreeSet::new(),
                     policy: DevicePolicy {
                         read_only: false,
+                        unavailable: Default::default(),
                         fields: [FieldId::Cpu, FieldId::Disk, FieldId::Dns].into(),
                         capabilities: BTreeSet::new(),
                     },

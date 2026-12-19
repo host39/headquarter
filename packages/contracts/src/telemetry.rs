@@ -13,6 +13,8 @@ use utoipa::ToSchema;
 pub enum FieldStatus {
     /// The device's platform has no such field.
     NotSupported,
+    /// The device has no source for it: no battery, no sensors.
+    Unavailable,
     /// The agent's configuration on the device does not allow it.
     DeviceOff,
     /// The owner does not share it: "Hidden by owner" for everyone else.
@@ -155,6 +157,8 @@ pub struct SharingFieldDto {
     pub class: FieldClass,
     /// The device's platform has the field.
     pub supported: bool,
+    /// The device has a source for it (a battery, a sensor).
+    pub available: bool,
     /// The agent's configuration on the device allows it.
     pub allowed_on_device: bool,
     pub shared: bool,
