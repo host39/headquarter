@@ -157,15 +157,15 @@ Measured on 2026-12-19 in a Linux container (gVisor) on x86_64 against the hub's
 | Binary, default release profile (glibc, stripped) | 4.4 MB, 1.24 MiB with `xz -9e` |
 | Binary, `opt-level = "z"`, LTO, one codegen unit, `panic = "abort"` (glibc, stripped) | 2.2 MB, 747 KiB with `xz -9e` |
 
-Release binaries (below) on 2026-12-19 after #31 (signed updates), nightly-2026-12-18, default features. The update verifier and updater added 120 to 190 KiB stripped:
+Release binaries (below) on 2026-12-19 after #36 (log sources), from CI, nightly-2026-12-18, default features. The update verifier and updater (#31) added 120 to 190 KiB stripped; the log sources and buffer added 74 to 112 KiB (about 30 KiB with `xz -9e`):
 
 | Target | Stripped | `xz -9e` | Size budget |
 | --- | --- | --- | --- |
-| `x86_64-unknown-linux-musl` | 2135 KiB | 754 KiB | 2250 KiB |
-| `aarch64-unknown-linux-musl` | 1702 KiB | 695 KiB | 1790 KiB |
-| `armv7-unknown-linux-musleabihf` | 1415 KiB | 594 KiB | 1490 KiB |
-| `mipsel-unknown-linux-musl` | 2138 KiB | 685 KiB | 2250 KiB |
-| `mips-unknown-linux-musl` | 2136 KiB | 672 KiB | 2250 KiB |
+| `x86_64-unknown-linux-musl` | 2264 KiB | 799 KiB | 2380 KiB |
+| `aarch64-unknown-linux-musl` | 1805 KiB | 737 KiB | 1900 KiB |
+| `armv7-unknown-linux-musleabihf` | 1528 KiB | 636 KiB | 1605 KiB |
+| `mipsel-unknown-linux-musl` | 2296 KiB | 728 KiB | 2410 KiB |
+| `mips-unknown-linux-musl` | 2294 KiB | 714 KiB | 2410 KiB |
 
 The x86_64 musl release binary on 2026-12-19, in the same container: `sample` holds 1.2 MiB (`VmHWM`, one thread) after reading every default field once, and the `.deb` is 662 KiB to download and 1968 KiB installed.
 
