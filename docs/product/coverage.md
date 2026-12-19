@@ -86,14 +86,14 @@ The repository has no device, portal or agent code yet, so no requirement is ver
 
 ## UI Design Review (December 16, 2026)
 
-These requirements come from the design review. They belong to the web and phone portal, so they are later-phase client work, which the phase scope flags as a conflict to settle.
+These requirements come from the design review and the design signed off on December 19, 2026. They belong to the web and phone portal, so they are later-phase client work, which the phase scope flags as a conflict to settle.
 
 | ID | Requirement | Covered by | Status |
 | --- | --- | --- | --- |
 | R46 | Four app access levels; new apps default to Signed-In Users | #35 | Later |
 | R47 | Signed-out page shows Public apps and a Sign In button | #38 | Later |
-| R48 | Manage Apps for administrators | #39 | Later |
-| R49 | Add and Edit App dialog | #40 | Later |
+| R48 | Apps defined in a config file; read-only App Configuration for administrators | #39 | Later |
+| R49 | Read-only App Details pop-up; icon key names a built-in icon or a file path | #40 | Later |
 | R50 | Apps page with real icons, pinned first, no filters or groups | #41 | Later |
 | R51 | Network rows lead with the IP address | #42 | Later |
 | R52 | Sidebar cleanup | #43 | Later |
@@ -102,12 +102,13 @@ These requirements come from the design review. They belong to the web and phone
 | R55 | Device Logs tab | #45 | Later |
 | R56 | Apps collect their own logs, with per-app retention and a default | #46 | Later |
 | R57 | Docker and Podman containers reported by the agent | #37 | Later |
-| R58 | No per-person or per-group app visibility; four levels only | #35, #40, #41 | Decision |
+| R58 | No per-person or per-group app visibility; four levels only (the signed-off design lists it as open again) | #35, #41 | Decision |
 | R59 | Tile click opens app details for everyone who sees the tile | #35, #41 | Decision |
 | R60 | Log storage has a configurable total cap; oldest lines deleted first | #46, #22 | Planned |
 | R61 | Signed-out guests see only Public tiles | #35, #38 | Decision |
 | R62 | Logs carry a consent field per source | #21 ([ADR-010](../adr/010-consent-and-permission-model.md)), #51 | Decision |
 | R63 | Device log buffers have a size cap for small routers | No issue owned the cap | Gap (see below) |
+| R64 | UI rules: title case, capitalised app names, dense desktop, pop-up create flows, no hint text | #10 (UI guide) | Later |
 
 ## Gaps Filed
 
@@ -123,9 +124,11 @@ These stay open until their issues settle them. They are listed so they are not 
 - R16: one role-aware Android app or two APKs (#11).
 - R34: push versus central polling (#19).
 - R41: the agent language and whether routers get a separate build (#18).
+- R48: whether anything about apps stays editable in the UI (#39).
+- R53: whether device log sources move to a config file like apps (#36, #45).
 
 ## Scope Notes
 
-- Client rows (R03, R35, R46 to R57, R61 to R62 where they describe screens) are later-phase work. This phase builds the API server and device agents.
+- Client rows (R03, R35, R46 to R57, R61 to R62, R64 where they describe screens) are later-phase work. This phase builds the API server and device agents.
 - R10 (no call logs) is a permanent exclusion, not a feature. It is enforced through the field catalog in #25 and the consent model in #21.
 - The copy of [idea.md](idea.md) and [requirements.md](requirements.md) matches the text in #4. The only difference is the top-level `#` heading, which the repository files add. requirements.md also keeps the UI design review section added in PR 47, which the issue text does not have.

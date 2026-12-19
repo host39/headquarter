@@ -8,7 +8,7 @@ Headquarter is an Intune-like operator console for a self-hosted lab. One author
 
 - Host the administration service on the lab's main server. Enroll individual devices so their background components keep working without a management window open. The administrator can use the portal from a browser, phone or desktop; enrolling a device does not automatically give its user access to the entire portal.
 - At a glance, show which devices are online, when offline devices were last seen, and meaningful current facts like local and VPN addresses or DNS configuration. For changing measurements such as memory, CPU, battery and disk use, show useful history where the device supports it. Be clear when something is unavailable, opted out, or just stale.
-- Adapt data to the device. A laptop can show battery; a mains-powered desktop does not need a fake battery measurement. Phone lock status or the versions of home-lab apps are useful where obtainable. Do not collect call logs. Location is optional and off until explicitly enabled; the phone should still work without granting the location permission.
+- Adapt data to the device. A laptop can show battery; a mains-powered desktop does not need a fake battery measurement. Phone lock status or the versions of homelab apps are useful where obtainable. Do not collect call logs. Location is optional and off until explicitly enabled; the phone should still work without granting the location permission.
 
 ### Additional project details
 
@@ -38,15 +38,24 @@ Start with Android, Linux and OpenWrt, then expand once the enrollment, telemetr
 
 ## UI Design Review (December 16, 2026)
 
-John reviewed the UI design and added these requirements. The design, its UI guide and the screenshots are in issue #10 (web) and #11 (Android); each requirement below has its own issue with acceptance criteria.
+John reviewed the UI design and added these requirements. The signed-off design (December 19, 2026), its UI guide and the screenshots are in issue #10 (web) and #11 (Android); each requirement below has its own issue with acceptance criteria.
+
+### UI Rules
+
+- Title case for every label, button, heading and tab. App names always start with a capital letter. "Homelab" is one word.
+- A dense desktop layout. Create flows open as pop-ups, not separate pages.
+- Settings, Help and Archived are only in the three-dot menu next to the person's name.
+- Ask AI is a tab inside Search. Filters are one-line chips with an AI button at the end; everything works without AI.
+- No hint text on the screens; `Shift ?` opens Keyboard Shortcuts.
 
 ### Apps
 
-- Every app has one access level: Public (anyone, signed in or not), Signed-In Users, Managers (Managers and Administrators), or Administrators. Each level includes the ones above it. New apps default to Signed-In Users. Hidden apps are hidden from API responses too, and every access level change is in the Activity log (#35).
-- Signed out, Headquarter shows the Public apps and a Sign In button instead of only a sign-in form (#38).
-- Administrators manage apps on Manage Apps: counts per access level, access level changed straight from the list, and a preview of the signed-out page (#39).
-- Apps are added and edited in a dialog: name, address, icon (built-in library or an uploaded SVG or PNG), access level, health check path or off, open in new tab, delete with confirmation (#40).
-- The Apps page is one grid with real icons (host39 brand kit icons for host39 apps, official icons for others, a letter tile otherwise), pinned apps first, no filters and no groups (#41). This replaces the README's "groups and categories".
+- Apps are defined in a config file given to the hub (for example `/etc/headquarter/apps.yaml`), not in the UI. The UI has no Add App, Edit App, Upload Icon or Delete App (#39).
+- Every app has one access level, set in the config file: Public (anyone, signed in or not), Signed-In Users, Managers (Managers and Administrators), or Administrators. Each level includes the ones above it. An app with no level is Signed-In Users. Hidden apps are hidden from API responses too (#35).
+- Signed out, Headquarter shows a header, a Sign In button and a grid of the Public apps only (#38).
+- Administrators see App Configuration: every app with its access level, health check, status and log retention, counts per access level, the config file path, when it was loaded and any errors. If the file has an error, Headquarter keeps the last good app list and shows the error with its line. A Preview Signed-Out Page button shows what a guest sees (#39).
+- App Details is a read-only pop-up and never shows the raw config text. An app's icon is a key naming a built-in icon or a path to an SVG or PNG file (#40).
+- The Apps page is one grid with real icons (host39 brand kit icons for host39 apps, official icons for others, a letter tile otherwise), pinned apps first with a star, no filters and no groups (#41). This replaces the README's "groups and categories".
 
 ### Device Pages and Navigation
 
@@ -57,14 +66,19 @@ John reviewed the UI design and added these requirements. The design, its UI gui
 
 - Agents collect logs where a source exists: the systemd journal, Docker and Podman containers, OpenWrt logread, and file paths an Administrator adds (wildcards allowed). Missing sources show as Not Installed. Each source has its own switch, retention and minimum level. Lines are sent in batches and buffered on the device during an outage. Collection follows the owner's sharing settings like any other device data (#36).
 - A Logs screen shows a volume chart by level, filters, expandable lines, Live, and download, limited to what each person may see (#44). Each device has a Logs tab with its recent lines and log sources (#45).
-- Apps can collect their own logs with their own retention; Settings has a default log retention and shows log storage; expired lines are deleted at least once a day (#46).
+- Apps can collect their own logs with their own retention (`keep_days`), set in the apps config file; Settings has a default log retention and shows log storage; expired lines are deleted at least once a day (#46). Log storage is the optional VictoriaLogs service; metrics stay in PostgreSQL ([ADR-011](../adr/011-metric-and-log-storage.md)).
 
 ### Decisions (December 18, 2026)
 
-- No per-person or per-group app visibility; the four access levels are the whole model. Clicking a tile opens the app's details (what it is, a description, Open and Open In New Tab), visible to everyone who can see the tile. The access level decides the extra information (health details, logs, the device it runs on) and who can manage the app (#35, #40, #41).
+- No per-person or per-group app visibility; the four access levels are the whole model. Clicking a tile opens the app's details (what it is, a description, Open and Open In New Tab), visible to everyone who can see the tile. The access level decides the extra information (health details, logs, the device it runs on). Since apps now come from the config file (December 19), nobody manages apps in the UI (#35, #40, #41).
 - Log storage has a configurable total size cap on top of day-based retention; when it is reached, the oldest lines are deleted first (#46, #22).
 - A signed-out guest sees only the Public tiles; each higher level adds more tiles (#35, #38).
 
 ### Open Questions
+
+- The signed-off design (December 19) still lists per-person or per-group app visibility as open, though John decided on December 18 that the four levels are the whole model. The December 18 decision stands until John says otherwise (#35).
+- The signed-off Settings screen shows log storage used but not the total size cap decided on December 18. The cap stands; Settings shows it next to the storage used (#46).
+- Whether anything about apps stays editable in the UI (#39).
+- Whether device log sources move to a config file like apps, or stay on the device Logs tab (#36, #45).
 
 - Logs carry personal data, so they need a consent field per source in the permission model (#21); device log buffers need a size cap to fit small routers (#18).
