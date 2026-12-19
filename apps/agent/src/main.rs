@@ -105,13 +105,9 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
     log::set(config.log);
     match command {
         Command::Run => {
-            let mut agent = Agent::start(
-                config,
-                Modules::builtin(),
-                Timing::default(),
-                Keys::builtin(),
-            )
-            .map_err(|error| error.to_string())?;
+            let modules = Modules::builtin(&config);
+            let mut agent = Agent::start(config, modules, Timing::default(), Keys::builtin())
+                .map_err(|error| error.to_string())?;
             agent.run(&AtomicBool::new(false));
             Ok(())
         }
@@ -128,8 +124,8 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
                 }
             };
             let token: Token = text.parse().map_err(|error| format!("{error}"))?;
-            let enrolled =
-                enroll(&config, &Modules::builtin(), token).map_err(|error| error.to_string())?;
+            let enrolled = enroll(&config, &Modules::builtin(&config), token)
+                .map_err(|error| error.to_string())?;
             if let Some(file) = token_file
                 && let Err(error) = fs::remove_file(&file)
             {
@@ -158,7 +154,7 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
         }
         Command::Sample => {
             let platform = platform();
-            let mut modules = Modules::builtin();
+            let mut modules = Modules::builtin(&config);
             let policy = modules.policy(&config, platform);
             // Rates such as `health.cpu` need a previous reading, so the first one only primes.
             modules.collect(&policy.fields);
@@ -177,7 +173,7 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
             arguments,
         } => {
             let platform = platform();
-            let mut modules = Modules::builtin();
+            let mut modules = Modules::builtin(&config);
             let policy = modules.policy(&config, platform);
             let arguments = serde_json::from_str(&arguments)
                 .map_err(|error| format!("the arguments are not JSON: {error}"))?;

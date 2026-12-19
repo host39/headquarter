@@ -7,6 +7,8 @@
 pub mod apps;
 #[cfg(feature = "router")]
 pub mod changes;
+#[cfg(feature = "containers")]
+pub mod containers;
 #[cfg(feature = "device")]
 pub mod device;
 #[cfg(feature = "health")]
@@ -59,7 +61,14 @@ pub struct Modules {
 
 impl Modules {
     /// The modules of the enabled features, reading the machine under `/`.
-    pub fn builtin() -> Self {
+    #[cfg_attr(
+        not(feature = "containers"),
+        expect(
+            unused_variables,
+            reason = "only the containers collector reads the config"
+        )
+    )]
+    pub fn builtin(config: &Config) -> Self {
         let mut modules = Self::default();
         #[cfg(feature = "device")]
         modules
@@ -83,6 +92,13 @@ impl Modules {
         modules
             .collectors
             .push(Box::new(crate::modules::apps::Apps::new("/")));
+        #[cfg(feature = "containers")]
+        modules
+            .collectors
+            .push(Box::new(crate::modules::containers::Containers::new(
+                std::path::Path::new("/"),
+                config.containers.as_deref(),
+            )));
         #[cfg(feature = "router")]
         modules
             .collectors
