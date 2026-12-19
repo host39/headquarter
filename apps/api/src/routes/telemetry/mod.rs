@@ -463,4 +463,60 @@ mod tests {
             .await;
         assert_eq!(typo.status, StatusCode::BAD_REQUEST);
     }
+
+    /// #37: a device's containers come back once its owner shares them.
+    #[tokio::test]
+    async fn returns_the_containers_a_device_reports() {
+        let world = world().await;
+        let shared = world
+            .call(
+                Method::PATCH,
+                "/sharing",
+                Some(&world.user),
+                Some(json!({ "fields": { "containers.list": { "shared": true } } })),
+            )
+            .await;
+        assert_eq!(shared.status, StatusCode::OK, "{}", shared.body);
+        let device = world.services.repository.device(world.device);
+        let container = BTreeMap::from(
+            [
+                ("engine", "docker"),
+                ("name", "web"),
+                ("image", "ghcr.io/host39/taskies:0.3"),
+                ("state", "running"),
+                ("restarts", "2"),
+                ("app", "taskies"),
+            ]
+            .map(|(column, cell)| (column.to_owned(), cell.to_owned())),
+        );
+        let now = u64::try_from(world.services.clock.now().timestamp_millis()).expect("positive");
+        world
+            .services
+            .telemetry
+            .ingest(
+                device,
+                vec![Sample {
+                    time: now,
+                    values: BTreeMap::from([(
+                        FieldId::Containers,
+                        Reported::Records(vec![container]),
+                    )]),
+                }],
+                now,
+            )
+            .await
+            .expect("stored");
+        let telemetry = world
+            .call(Method::GET, "/telemetry", Some(&world.admin), None)
+            .await;
+        let containers = field(&telemetry.body, "containers.list");
+        assert_eq!(containers["status"], "shared");
+        assert_eq!(
+            containers["value"],
+            json!([{
+                "engine": "docker", "name": "web", "image": "ghcr.io/host39/taskies:0.3",
+                "state": "running", "restarts": "2", "app": "taskies",
+            }])
+        );
+    }
 }

@@ -54,7 +54,7 @@ Each `FieldId` has a category, a class, a kind with its unit, whether the hub ma
 | `net.addresses` | Records: interface, address, kind | Standard | No | Linux, OpenWrt, Android |
 | `net.dns` | List | Standard | No | Linux, OpenWrt, Android |
 | `apps.host39` | Records: name, version | Standard | No | Linux, OpenWrt, Android |
-| `containers.list` | Records: engine, name, image, state | Personal | No | Linux |
+| `containers.list` | Records: engine, name, image, state, restarts, app | Personal | No | Linux |
 | `router.hosts` | Records: name, address | Personal | No | OpenWrt |
 | `router.routes` | Records: target, gateway, interface | Personal | No | OpenWrt |
 | `router.leases` | Records: address, mac, hostname | Personal | No | OpenWrt |
