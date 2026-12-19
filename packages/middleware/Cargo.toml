@@ -11,6 +11,7 @@ license.workspace = true
 axum = { workspace = true }
 headquarter-contracts = { workspace = true }
 headquarter-core = { workspace = true }
+rsauth = { workspace = true, features = ["axum", "password"] }
 serde = { workspace = true }
 tokio = { workspace = true }
 tower-http = { workspace = true, features = ["cors"] }
@@ -19,6 +20,7 @@ uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
+rsauth = { workspace = true, features = ["testing"] }
 serde_json = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 

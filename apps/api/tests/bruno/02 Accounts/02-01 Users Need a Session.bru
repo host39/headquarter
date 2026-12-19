@@ -1,0 +1,28 @@
+meta {
+  name: 02-01 Users Need a Session
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/admin/users
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-admin-users
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-admin-users
+}
+
+docs {
+  **Endpoint:** `GET /api/admin/users`
+
+  **This test verifies:** account administration refuses a signed-out guest with `401` and the shared error envelope.
+}

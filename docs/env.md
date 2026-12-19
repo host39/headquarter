@@ -1,6 +1,6 @@
 # Environment Variables
 
-`make setup` copies the sample when the target is missing:
+`make setup` creates the target from the sample when it is missing (`scripts/env-local.sh`), with new RSAuth secrets:
 
 | App | Sample | Target |
 | --- | --- | --- |
@@ -18,7 +18,6 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `HOST` | No | `127.0.0.1` | Bind address (`0.0.0.0` in containers) |
 | `PORT` | No | `3000` | HTTP port |
 | `LOG_LEVEL` | No | `info` | `debug`, `info`, `warn`, or `error` |
-| `AUTH_DISABLED` | No | `true` for `local`, else `false` | `true` accepts every request (`NoopTokenVerifier`); `false` uses the configured `TokenVerifier`. Refused in `production` |
 | `CORS_ALLOWED_ORIGINS` | No | none | Comma-separated hostnames (`app.example.com`) or suffixes (`.example.com`) browsers may call from. Localhost is always allowed in `local` |
 | `AUTO_MIGRATE` | No | `true` | Apply pending migrations before listening. `false` requires [manually applied migrations](./deployment-container.md#migrations) and only verifies their history |
 | `DB_HOST` | Yes | none | Postgres host |
@@ -47,13 +46,28 @@ The manual commands and `seed` use the database connection settings above. Only 
 | `SEED_SKIP_IF_POPULATED` | No | none | `1` enables `SEED_SKIP_QUERY` |
 | `SEED_SKIP_QUERY` | No | none | SQL returning one boolean; `true` skips seed |
 
-## Authentication
+## Accounts (RSAuth)
 
-| `AUTH_DISABLED` | Behavior |
-| --- | --- |
-| `true` (default for `local`) | `NoopTokenVerifier`: every route passes; the caller is `dev-user` |
-| `false` | `RejectingTokenVerifier` placeholder: returns `401` until you wire a real provider |
+People sign in through [RSAuth](https://github.com/atb00ker/rsauth) ([ADR-005](./adr/005-authentication-with-rsauth.md)); devices use their own credentials and never these settings ([ADR-009](./adr/009-device-enrollment-identity-and-trust.md)). This build has password sign-in only (OPAQUE: the server never sees a password). RSAuth reads every `AUTH_*` variable of its [configuration table](https://github.com/atb00ker/rsauth/blob/main/docs/integration.md#4-configure); these are the ones a Headquarter install sets:
 
-For applications that need sign-in, follow [ADR-005](./adr/005-authentication-with-rsauth.md) to integrate rsauth.
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `AUTH_OPAQUE_SETUP` | Yes | none | The OPAQUE server setup. Generate once with `server opaque-setup` (in the container: `docker run --rm --log-driver=none <image> opaque-setup`) and keep it in the secret store; every instance shares it, and changing it locks every password out |
+| `AUTH_ENCRYPTION_KEY` | Yes | none | 32 random bytes as base64url (`openssl rand -base64 32 \| tr '+/' '-_' \| tr -d '=\n'`). Seals display names at rest; back it up apart from the database |
+| `AUTH_SETUP_TOKEN` | No | random, logged once | Token for the first registration, which creates the first administrator. Set it when several instances run |
+| `AUTH_REGISTRATION` | No | `off` | `off`, `pending` (an administrator approves each sign-up), or `open` |
+| `AUTH_TRUSTED_PROXIES` | No | none | IPs or CIDRs of the reverse proxy, so per-IP sign-in limits see the real client address |
+| `AUTH_METHODS` | No | `password` | Only `password` is built in |
 
-Public routes (no token required): `/`, `/health`, `/health/ready`, `/doc`, `/ui`.
+### Access Levels
+
+Every Headquarter route belongs to one of four levels ([ADR-010](./adr/010-consent-and-permission-model.md)); each includes the ones below it:
+
+| Level | Who | Without it |
+| --- | --- | --- |
+| Guest | Anyone, signed out | Never refused |
+| User | RSAuth role `user` or higher | `401` without a session |
+| Manager | RSAuth role `manager` or higher | `401` without a session, `403` below the role |
+| Administrator | RSAuth role `administrator` | `401` without a session, `403` below the role |
+
+Always public: `/`, `/health`, `/health/ready`, `/doc`, `/ui`, and RSAuth's own sign-in routes under `/api/auth`. Account administration (`/api/admin/users`) is for administrators.

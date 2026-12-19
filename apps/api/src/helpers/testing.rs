@@ -1,14 +1,15 @@
 //! Helpers for colocated route tests.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
-use headquarter_core::{Environment, LogLevel, TokenVerifier};
+use headquarter_core::{Environment, LogLevel};
 use headquarter_database::{DbConfig, DbSsl};
+use headquarter_middleware::{AuthConfig, RsAuth};
 use http_body_util::BodyExt;
+use rsauth::testing::Fakes;
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -22,7 +23,6 @@ pub fn config() -> AppConfig {
         host: "127.0.0.1".to_owned(),
         port: 3000,
         log_level: LogLevel::Error,
-        auth_disabled: true,
         auto_migrate: false,
         cors_allowed_origins: Vec::new(),
         db: DbConfig {
@@ -38,17 +38,38 @@ pub fn config() -> AppConfig {
     }
 }
 
-pub fn app_with(config: AppConfig, token_verifier: Option<Arc<dyn TokenVerifier>>) -> Router {
-    let db = headquarter_database::create_pool(&config.db);
-    create_app(AppDependencies {
-        config,
-        db,
-        token_verifier,
-    })
+pub const SETUP_TOKEN: &str = "test-only-setup-token";
+
+/// RSAuth on in-memory fakes, with password sign-in and a fixed setup token.
+pub async fn auth() -> RsAuth {
+    let config = AuthConfig::builder()
+        .setup_token(SETUP_TOKEN)
+        .opaque_setup(Fakes::SETUP)
+        .build()
+        .expect("test auth config");
+    RsAuth::builder()
+        .ports(Fakes::new().ports())
+        .config(config)
+        .build()
+        .await
+        .expect("in-memory RSAuth")
 }
 
-pub fn app() -> Router {
-    app_with(config(), None)
+pub fn build(config: AppConfig, auth: RsAuth) -> Router {
+    let db = headquarter_database::create_pool(&config.db);
+    create_app(AppDependencies { config, db, auth })
+}
+
+pub async fn app_with(config: AppConfig) -> Router {
+    build(config, auth().await)
+}
+
+pub fn with_auth(auth: RsAuth) -> Router {
+    build(config(), auth)
+}
+
+pub async fn app() -> Router {
+    app_with(config()).await
 }
 
 pub struct TestResponse {

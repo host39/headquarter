@@ -85,7 +85,7 @@ mod tests {
 
     #[tokio::test]
     async fn serves_the_openapi_document() {
-        let response = get(app(), "/doc").await;
+        let response = get(app().await, "/doc").await;
         assert_eq!(response.status, StatusCode::OK);
         assert_eq!(response.body["info"]["title"], "Headquarter API");
         assert_eq!(
@@ -94,11 +94,14 @@ mod tests {
         );
         assert!(response.body["paths"]["/health/ready"].is_object());
         assert!(response.body["components"]["schemas"]["ErrorResponse"].is_object());
+        assert!(response.body["paths"]["/api/auth/setup"].is_object());
+        assert!(response.body["paths"]["/api/admin/users"].is_object());
+        assert!(response.body["components"]["securitySchemes"]["bearerAuth"].is_object());
     }
 
     #[tokio::test]
     async fn serves_swagger_ui_with_its_own_policy() {
-        let response = get(app(), "/ui").await;
+        let response = get(app().await, "/ui").await;
         assert_eq!(response.status, StatusCode::OK);
         assert_eq!(response.headers[CONTENT_SECURITY_POLICY], SWAGGER_UI_POLICY);
     }
@@ -113,7 +116,7 @@ mod tests {
 
     #[tokio::test]
     async fn json_routes_get_the_default_policy() {
-        let response = get(app(), "/doc").await;
+        let response = get(app().await, "/doc").await;
         assert_eq!(
             response.headers[CONTENT_SECURITY_POLICY],
             "default-src 'none'; frame-ancestors 'none'"

@@ -16,7 +16,7 @@ tokio::task_local! {
     static CURRENT: String;
 }
 
-pub async fn request_id(request: Request, next: Next) -> Response {
+pub async fn request_id(mut request: Request, next: Next) -> Response {
     let id = request
         .headers()
         .get(&REQUEST_ID_HEADER)
@@ -24,11 +24,14 @@ pub async fn request_id(request: Request, next: Next) -> Response {
         .filter(|value| !value.is_empty() && value.len() <= MAX_LENGTH)
         .map_or_else(|| Uuid::new_v4().to_string(), str::to_owned);
 
-    let header = HeaderValue::from_str(&id).ok();
+    // A visible ASCII header or a UUID, so always a valid header value.
+    let header = HeaderValue::from_str(&id).expect("visible ASCII");
+    // RSAuth reads the id from the request header, also when it was generated here.
+    request
+        .headers_mut()
+        .insert(REQUEST_ID_HEADER, header.clone());
     let mut response = CURRENT.scope(id, next.run(request)).await;
-    if let Some(value) = header {
-        response.headers_mut().insert(REQUEST_ID_HEADER, value);
-    }
+    response.headers_mut().insert(REQUEST_ID_HEADER, header);
     response
 }
 

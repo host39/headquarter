@@ -95,7 +95,7 @@ Core must **not** depend on contracts; map between entity and DTO in the API.
 - Annotate each handler with `#[utoipa::path(...)]` using contract types for `body`, register with `OpenApiRouter::new().routes(routes!(list, create))`, and merge it in `apps/api/src/routes/mod.rs`.
 - Read bodies with `headquarter_middleware::JsonBody<T>` (not `axum::Json`) so malformed JSON gets the shared `400` body.
 - Return `Result<Json<DetailsResponse<WidgetDto>>, HttpError>`; `?` converts `DomainError`. Deletes return `StatusCode::NO_CONTENT`.
-- In the starter, read `Extension<UserId>` and review additions to `PUBLIC_PATHS` in `packages/middleware/src/auth.rs`. When accounts are enabled, follow the [RSAuth integration boundary](../../rules/rsauth.md) for the caller and guard.
+- Put each router behind `headquarter_middleware::guard(auth, level)` for its [access level](../../../docs/env.md#access-levels) and read the caller with the `Identity` extractor (a `headquarter_core::Caller`); pass the `Caller` to services that filter by owner or level. Follow the [RSAuth integration boundary](../../rules/rsauth.md). Device routes use device credentials, never RSAuth sessions.
 - Wire the service in the composition root: add a field to `AppState` (`apps/api/src/config/state.rs`) built in `create_app` / `ApiContext::create` from `SqlxWidgetRepository::new(db.clone())`. Handlers never construct repositories.
 
 ### 9. Tests and Verification

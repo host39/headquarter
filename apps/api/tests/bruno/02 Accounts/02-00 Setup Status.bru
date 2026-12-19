@@ -1,0 +1,24 @@
+meta {
+  name: 02-00 Setup Status
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/auth/setup
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.data.methods[0]: eq password
+  res.body.data.methods.length: eq 1
+  res.headers["cache-control"]: eq no-store
+}
+
+docs {
+  **Endpoint:** `GET /api/auth/setup`
+
+  **This test verifies:** first-run status is public to signed-out guests and offers password sign-in only.
+}

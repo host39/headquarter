@@ -127,7 +127,7 @@ Headquarter started from [Rust Initialization](https://github.com/atb00ker/templ
 ### Quick Start
 
 ```bash
-make setup          # install, copy .env.local, start Postgres, migrate + seed
+make setup          # install, create .env.local with RSAuth secrets, start Postgres, migrate + seed
 make dev            # Postgres, API on :3000
 ```
 
@@ -170,13 +170,13 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | `apps/api` | `headquarter-api` | axum HTTP server, composition root, OpenAPI routes and manual migration command |
 | `packages/core` | `headquarter-core` | Domain entities, services, ports, shared errors and types |
 | `packages/database` | `headquarter-database` | Postgres pool, env, migrations, seed, sqlx repositories |
-| `packages/middleware` | `headquarter-middleware` | CORS, auth guard (real authentication: rsauth, [ADR-005](./docs/adr/005-authentication-with-rsauth.md)), error handler, request id, request logger |
+| `packages/middleware` | `headquarter-middleware` | CORS, the RSAuth adapter (access-level guards and the `Identity` caller, [ADR-005](./docs/adr/005-authentication-with-rsauth.md)), error handler, request id, request logger |
 | `packages/logger` | `headquarter-logger` | tracing subscriber (readable locally, JSON elsewhere) |
 | `packages/contracts` | `headquarter-contracts` + `@headquarter/contracts` | Shared DTOs: OpenAPI schemas, TypeScript bindings, Zod schemas |
 
 ### Environment Variables
 
-See [docs/env.md](./docs/env.md) for the full reference. `make setup` copies `apps/api/.env.sample` to `apps/api/.env.local`.
+See [docs/env.md](./docs/env.md) for the full reference. `make setup` creates `apps/api/.env.local` from `apps/api/.env.sample` with new RSAuth secrets.
 
 ### Documentation
 

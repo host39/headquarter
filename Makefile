@@ -42,7 +42,7 @@ update-latest:
 	cargo update
 
 setup: install
-	cp -n apps/api/.env.sample apps/api/.env.local 2>/dev/null || true
+	bash scripts/env-local.sh
 	pnpm db:start
 	$(MAKE) --no-print-directory migrate
 	$(MAKE) --no-print-directory seed

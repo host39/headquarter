@@ -1,8 +1,9 @@
 //! HTTP cross-cutting concerns for axum apps.
 //!
 //! Layer order in `apps/api` (outermost first): [`cors()`], [`security_headers()`], [`request_id()`],
-//! [`request_logger()`], then [`auth()`] around the routes. Handlers return `Result<_, HttpError>` and let
-//! [`HttpError`] map domain errors to status codes and the shared error body.
+//! [`request_logger()`]. Each route group sits behind the RSAuth [`guard()`] of its access level.
+//! Handlers return `Result<_, HttpError>` and let [`HttpError`] map domain errors to status codes
+//! and the shared error body.
 //!
 //! This crate must not depend on `headquarter-database`.
 
@@ -14,7 +15,7 @@ pub mod headers;
 pub mod request_id;
 pub mod request_logger;
 
-pub use crate::auth::{PUBLIC_PATHS, UserId, auth};
+pub use crate::auth::{AuthConfig, Guard, Identity, RsAuth, generate_setup, guard};
 pub use crate::cors::{CorsOptions, cors};
 pub use crate::error_handler::{HttpError, not_found};
 pub use crate::extract::JsonBody;
