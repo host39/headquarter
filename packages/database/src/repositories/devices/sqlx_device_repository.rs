@@ -870,6 +870,15 @@ mod tests {
         })
     }
 
+    /// The device without its settings version: a hub key rotation in a test running beside
+    /// this one bumps the settings of every device in the shared database.
+    fn steady(device: Option<Device>) -> Option<Device> {
+        device.map(|device| Device {
+            settings: 0,
+            ..device
+        })
+    }
+
     /// Inserts an RSAuth account row and returns its id.
     async fn account(pool: &DbPool) -> Result<Uuid, BoxError> {
         let id = Uuid::now_v7();
@@ -1063,8 +1072,8 @@ mod tests {
         let key = key();
         let pending = setup.service.enroll(enroll(&token, key)).await?;
         assert_eq!(
-            setup.repository.get(pending.id).await?,
-            Some(pending.clone())
+            steady(setup.repository.get(pending.id).await?),
+            steady(Some(pending.clone()))
         );
         let again = setup.service.enroll(enroll(&token, self::key())).await;
         assert_eq!(again.expect_err("used").code(), "TOKEN_USED");
@@ -1089,8 +1098,8 @@ mod tests {
             .update(&setup.admin, active.id, changes)
             .await?;
         assert_eq!(
-            setup.repository.get(active.id).await?,
-            Some(updated.clone())
+            steady(setup.repository.get(active.id).await?),
+            steady(Some(updated.clone()))
         );
         assert_eq!(setup.service.list(&user, false, page).await?.total, 0);
 
