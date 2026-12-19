@@ -1,0 +1,30 @@
+Package: bash
+Status: install ok installed
+Priority: required
+Version: 5.2.37-2
+Homepage: http://tiswww.case.edu/php/chet/bash/bashtop.html
+Description: GNU Bourne Again SHell
+ Bash is an sh-compatible command language interpreter.
+
+Package: chisel
+Status: install ok installed
+Version: 1.10.1-2
+Homepage: https://github.com/jpillora/chisel
+Description: fast TCP/UDP tunnel over HTTP
+
+Package: headquarter-agent
+Status: install ok installed
+Version: 0.1.0
+Homepage: https://github.com/host39/headquarter
+Description: Headquarter device agent
+
+Package: habits
+Status: deinstall ok config-files
+Version: 0.2.0
+Homepage: https://github.com/host39/habits
+
+Package: taskies
+Status: install ok installed
+Version: 0.3.1-1
+Homepage: https://github.com/host39/taskies
+Description: Taskies todo list

@@ -26,6 +26,8 @@ pub enum Invalid {
     Column { field: FieldId, column: String },
     #[error("field {0} does not exist on {1}")]
     FieldPlatform(FieldId, Platform),
+    #[error("field {0} is listed as both readable and unavailable")]
+    Unavailable(FieldId),
     #[error("capability {0} does not exist on {1}")]
     CapabilityPlatform(CapabilityId, Platform),
     #[error("a read-only device allows no capability")]

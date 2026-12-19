@@ -62,7 +62,7 @@ Fields where a device lacks the hardware (battery, temperature) are simply not r
 | `hosts.entries` | One change: `put` a name and address, or `remove` a name | OpenWrt |
 | `routes.static` | One change: `put` a target network, gateway and optional interface, or `remove` a target | OpenWrt |
 
-The hub builds a `Command` from an `Action`. The agent calls `Command::action` for the typed, validated action, then `DevicePolicy::permit` with the owner policy, which refuses in the order `read_only`, `policy.device_off`, `policy.owner_off`. `DevicePolicy::effective` gives the intersection of both layers that decides what the agent collects.
+The hub builds a `Command` from an `Action`. The agent calls `Command::action` for the typed, validated action, then `DevicePolicy::permit` with the owner policy, which refuses in the order `read_only`, `policy.device_off`, `policy.owner_off`. `DevicePolicy::effective` gives the intersection of both layers that decides what the agent collects. A device policy also lists `unavailable` fields: allowed by the device but with no source on it (no battery, no sensors), so the hub shows them as Unavailable instead of a guessed value; a field is never in both lists.
 
 ## Tokens and Keys
 

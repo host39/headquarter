@@ -336,6 +336,7 @@ fn sharing(device: Device, caller: &Caller) -> Sharing {
                 category: field.category,
                 class: field.class,
                 supported: field.supports(device.platform),
+                available: !device.device_policy.unavailable.contains(&id),
                 allowed: device.device_policy.fields.contains(&id),
                 shared: device.owner_policy.fields.contains(&id),
                 keeps_history: field.history,
@@ -360,7 +361,7 @@ fn apply(device: &Device, update: SharingUpdate) -> DomainResult<Device> {
         if let Some(shared) = change.shared {
             if shared {
                 match Status::of(device, field) {
-                    Status::NotSupported => {
+                    Status::NotSupported | Status::Unavailable => {
                         return Err(DomainError::validation(format!(
                             "{field} is not available on this device."
                         ))
@@ -549,6 +550,7 @@ mod tests {
                         supported: BTreeSet::from([CapabilityId::AgentUpdate]),
                         policy: DevicePolicy {
                             read_only: false,
+                            unavailable: BTreeSet::from([FieldId::Battery]),
                             fields: BTreeSet::from([
                                 FieldId::Hostname,
                                 FieldId::Cpu,
@@ -690,6 +692,7 @@ mod tests {
         assert_eq!(state(FieldId::Containers).status, Status::OwnerOff);
         assert_eq!(state(FieldId::Memory).status, Status::DeviceOff);
         assert_eq!(state(FieldId::Hosts).status, Status::NotSupported);
+        assert_eq!(state(FieldId::Battery).status, Status::Unavailable);
         // Shared and never reported: no value, not stale.
         assert!(state(FieldId::Load).reading.is_none());
 
@@ -818,6 +821,14 @@ mod tests {
             )
             .await;
         assert_eq!(router.expect_err("linux").code(), "VALIDATION_ERROR");
+        let battery = setup
+            .share(
+                &setup.owner,
+                &device,
+                change(FieldId::Battery, Some(true), None),
+            )
+            .await;
+        assert_eq!(battery.expect_err("no battery").code(), "VALIDATION_ERROR");
         let text = setup
             .share(
                 &setup.owner,

@@ -3,4 +3,4 @@
 /**
  * Whether a field's value can be seen, in the order the hub checks.
  */
-export type FieldStatus = "notSupported" | "deviceOff" | "ownerOff" | "shared";
+export type FieldStatus = "notSupported" | "unavailable" | "deviceOff" | "ownerOff" | "shared";

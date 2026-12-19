@@ -112,6 +112,7 @@ fn values_are_checked_against_the_catalog() {
 fn the_effective_policy_is_the_intersection() {
     let device = DevicePolicy {
         read_only: false,
+        unavailable: Default::default(),
         fields: BTreeSet::from([FieldId::Cpu, FieldId::Leases]),
         capabilities: BTreeSet::from([CapabilityId::DnsServers, CapabilityId::HostsEntries]),
     };
@@ -152,6 +153,7 @@ fn the_effective_policy_is_the_intersection() {
 fn a_device_policy_must_fit_its_platform() {
     let policy = DevicePolicy {
         read_only: false,
+        unavailable: Default::default(),
         fields: BTreeSet::from([FieldId::Leases]),
         capabilities: BTreeSet::new(),
     };
@@ -162,8 +164,32 @@ fn a_device_policy_must_fit_its_platform() {
     );
     let read_only = DevicePolicy {
         read_only: true,
+        unavailable: Default::default(),
         fields: BTreeSet::new(),
         capabilities: BTreeSet::from([CapabilityId::AgentUpdate]),
     };
     assert_eq!(read_only.validate(Platform::Linux), Err(Invalid::ReadOnly));
+    let battery = DevicePolicy {
+        read_only: false,
+        unavailable: BTreeSet::from([FieldId::Battery]),
+        fields: BTreeSet::from([FieldId::Cpu]),
+        capabilities: BTreeSet::new(),
+    };
+    assert_eq!(battery.validate(Platform::Linux), Ok(()));
+    let both = DevicePolicy {
+        fields: BTreeSet::from([FieldId::Battery]),
+        ..battery.clone()
+    };
+    assert_eq!(
+        both.validate(Platform::Linux),
+        Err(Invalid::Unavailable(FieldId::Battery))
+    );
+    let router = DevicePolicy {
+        unavailable: BTreeSet::from([FieldId::Leases]),
+        ..battery
+    };
+    assert_eq!(
+        router.validate(Platform::Linux),
+        Err(Invalid::FieldPlatform(FieldId::Leases, Platform::Linux))
+    );
 }

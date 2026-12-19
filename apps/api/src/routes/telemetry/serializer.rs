@@ -77,6 +77,7 @@ pub fn sharing(sharing: Sharing) -> SharingDto {
                     Class::Personal => FieldClass::Personal,
                 },
                 supported: field.supported,
+                available: field.available,
                 allowed_on_device: field.allowed,
                 shared: field.shared,
                 keeps_history: field.keeps_history,
@@ -126,6 +127,7 @@ fn value(value: Value) -> TelemetryValue {
 fn status(status: Status) -> FieldStatus {
     match status {
         Status::NotSupported => FieldStatus::NotSupported,
+        Status::Unavailable => FieldStatus::Unavailable,
         Status::DeviceOff => FieldStatus::DeviceOff,
         Status::OwnerOff => FieldStatus::OwnerOff,
         Status::Shared => FieldStatus::Shared,

@@ -1,0 +1,5 @@
+NAME="OpenWrt"
+VERSION="25.12.0"
+ID="openwrt"
+PRETTY_NAME="OpenWrt 25.12.0"
+VERSION_ID="25.12.0"

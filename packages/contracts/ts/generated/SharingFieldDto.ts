@@ -9,6 +9,10 @@ export type SharingFieldDto = { id: string, category: FieldCategory, class: Fiel
  */
 supported: boolean, 
 /**
+ * The device has a source for it (a battery, a sensor).
+ */
+available: boolean, 
+/**
  * The agent's configuration on the device allows it.
  */
 allowedOnDevice: boolean, shared: boolean, 

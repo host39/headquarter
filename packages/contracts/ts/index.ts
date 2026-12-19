@@ -197,6 +197,7 @@ export const fieldClassSchema = z.enum(["standard", "personal"]) satisfies z.Zod
 
 export const fieldStatusSchema = z.enum([
   "notSupported",
+  "unavailable",
   "deviceOff",
   "ownerOff",
   "shared",
@@ -265,6 +266,7 @@ export const sharingFieldSchema = z.object({
   category: fieldCategorySchema,
   class: fieldClassSchema,
   supported: z.boolean(),
+  available: z.boolean(),
   allowedOnDevice: z.boolean(),
   shared: z.boolean(),
   keepsHistory: z.boolean(),

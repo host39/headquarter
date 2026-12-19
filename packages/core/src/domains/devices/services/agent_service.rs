@@ -321,6 +321,7 @@ mod tests {
     fn policy() -> DevicePolicy {
         DevicePolicy {
             read_only: false,
+            unavailable: Default::default(),
             fields: BTreeSet::from([FieldId::Cpu, FieldId::Hosts]),
             capabilities: BTreeSet::from([CapabilityId::HostsEntries]),
         }
@@ -558,6 +559,7 @@ mod tests {
         assert_eq!(setup.repository.device(device.id).revision, device.revision);
         let read_only = DevicePolicy {
             read_only: true,
+            unavailable: Default::default(),
             capabilities: BTreeSet::new(),
             ..policy()
         };

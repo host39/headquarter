@@ -22,12 +22,41 @@ pub fn hostname() -> String {
 }
 
 /// The first line of a small text file, trimmed, if it is valid message text (1 to 256 bytes
-/// without control characters).
+/// without control characters). Trailing NUL bytes (device tree strings) are dropped.
 pub fn read_line(path: &Path) -> Option<String> {
     let text = fs::read_to_string(path).ok()?;
-    let line = text.lines().next()?.trim();
+    let line = text.lines().next()?.trim_end_matches('\0').trim();
     (!line.is_empty() && line.len() <= TEXT_BYTES && !line.chars().any(char::is_control))
         .then(|| line.to_owned())
+}
+
+/// `text` trimmed and cut to [`TEXT_BYTES`] at a character boundary, if it is not empty and has
+/// no control characters.
+pub fn clean(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() || text.chars().any(char::is_control) {
+        return None;
+    }
+    let mut end = text.len().min(TEXT_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(text[..end].to_owned())
+}
+
+/// A number read from the first line of a file.
+pub fn read_number<T: std::str::FromStr>(path: &Path) -> Option<T> {
+    read_line(path)?.parse().ok()
+}
+
+/// The entries of a directory, sorted by name so instance keys stay stable; empty when it
+/// cannot be read.
+pub fn entries(path: &Path) -> Vec<std::path::PathBuf> {
+    let mut entries: Vec<_> = fs::read_dir(path)
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    entries.sort();
+    entries
 }
 
 /// The device clock in Unix milliseconds, as every message's `sent` carries it.
@@ -64,7 +93,19 @@ mod tests {
         fs::write(&file, "\n").expect("write");
         assert_eq!(read_line(&file), None);
         assert_eq!(read_line(&directory.join("missing")), None);
+        fs::write(&file, "Raspberry Pi 4\0").expect("write");
+        assert_eq!(read_line(&file), Some("Raspberry Pi 4".to_owned()));
         fs::remove_dir_all(&directory).expect("cleanup");
+    }
+
+    #[test]
+    fn cleans_text() {
+        assert_eq!(clean("  eth0 "), Some("eth0".to_owned()));
+        assert_eq!(clean(" \t"), None);
+        assert_eq!(clean("a\u{7}b"), None);
+        let long = "é".repeat(200);
+        let cut = clean(&long).expect("text");
+        assert!(cut.len() <= TEXT_BYTES && cut.chars().all(|c| c == 'é'));
     }
 
     #[test]

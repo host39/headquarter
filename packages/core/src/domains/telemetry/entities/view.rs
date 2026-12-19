@@ -10,6 +10,8 @@ use crate::domains::telemetry::entities::Reading;
 pub enum Status {
     /// The platform has no such field.
     NotSupported,
+    /// The device has no source for it (no battery, no sensors).
+    Unavailable,
     /// The device policy (the agent's config file) does not allow it.
     DeviceOff,
     /// The owner does not share it: "Hidden by owner" for others.
@@ -21,6 +23,8 @@ impl Status {
     pub fn of(device: &Device, field: FieldId) -> Self {
         if !field.field().supports(device.platform) {
             Self::NotSupported
+        } else if device.device_policy.unavailable.contains(&field) {
+            Self::Unavailable
         } else if !device.device_policy.fields.contains(&field) {
             Self::DeviceOff
         } else if !device.owner_policy.fields.contains(&field) {
@@ -58,6 +62,8 @@ pub struct SharedField {
     pub category: Category,
     pub class: Class,
     pub supported: bool,
+    /// The device has a source for it.
+    pub available: bool,
     /// The device policy allows it.
     pub allowed: bool,
     pub shared: bool,

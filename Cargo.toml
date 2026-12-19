@@ -45,6 +45,8 @@ ring = "0.17.14"
 # provider is passed to the server config explicitly, never installed process-wide.
 rustls = { version = "0.23.46", default-features = false, features = ["std", "aws_lc_rs", "prefer-post-quantum"] }
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["std"] }
+# statvfs for the agent's disk use without unsafe code (ADR-007: no C library calls by hand).
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
 # The agent's outbound socket: source address and interface binding before connect.
 socket2 = "0.6.5"
 serde = { version = "1.0.228", features = ["derive"] }

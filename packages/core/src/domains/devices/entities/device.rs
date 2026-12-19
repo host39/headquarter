@@ -434,6 +434,7 @@ mod tests {
         let mut subject = device(DeviceState::Active, None);
         subject.device_policy = DevicePolicy {
             read_only: false,
+            unavailable: Default::default(),
             fields: BTreeSet::from([FieldId::Cpu, FieldId::Hosts]),
             capabilities: BTreeSet::from([CapabilityId::HostsEntries]),
         };

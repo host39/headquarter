@@ -29,9 +29,13 @@ pub struct Policy {
 pub struct DevicePolicy {
     /// Read Only, bound by the enrollment token: no capability may run.
     pub read_only: bool,
-    /// Fields the device allows.
+    /// Fields the device allows and can read.
     #[serde(deserialize_with = "known_set")]
     pub fields: BTreeSet<FieldId>,
+    /// Fields the device allows but has no source for (no battery, no sensors): shown as
+    /// Unavailable rather than guessed. Never in `fields`.
+    #[serde(deserialize_with = "known_set")]
+    pub unavailable: BTreeSet<FieldId>,
     /// Capabilities the device allows; empty while `read_only` is set.
     #[serde(deserialize_with = "known_set")]
     pub capabilities: BTreeSet<CapabilityId>,
@@ -67,15 +71,19 @@ impl DevicePolicy {
         }
     }
 
-    /// Checks that every listed field and capability exists on `platform`, and that a read-only
-    /// device lists no capability.
+    /// Checks that every listed field and capability exists on `platform`, that no field is
+    /// both readable and unavailable, and that a read-only device lists no capability.
     pub fn validate(&self, platform: Platform) -> Result<(), Invalid> {
         if self.read_only && !self.capabilities.is_empty() {
             return Err(Invalid::ReadOnly);
         }
+        if let Some(field) = self.fields.intersection(&self.unavailable).next() {
+            return Err(Invalid::Unavailable(*field));
+        }
         if let Some(field) = self
             .fields
             .iter()
+            .chain(&self.unavailable)
             .find(|field| !field.field().supports(platform))
         {
             return Err(Invalid::FieldPlatform(*field, platform));

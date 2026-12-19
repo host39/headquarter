@@ -827,6 +827,7 @@ mod tests {
                 supported: [CapabilityId::AgentUpdate].into(),
                 policy: DevicePolicy {
                     read_only: false,
+                    unavailable: Default::default(),
                     fields: [FieldId::Cpu, FieldId::Containers].into(),
                     capabilities: [CapabilityId::AgentUpdate].into(),
                 },

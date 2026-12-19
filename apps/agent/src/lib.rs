@@ -19,6 +19,8 @@ pub mod http;
 pub mod identity;
 pub mod log;
 pub mod modules;
+#[cfg(feature = "network")]
+pub mod netlink;
 pub mod store;
 pub mod system;
 pub mod tls;
