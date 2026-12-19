@@ -1,0 +1,206 @@
+//! The agent's config file, set by whoever has root on the device. It holds the hub address and
+//! how to reach it, and the device policy: the ceiling of what the agent may ever collect and run
+//! ([ADR-010], "Where the Policy Lives"). The hub can narrow it, never widen it.
+//!
+//! [ADR-010]: https://github.com/host39/headquarter/blob/main/docs/adr/010-consent-and-permission-model.md
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+
+use headquarter_protocol::limits::{MAX_INTERVAL, MIN_INTERVAL};
+use headquarter_protocol::{CapabilityId, FieldId, Platform};
+use serde::Deserialize;
+use thiserror::Error;
+
+use crate::log::Verbosity;
+
+/// Where the agent looks for its config unless `--config` names another file.
+pub const PATH: &str = "/etc/headquarter-agent/config.json";
+
+/// Smallest offline buffer the config may set.
+const MIN_BUFFER: usize = 4 * 1024;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// The hub's device listener as `host:port`; a name is resolved on every connect.
+    pub hub: String,
+    /// Local address the connection to the hub leaves from.
+    #[serde(default)]
+    pub source: Option<IpAddr>,
+    /// Network interface the connection to the hub leaves through (`SO_BINDTODEVICE`, which
+    /// needs `CAP_NET_RAW`).
+    #[serde(default)]
+    pub interface: Option<String>,
+    /// The state directory: the device key, the hub pins and the last settings.
+    #[serde(default = "state")]
+    pub state: PathBuf,
+    /// Shortest report interval in seconds this device accepts; a longer interval from the hub
+    /// applies as set.
+    #[serde(default)]
+    pub interval: Option<u32>,
+    /// Fields this device allows. Left out, every field of the platform is allowed, as ADR-010
+    /// sets for a fresh install.
+    #[serde(default)]
+    pub fields: Option<BTreeSet<FieldId>>,
+    /// Write capabilities this device allows; none by default.
+    #[serde(default)]
+    pub capabilities: BTreeSet<CapabilityId>,
+    /// No capability runs, whatever `capabilities` lists.
+    #[serde(default)]
+    pub read_only: bool,
+    /// Offline buffer cap in bytes; 64 KiB on OpenWrt and 1 MiB elsewhere by default.
+    #[serde(default)]
+    pub buffer: Option<usize>,
+    #[serde(default)]
+    pub log: Verbosity,
+}
+
+fn state() -> PathBuf {
+    PathBuf::from("/var/lib/headquarter-agent")
+}
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("agent.config.unreadable {path}: {error}")]
+    Read { path: PathBuf, error: io::Error },
+    #[error("agent.config.invalid {path}: {error}")]
+    Parse {
+        path: PathBuf,
+        error: serde_json::Error,
+    },
+    #[error("agent.config.invalid {0}")]
+    Value(&'static str),
+}
+
+impl Config {
+    /// Reads and checks the config file.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let text = fs::read_to_string(path).map_err(|error| ConfigError::Read {
+            path: path.to_owned(),
+            error,
+        })?;
+        let config: Self = serde_json::from_str(&text).map_err(|error| ConfigError::Parse {
+            path: path.to_owned(),
+            error,
+        })?;
+        config.check()?;
+        Ok(config)
+    }
+
+    fn check(&self) -> Result<(), ConfigError> {
+        let hub = self.hub.trim();
+        if hub.is_empty() || !hub.contains(':') {
+            return Err(ConfigError::Value("hub must be host:port"));
+        }
+        if self
+            .interval
+            .is_some_and(|interval| !(MIN_INTERVAL..=MAX_INTERVAL).contains(&interval))
+        {
+            return Err(ConfigError::Value("interval must be 60 to 86400 seconds"));
+        }
+        if self.interface.as_deref().is_some_and(|name| {
+            !(1..=15).contains(&name.len())
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        }) {
+            return Err(ConfigError::Value("interface is not an interface name"));
+        }
+        if self.buffer.is_some_and(|buffer| buffer < MIN_BUFFER) {
+            return Err(ConfigError::Value("buffer must be at least 4096 bytes"));
+        }
+        if !self.state.is_absolute() {
+            return Err(ConfigError::Value("state must be an absolute path"));
+        }
+        Ok(())
+    }
+
+    /// The hub address without a scheme, as `host:port`.
+    pub fn address(&self) -> &str {
+        let hub = self.hub.trim();
+        hub.strip_prefix("https://")
+            .unwrap_or(hub)
+            .trim_end_matches('/')
+    }
+
+    /// Fields the config allows on `platform`.
+    pub fn allowed(&self, platform: Platform) -> BTreeSet<FieldId> {
+        self.fields
+            .clone()
+            .unwrap_or_else(|| FieldId::ALL.iter().copied().collect())
+            .into_iter()
+            .filter(|field| field.field().supports(platform))
+            .collect()
+    }
+
+    /// The offline buffer cap in bytes.
+    pub fn buffer(&self, platform: Platform) -> usize {
+        self.buffer.unwrap_or(match platform {
+            Platform::OpenWrt => 64 * 1024,
+            Platform::Linux => 1024 * 1024,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(json: &str) -> Result<Config, ConfigError> {
+        let config: Config = serde_json::from_str(json).map_err(|error| ConfigError::Parse {
+            path: PathBuf::new(),
+            error,
+        })?;
+        config.check()?;
+        Ok(config)
+    }
+
+    #[test]
+    fn a_minimal_config_takes_the_defaults() {
+        let config = parse(r#"{ "hub": "https://192.168.1.10:3443/" }"#).expect("valid");
+        assert_eq!(config.address(), "192.168.1.10:3443");
+        assert_eq!(config.state, PathBuf::from("/var/lib/headquarter-agent"));
+        assert!(config.capabilities.is_empty() && !config.read_only);
+        assert_eq!(config.buffer(Platform::OpenWrt), 64 * 1024);
+        assert_eq!(config.buffer(Platform::Linux), 1024 * 1024);
+        let linux = config.allowed(Platform::Linux);
+        assert!(linux.contains(&FieldId::Containers) && !linux.contains(&FieldId::Leases));
+    }
+
+    #[test]
+    fn lists_narrow_the_fields_to_the_platform() {
+        let config = parse(
+            r#"{ "hub": "hub:3443", "fields": ["device.hostname", "router.leases"],
+                 "capabilities": ["dns.servers"], "source": "10.0.0.2", "interface": "wg0",
+                 "interval": 600, "log": "debug" }"#,
+        )
+        .expect("valid");
+        assert_eq!(
+            config.allowed(Platform::Linux),
+            BTreeSet::from([FieldId::Hostname])
+        );
+        assert_eq!(
+            config.capabilities,
+            BTreeSet::from([CapabilityId::DnsServers])
+        );
+    }
+
+    #[test]
+    fn refuses_typos_unknown_ids_and_bad_values() {
+        for json in [
+            r#"{ "hub": "hub:3443", "fileds": [] }"#,
+            r#"{ "hub": "hub:3443", "fields": ["device.color"] }"#,
+            r#"{ "hub": "hub" }"#,
+            r#"{ "hub": "hub:3443", "interval": 10 }"#,
+            r#"{ "hub": "hub:3443", "interface": "eth0; reboot" }"#,
+            r#"{ "hub": "hub:3443", "buffer": 100 }"#,
+            r#"{ "hub": "hub:3443", "state": "relative" }"#,
+        ] {
+            assert!(parse(json).is_err(), "{json}");
+        }
+    }
+}

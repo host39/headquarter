@@ -1,0 +1,202 @@
+//! Capability modules: collectors read catalog fields, actuators carry out write capabilities.
+//! Each module sits behind a Cargo feature, so a router build carries only what it needs. The
+//! agent core calls a collector only for fields in the effective policy and an actuator only for
+//! a command the policy permits; modules never see anything else.
+
+#[cfg(feature = "device")]
+pub mod device;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use headquarter_protocol::{Action, CapabilityId, DevicePolicy, FieldId, Platform, Value};
+
+use crate::config::Config;
+
+/// Reads catalog fields.
+pub trait Collector {
+    /// Fields this module can read on `platform`.
+    fn fields(&self, platform: Platform) -> Vec<FieldId>;
+
+    /// Adds the values of the `wanted` fields it can read now. A field it cannot read (no
+    /// battery, a missing tool) is left out, never reported empty.
+    fn collect(&mut self, wanted: &BTreeSet<FieldId>, values: &mut BTreeMap<FieldId, Value>);
+}
+
+/// Carries out one write capability.
+pub trait Actuator {
+    fn capability(&self) -> CapabilityId;
+
+    /// Applies a validated action of [`Self::capability`]. The error is the reason the hub
+    /// shows: one line, no secrets.
+    fn apply(&mut self, action: &Action) -> Result<(), String>;
+}
+
+/// The modules compiled into this build.
+#[derive(Default)]
+pub struct Modules {
+    pub collectors: Vec<Box<dyn Collector>>,
+    pub actuators: Vec<Box<dyn Actuator>>,
+}
+
+impl Modules {
+    /// The modules of the enabled features.
+    pub fn builtin() -> Self {
+        let mut modules = Self::default();
+        #[cfg(feature = "device")]
+        modules
+            .collectors
+            .push(Box::new(crate::modules::device::Device::new("/proc")));
+        modules
+    }
+
+    /// Fields some module can read on `platform`.
+    pub fn fields(&self, platform: Platform) -> BTreeSet<FieldId> {
+        self.collectors
+            .iter()
+            .flat_map(|collector| collector.fields(platform))
+            .filter(|field| field.field().supports(platform))
+            .collect()
+    }
+
+    /// Capabilities some module carries out on `platform`.
+    pub fn capabilities(&self, platform: Platform) -> BTreeSet<CapabilityId> {
+        self.actuators
+            .iter()
+            .map(|actuator| actuator.capability())
+            .filter(|capability| capability.supports(platform))
+            .collect()
+    }
+
+    /// The values of the `wanted` fields; nothing outside them, whatever a module adds.
+    pub fn collect(&mut self, wanted: &BTreeSet<FieldId>) -> BTreeMap<FieldId, Value> {
+        let mut values = BTreeMap::new();
+        for collector in &mut self.collectors {
+            collector.collect(wanted, &mut values);
+        }
+        values.retain(|field, value| wanted.contains(field) && value.check(*field).is_ok());
+        values
+    }
+
+    pub fn actuator(&mut self, capability: CapabilityId) -> Option<&mut dyn Actuator> {
+        self.actuators
+            .iter_mut()
+            .find(|actuator| actuator.capability() == capability)
+            .map(|actuator| &mut **actuator as &mut dyn Actuator)
+    }
+
+    /// The device policy: what the config allows and this build can do. Entries the build
+    /// cannot serve are left out, so the portal never offers a switch the device cannot honour.
+    pub fn policy(&self, config: &Config, platform: Platform) -> DevicePolicy {
+        let fields = config
+            .allowed(platform)
+            .intersection(&self.fields(platform))
+            .copied()
+            .collect();
+        let supported = self.capabilities(platform);
+        for capability in config.capabilities.difference(&supported) {
+            tracing::warn!(capability = %capability, "agent.config.capability-unsupported");
+        }
+        let capabilities = if config.read_only {
+            BTreeSet::new()
+        } else {
+            config
+                .capabilities
+                .intersection(&supported)
+                .copied()
+                .collect()
+        };
+        DevicePolicy {
+            read_only: config.read_only,
+            fields,
+            capabilities,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use headquarter_protocol::{DnsServers, Policy};
+
+    use super::*;
+
+    struct Fixed;
+
+    impl Collector for Fixed {
+        fn fields(&self, _platform: Platform) -> Vec<FieldId> {
+            vec![FieldId::Cpu, FieldId::Leases]
+        }
+
+        fn collect(&mut self, _wanted: &BTreeSet<FieldId>, values: &mut BTreeMap<FieldId, Value>) {
+            // A careless module that adds everything, and one bad value.
+            values.insert(FieldId::Cpu, Value::Number(5.0));
+            values.insert(FieldId::Memory, Value::Number(500.0));
+            values.insert(FieldId::Load, Value::Number(1.0));
+        }
+    }
+
+    struct Dns;
+
+    impl Actuator for Dns {
+        fn capability(&self) -> CapabilityId {
+            CapabilityId::DnsServers
+        }
+
+        fn apply(&mut self, _action: &Action) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn modules() -> Modules {
+        Modules {
+            collectors: vec![Box::new(Fixed)],
+            actuators: vec![Box::new(Dns)],
+        }
+    }
+
+    fn config(json: &str) -> Config {
+        serde_json::from_str(json).expect("config")
+    }
+
+    #[test]
+    fn collects_only_wanted_valid_values() {
+        let wanted = BTreeSet::from([FieldId::Cpu, FieldId::Memory]);
+        let values = modules().collect(&wanted);
+        assert_eq!(values, BTreeMap::from([(FieldId::Cpu, Value::Number(5.0))]));
+    }
+
+    #[test]
+    fn the_device_policy_is_what_the_config_allows_and_the_build_serves() {
+        let modules = modules();
+        let policy = modules.policy(
+            &config(r#"{ "hub": "h:1", "capabilities": ["dns.servers", "routes.static"] }"#),
+            Platform::OpenWrt,
+        );
+        assert_eq!(
+            policy.fields,
+            BTreeSet::from([FieldId::Cpu, FieldId::Leases])
+        );
+        assert_eq!(
+            policy.capabilities,
+            BTreeSet::from([CapabilityId::DnsServers])
+        );
+        assert!(policy.validate(Platform::OpenWrt).is_ok());
+
+        let linux = modules.policy(&config(r#"{ "hub": "h:1" }"#), Platform::Linux);
+        assert_eq!(linux.fields, BTreeSet::from([FieldId::Cpu]));
+        assert!(linux.capabilities.is_empty());
+
+        let read_only = modules.policy(
+            &config(r#"{ "hub": "h:1", "read_only": true, "capabilities": ["dns.servers"] }"#),
+            Platform::OpenWrt,
+        );
+        assert!(read_only.read_only && read_only.capabilities.is_empty());
+        let action = Action::DnsServers(DnsServers {
+            servers: Vec::new(),
+        });
+        assert!(
+            read_only
+                .permit(&Policy::default(), action.capability())
+                .is_err()
+        );
+    }
+}

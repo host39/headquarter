@@ -813,6 +813,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "headquarter-agent"
+version = "0.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "chrono",
+ "flate2",
+ "headquarter-api",
+ "headquarter-core",
+ "headquarter-protocol",
+ "rustls",
+ "rustls-webpki",
+ "serde",
+ "serde_json",
+ "socket2",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "headquarter-api"
 version = "0.0.0"
 dependencies = [

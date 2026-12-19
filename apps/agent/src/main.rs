@@ -1,0 +1,141 @@
+//! `headquarter-agent`: the command line around the agent core.
+//!
+//! ```text
+//! headquarter-agent [--config <path>] [run]
+//! headquarter-agent [--config <path>] enroll [--token-file <path>]
+//! headquarter-agent [--config <path>] status
+//! headquarter-agent --version
+//! ```
+//!
+//! `enroll` reads the token from the file, or from standard input, so it stays out of shell
+//! history and process lists, and deletes the file once the hub accepted it.
+
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
+
+use headquarter_agent::store::KEY;
+use headquarter_agent::{Agent, Config, Modules, Store, Timing, VERSION, enroll, log};
+use headquarter_protocol::Token;
+
+enum Command {
+    Run,
+    Enroll { token_file: Option<PathBuf> },
+    Status,
+    Version,
+}
+
+fn main() -> ExitCode {
+    log::install();
+    match arguments(std::env::args().skip(1)).and_then(|(config, command)| execute(config, command))
+    {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!(error = %error, "agent.failed");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn arguments(mut words: impl Iterator<Item = String>) -> Result<(PathBuf, Command), String> {
+    let mut config = PathBuf::from(headquarter_agent::config::PATH);
+    let mut command = None;
+    let mut token_file = None;
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--config" => config = words.next().ok_or("--config needs a path")?.into(),
+            "--token-file" => {
+                token_file = Some(PathBuf::from(
+                    words.next().ok_or("--token-file needs a path")?,
+                ));
+            }
+            "--version" | "version" => command = Some(Command::Version),
+            "run" => command = Some(Command::Run),
+            "enroll" => command = Some(Command::Enroll { token_file: None }),
+            "status" => command = Some(Command::Status),
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    let command = match (command.unwrap_or(Command::Run), token_file) {
+        (Command::Enroll { .. }, token_file) => Command::Enroll { token_file },
+        (_, Some(_)) => return Err("--token-file belongs to enroll".to_owned()),
+        (command, None) => command,
+    };
+    Ok((config, command))
+}
+
+fn execute(path: PathBuf, command: Command) -> Result<(), String> {
+    if let Command::Version = command {
+        return say(&format!("headquarter-agent {VERSION}"));
+    }
+    let config = Config::load(&path).map_err(|error| error.to_string())?;
+    log::set(config.log);
+    match command {
+        Command::Run => {
+            let mut agent = Agent::start(config, Modules::builtin(), Timing::default())
+                .map_err(|error| error.to_string())?;
+            agent.run(&AtomicBool::new(false));
+            Ok(())
+        }
+        Command::Enroll { token_file } => {
+            let text = match &token_file {
+                Some(file) => fs::read_to_string(file).map_err(|error| error.to_string())?,
+                None => {
+                    let mut text = String::new();
+                    io::stdin()
+                        .take(1024)
+                        .read_to_string(&mut text)
+                        .map_err(|error| error.to_string())?;
+                    text
+                }
+            };
+            let token: Token = text.parse().map_err(|error| format!("{error}"))?;
+            let enrolled =
+                enroll(&config, &Modules::builtin(), token).map_err(|error| error.to_string())?;
+            if let Some(file) = token_file
+                && let Err(error) = fs::remove_file(&file)
+            {
+                tracing::warn!(error = %error, "agent.token-file.not-removed");
+            }
+            let fingerprint = identity_fingerprint(&config)?;
+            say(&format!(
+                "Enrolled device {}\nKey fingerprint {fingerprint}\nState {:?}",
+                enrolled.device, enrolled.state
+            ))
+        }
+        Command::Status => {
+            let store = Store::open(&config.state).map_err(|error| error.to_string())?;
+            let saved = store.load().map_err(|error| error.to_string())?;
+            let Some(saved) = saved else {
+                return say("Not enrolled");
+            };
+            say(&format!(
+                "Device {}\nKey fingerprint {}\nHub {}\nSettings version {}\nReport interval {} s",
+                saved.device,
+                identity_fingerprint(&config)?,
+                config.address(),
+                saved.settings.version,
+                saved.settings.interval
+            ))
+        }
+        Command::Version => unreachable!("handled above"),
+    }
+}
+
+/// The fingerprint of the stored device key, as the portal shows it for approval.
+fn identity_fingerprint(config: &Config) -> Result<String, String> {
+    let store = Store::open(&config.state).map_err(|error| error.to_string())?;
+    let pkcs8 = store
+        .read(KEY)
+        .map_err(|error| error.to_string())?
+        .ok_or("no device key")?;
+    let identity =
+        headquarter_agent::identity::Identity::load(pkcs8).map_err(|error| error.to_string())?;
+    Ok(identity.key.fingerprint())
+}
+
+fn say(text: &str) -> Result<(), String> {
+    writeln!(io::stdout(), "{text}").map_err(|error| error.to_string())
+}
