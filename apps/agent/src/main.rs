@@ -5,12 +5,15 @@
 //! headquarter-agent [--config <path>] enroll [--token-file <path>]
 //! headquarter-agent [--config <path>] status
 //! headquarter-agent [--config <path>] sample
+//! headquarter-agent [--config <path>] apply <capability> <arguments>
 //! headquarter-agent --version
 //! ```
 //!
 //! `enroll` reads the token from the file, or from standard input, so it stays out of shell
 //! history and process lists, and deletes the file once the hub accepted it. `sample` prints what
 //! the collectors read on this machine within the device policy, without contacting the hub.
+//! `apply` runs one change on this machine as a command from the hub would, within the device
+//! policy, and prints its outcome.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -23,13 +26,19 @@ use std::time::Duration;
 use headquarter_agent::store::KEY;
 use headquarter_agent::system::platform;
 use headquarter_agent::{Agent, Config, Modules, Store, Timing, VERSION, enroll, log};
-use headquarter_protocol::Token;
+use headquarter_protocol::{Outcome, Policy, Token};
 
 enum Command {
     Run,
-    Enroll { token_file: Option<PathBuf> },
+    Enroll {
+        token_file: Option<PathBuf>,
+    },
     Status,
     Sample,
+    Apply {
+        capability: String,
+        arguments: String,
+    },
     Version,
 }
 
@@ -62,6 +71,14 @@ fn arguments(mut words: impl Iterator<Item = String>) -> Result<(PathBuf, Comman
             "enroll" => command = Some(Command::Enroll { token_file: None }),
             "status" => command = Some(Command::Status),
             "sample" => command = Some(Command::Sample),
+            "apply" => {
+                let capability = words.next().ok_or("apply needs a capability")?;
+                let arguments = words.next().ok_or("apply needs the arguments as JSON")?;
+                command = Some(Command::Apply {
+                    capability,
+                    arguments,
+                });
+            }
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -142,6 +159,39 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
             }))
             .map_err(|error| error.to_string())?;
             say(&text)
+        }
+        Command::Apply {
+            capability,
+            arguments,
+        } => {
+            let platform = platform();
+            let mut modules = Modules::builtin();
+            let policy = modules.policy(&config, platform);
+            let arguments = serde_json::from_str(&arguments)
+                .map_err(|error| format!("the arguments are not JSON: {error}"))?;
+            let command = headquarter_protocol::Command {
+                id: uuid::Uuid::nil(),
+                capability,
+                arguments,
+            };
+            // Only the device policy: the owner policy lives on the hub.
+            let owner = Policy {
+                capabilities: policy.capabilities.clone(),
+                ..Policy::default()
+            };
+            let outcome = match command.action(platform).and_then(|action| {
+                policy.permit(&owner, action.capability())?;
+                Ok(action)
+            }) {
+                Ok(action) => modules.apply(&action),
+                Err(reason) => Outcome::Refused { reason },
+            };
+            let text = serde_json::to_string(&outcome).map_err(|error| error.to_string())?;
+            say(&text)?;
+            match outcome {
+                Outcome::Applied => Ok(()),
+                _ => Err("agent.apply.not-applied".to_owned()),
+            }
         }
         Command::Version => unreachable!("handled above"),
     }

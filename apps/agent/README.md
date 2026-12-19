@@ -9,6 +9,7 @@ headquarter-agent [--config <path>] [run]
 headquarter-agent [--config <path>] enroll [--token-file <path>]
 headquarter-agent [--config <path>] status
 headquarter-agent [--config <path>] sample
+headquarter-agent [--config <path>] apply <capability> <arguments>
 headquarter-agent --version
 ```
 
@@ -16,6 +17,7 @@ headquarter-agent --version
 - `run` (the default) is the service: it polls, reports and runs commands until it is stopped.
 - `status` prints the device id, key fingerprint, hub, settings version and report interval.
 - `sample` prints, as JSON, what the collectors read on this machine within the device policy, and the allowed fields it has no source for. It does not contact the hub and needs no enrollment, so a device owner can see what the agent would share before enrolling. The owner policy on the hub can narrow it further.
+- `apply` runs one change on this machine the way a command from the hub runs, within the device policy (the owner policy lives on the hub), and prints the outcome as JSON: `{"outcome":"applied"}`, `{"outcome":"failed","reason":"..."}` or `{"outcome":"refused","reason":"policy.device_off"}`. It exits with 1 unless the change was applied. The arguments are the command's JSON, for example `headquarter-agent apply hosts.entries '{"op": "put", "name": "tv.lan", "address": "192.168.1.40"}'`. It is for trying a capability on a device by hand and for the OpenWrt package check.
 
 The config path defaults to `/etc/headquarter-agent/config.json`, and to `/etc/config/headquarter-agent` on OpenWrt (see OpenWrt Package). Logs go to standard error as `LEVEL key field=value` lines; systemd and procd add the time. Secrets (the token secret, private keys) are never logged.
 
@@ -93,13 +95,24 @@ A module implements `Collector` (reads catalog fields) or `Actuator` (carries ou
 | `health` (default) | `modules::health` | `health.cpu` (busy share of `/proc/stat` since the last sample), `health.memory` (`MemTotal` less `MemAvailable`), `health.load`, `health.disk` (per mount point of local filesystems, first mount of each source, `statvfs` through rustix), `health.temperature` (hwmon inputs keyed by sensor and label, else thermal zones), `health.battery` (system batteries only, averaged) |
 | `network` (default) | `modules::network`, `netlink` | `net.addresses` (one rtnetlink address dump; kind `wireguard`, `tailscale` or `local`; loopback and IPv6 link-local left out), `net.dns` (`/etc/resolv.conf`, or the upstream servers of systemd-resolved or OpenWrt's dnsmasq when it lists only local resolvers) |
 | `apps` (default) | `modules::apps` | `apps.host39`: installed packages in the dpkg or apk database whose homepage is under `github.com/host39/` |
-| `router` (default) | `modules::router`, `uci`, `wireguard` | OpenWrt only: `router.leases` (dnsmasq's lease file and odhcpd's, at the `leasefile` their UCI sections name; one row per address with MAC and hostname), `router.hosts` (`host` and `domain` sections of `/etc/config/dhcp` with a name and an address), `router.routes` (the main table from `/proc/net/route` and `/proc/net/ipv6_route`; rejected, local, loopback, link-local and multicast routes left out), `router.peers` (each WireGuard interface's peers over generic netlink: public key, endpoint, last handshake in Unix seconds; private and preshared keys are never parsed, and the buffer is zeroed), `router.firewall` (each zone's input, output and forward policy from `/etc/config/firewall`) |
+| `router` (default) | `modules::router`, `uci`, `wireguard` | OpenWrt only: `router.leases` (dnsmasq's lease file and odhcpd's, at the `leasefile` their UCI sections name; one row per address with MAC and hostname), `router.hosts` (`host` and `domain` sections of `/etc/config/dhcp` with a name and an address), `router.routes` (the main table from `/proc/net/route` and `/proc/net/ipv6_route`; rejected, local, loopback, link-local and multicast routes left out), `router.peers` (each WireGuard interface's peers over generic netlink: public key, endpoint, last handshake in Unix seconds; private and preshared keys are never parsed, and the buffer is zeroed), `router.firewall` (each zone's input, output and forward policy from `/etc/config/firewall`); the capabilities `dns.servers`, `hosts.entries` and `routes.static` (`modules::changes`, see OpenWrt Changes) |
 
 Collectors start no process and read under a root directory (`/` in the binary, a fixture tree under `fixtures/` in tests). Disk use covers ext2/3/4, xfs, btrfs, zfs, f2fs, vfat, exFAT, NTFS, jffs2 and ubifs; tmpfs, squashfs, overlays and network filesystems are left out, so a hung NFS mount cannot block the agent's thread. Temperatures outside -60 to 200 °C come from absent sensors and are dropped.
 
 **Unavailable, not guessed.** At start each collector reports the fields this machine has no source for: no system battery (peripheral batteries with scope `Device` do not count), no sensors, no `MemAvailable` (kernels before 3.14), no os-release, no model, no resolv.conf, no package database. They go to the hub in the device policy's `unavailable` list and show as Unavailable there; the owner cannot switch them on. A value that cannot be read at one moment (no CPU time passed, a file briefly missing) is left out of that sample, and the hub marks the old value stale. Packages for #13 and #14 must set their homepage to `https://github.com/host39/<repository>` to be listed under `apps.host39`.
 
-UCI files are read as committed under `/etc/config`, never through a `uci` or `ubus` process; uncommitted changes in `/tmp/.uci` are not seen. The issue's planning note said WireGuard through ubus; the kernel's generic netlink family is what `wg show` itself asks, needs no rpcd plugin, and keeps the rule that collectors start no process. The OpenWrt write actions (#30), containers (#37) and `agent.update` (#31) add their own modules.
+UCI files are read as committed under `/etc/config`, never through a `uci` or `ubus` process; uncommitted changes in `/tmp/.uci` are not seen. The issue's planning note said WireGuard through ubus; the kernel's generic netlink family is what `wg show` itself asks, needs no rpcd plugin, and keeps the rule that collectors start no process. Containers (#37) and `agent.update` (#31) add their own modules.
+
+### OpenWrt Changes
+
+The `changes` module (feature `router`) carries out `dns.servers`, `hosts.entries` and `routes.static` on OpenWrt. Unlike the collectors it starts processes: `uci`, `ubus` and `/etc/init.d/dnsmasq`, each killed after 30 seconds. While one runs, two short-lived threads read its output so a large answer cannot stall it; the agent's own thread waits.
+
+- **Through uci only.** Edits are staged with `uci -c /etc/config -t /tmp/.uci-headquarter-agent`, the agent's own save directory, then committed with `uci commit`. A failed edit reverts the staged ones, so nothing is committed half done. A package with edits staged by someone else in `/tmp/.uci` (`uci set` without `commit`) is not changed, because `uci commit` would commit those too; the change fails with a reason that says so. LuCI stages its edits per session elsewhere and is not affected.
+- **Reload.** `dhcp` changes run `/etc/init.d/dnsmasq reload`; `network` changes run `ubus call network reload`. netifd's reload applies only what changed, so interfaces, WireGuard included, stay up.
+- **Read back.** After the reload the committed file is read again and compared with the change. A static route must also appear in the kernel's table (`/proc/net/route`, `/proc/net/ipv6_route`) with its gateway within 5 seconds, or disappear after a remove. A route saved while its interface is down fails with `saved, but the route is not in the routing table; is lan up?`; the saved route stays and comes up with the interface. A change that is already in place changes nothing and is applied.
+- **`dns.servers`** replaces the plain upstream `server` entries of the first `dnsmasq` section and sets `noresolv`, so dnsmasq stops using the uplink's servers. Domain-specific entries (`/example.com/10.0.0.1`) stay. An empty list removes the upstream entries and `noresolv`.
+- **`hosts.entries`** keeps `domain` sections of `/etc/config/dhcp` (LuCI's Hostnames), one per name and address family, names compared without case. `put` changes the address of the entry of the same family or adds one; `remove` deletes every entry of the name. A name that belongs to a static DHCP lease (a `host` section) fails: the lease is changed where it is kept.
+- **`routes.static`** keeps `route` (IPv4) and `route6` (IPv6) sections of `/etc/config/network`, one per target, written as CIDR with host bits cleared. The interface may be an OpenWrt interface name (`lan`, `wg0`) or the Linux device of one (`br-lan`). Without one, the agent asks `ubus call network.interface dump` for the interface that is up and has the gateway on one of its subnets.
 
 ## Measurements
 
@@ -215,7 +228,7 @@ The root update unit of ADR-012 (`headquarter-agent-update.service` and its `.pa
 
 The package also carries `/lib/apk/packages/headquarter-agent.list` and `.conffiles`, which those helpers and `sysupgrade` read. Signed packages (with `AGENT_APK_KEY`, an EC P-256 key) also install the feed's public key as `/etc/apk/keys/headquarter-agent.pem` and the feed line `/etc/apk/repositories.d/headquarter-agent.list`, so `apk upgrade` finds the next release. Removing the package keeps the config and the device identity; delete `/etc/headquarter-agent` to forget the device.
 
-The agent runs as root on OpenWrt: reading WireGuard peers needs `CAP_NET_ADMIN`, and the write capabilities of #30 change UCI files. A dedicated user with only `CAP_NET_ADMIN` would cover the reads but not #30, so #30 decides whether to split them.
+The agent runs as root on OpenWrt: reading WireGuard peers needs `CAP_NET_ADMIN`, and the write capabilities (#30) commit UCI files under `/etc/config` and call `ubus call network reload`, which ubus's ACLs allow root. Splitting reads and writes across two users would need a second process and ubus ACL files for one user's sake on a device with a few megabytes of flash, so the agent stays one root process; every change still needs the device policy and the owner policy.
 
 ### Install
 

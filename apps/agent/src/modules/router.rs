@@ -207,7 +207,7 @@ const RTF_CACHE: u32 = 0x0100_0000;
 
 /// `Iface Destination Gateway Flags RefCnt Use Metric Mask ...`; addresses are the raw 32 bit
 /// values in hex, so their bytes in memory order are the address on any endianness.
-fn routes_v4(text: &str) -> Vec<Row> {
+pub(crate) fn routes_v4(text: &str) -> Vec<Row> {
     text.lines()
         .skip(1)
         .filter_map(|line| {
@@ -240,7 +240,7 @@ fn routes_v4(text: &str) -> Vec<Row> {
 
 /// `destination prefix source prefix next-hop metric refcount use flags interface`, addresses
 /// as 32 hex digits in network order. Loopback, link-local and multicast routes are left out.
-fn routes_v6(text: &str) -> Vec<Row> {
+pub(crate) fn routes_v6(text: &str) -> Vec<Row> {
     text.lines()
         .filter_map(|line| {
             let words: Vec<&str> = line.split_whitespace().collect();

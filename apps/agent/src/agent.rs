@@ -457,17 +457,7 @@ impl Agent {
         self.seen.push_back(command.id);
         let outcome = match self.permit(command) {
             Err(reason) => Outcome::Refused { reason },
-            Ok(action) => match self.modules.actuator(action.capability()) {
-                None => Outcome::Refused {
-                    reason: Refusal::Unsupported,
-                },
-                Some(actuator) => match actuator.apply(&action) {
-                    Ok(()) => Outcome::Applied,
-                    Err(reason) => Outcome::Failed {
-                        reason: clean(&reason),
-                    },
-                },
-            },
+            Ok(action) => self.modules.apply(&action),
         };
         tracing::info!(
             command = %command.id,
@@ -538,7 +528,7 @@ fn jitter(most: Duration) -> Duration {
 }
 
 /// A failure reason as message text: one line, at most [`TEXT_BYTES`] bytes, never empty.
-fn clean(reason: &str) -> String {
+pub(crate) fn clean(reason: &str) -> String {
     let line: String = reason
         .chars()
         .map(|character| {
