@@ -106,7 +106,7 @@ These requirements come from the design review. They belong to the web and phone
 | R59 | Tile click opens app details for everyone who sees the tile | #35, #41 | Decision |
 | R60 | Log storage has a configurable total cap; oldest lines deleted first | #46, #22 | Planned |
 | R61 | Signed-out guests see only Public tiles | #35, #38 | Decision |
-| R62 | Logs carry a consent field per source | #21 does not list logs yet | Gap (see below) |
+| R62 | Logs carry a consent field per source | #21 ([ADR-010](../adr/010-consent-and-permission-model.md)), #51 | Decision |
 | R63 | Device log buffers have a size cap for small routers | No issue owned the cap | Gap (see below) |
 
 ## Gaps Filed
