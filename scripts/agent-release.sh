@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Assembles an agent release (ADR-012) from built binaries: one tarball per ISA, the manifest
+# `release.json` that the release key signs, and SHA256SUMS. Timestamps follow
+# SOURCE_DATE_EPOCH, the time of the tagged commit by default, so archives can be rebuilt.
+#
+#   scripts/agent-release.sh <version> <binaries> <output>
+#
+# <binaries> holds <target>/headquarter-agent for each of the five targets.
+set -euo pipefail
+
+version=${1-}
+binaries=${2-}
+output=${3-}
+if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ || ! -d "$binaries" || -z "$output" ]]; then
+  echo "Usage: $0 <version> <binaries> <output>" >&2
+  exit 2
+fi
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+epoch=${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=%ct)}
+mkdir -p "$output"
+output=$(realpath "$output")
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+
+# Target triple and the ISA name in file names and the manifest.
+pairs=(
+  x86_64-unknown-linux-musl:x86_64
+  aarch64-unknown-linux-musl:aarch64
+  armv7-unknown-linux-musleabihf:armv7
+  mipsel-unknown-linux-musl:mipsel
+  mips-unknown-linux-musl:mips
+)
+entries=()
+for pair in "${pairs[@]}"; do
+  target=${pair%%:*}
+  isa=${pair#*:}
+  binary="$binaries/$target/headquarter-agent"
+  [[ -f "$binary" ]] || {
+    echo "Missing $binary" >&2
+    exit 1
+  }
+  name="headquarter-agent-$version-$isa"
+  install -d -m 0755 "$stage/$name"
+  install -m 0755 "$binary" "$stage/$name/headquarter-agent"
+  install -m 0644 "$ROOT/LICENSE" "$stage/$name/LICENSE"
+  tar --sort=name --format=gnu --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
+    -C "$stage" -cf - "$name" | gzip -n -9 > "$output/$name.tar.gz"
+  entries+=("$(jq -cn --arg file "$name.tar.gz" --arg isa "$isa" --arg target "$target" \
+    --arg sha256 "$(sha256sum "$output/$name.tar.gz" | cut -d' ' -f1)" \
+    --argjson size "$(stat -c %s "$output/$name.tar.gz")" \
+    '{file: $file, kind: "tarball", isa: $isa, target: $target, sha256: $sha256, size: $size}')")
+done
+
+printf '%s\n' "${entries[@]}" | jq -s --arg version "$version" \
+  '{name: "headquarter-agent", version: $version, artifacts: .}' > "$output/release.json"
+(cd "$output" && sha256sum -- *.tar.gz *.json > SHA256SUMS)
+echo "Assembled headquarter-agent $version in $output"
