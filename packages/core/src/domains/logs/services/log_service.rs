@@ -1,0 +1,1157 @@
+//! Log use cases (#36, #51, #52): storing what agents send within both policies, showing a
+//! device's lines to its owner and administrators, the log file patterns administrators add,
+//! and the storage jobs of [ADR-011] (consent deletions, retention per source, the size cap).
+//!
+//! [ADR-011]: https://github.com/host39/headquarter/blob/main/docs/adr/011-metric-and-log-storage.md
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use chrono::{DateTime, Days, TimeDelta, Utc};
+use headquarter_protocol::limits::MAX_PATHS;
+use headquarter_protocol::{Level, Logs, Source, logs};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::domains::devices::services::changed;
+use crate::domains::devices::{
+    Audit, AuditAction, Device, DeviceQuery, DeviceRepository, DeviceState, Forget, LogKey,
+    MAX_LOG_DAYS,
+};
+use crate::domains::logs::entities::{
+    DeviceLogs, LogFilter, LogQuery, LogSelector, LogStatus, LogsIngested, StoredLine,
+};
+use crate::domains::logs::repositories::{LogRepository, LogStore};
+use crate::ports::clock::Clock;
+use crate::shared::errors::{DomainError, DomainResult};
+use crate::shared::types::{Caller, Level as Access, PaginationOptions};
+
+/// Lines further ahead of the hub's clock are dropped.
+const AHEAD: TimeDelta = TimeDelta::minutes(5);
+
+/// A clock offset up to this many milliseconds is left alone (ADR-008).
+const OFFSET_MS: i64 = 5_000;
+
+/// Lines a read returns by default and at most.
+const READ_LIMIT: u32 = 200;
+const MAX_READ_LIMIT: u32 = 1_000;
+
+/// Devices read per page by the retention job.
+const PAGE: u32 = 500;
+
+/// The hub's log settings ([ADR-011]).
+///
+/// [ADR-011]: https://github.com/host39/headquarter/blob/main/docs/adr/011-metric-and-log-storage.md
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LogConfig {
+    /// Days a source keeps its lines unless its owner chose otherwise.
+    pub days: u16,
+    /// Bytes the log store may use; above it the oldest day goes.
+    pub cap: u64,
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            days: 14,
+            cap: 1024 * 1024 * 1024,
+        }
+    }
+}
+
+/// Input of [`LogService::read`].
+#[derive(Clone, Debug, Default)]
+pub struct LogRequest {
+    /// Default: 24 hours before `to`.
+    pub from: Option<DateTime<Utc>>,
+    /// Default: now.
+    pub to: Option<DateTime<Utc>>,
+    /// Default: every level.
+    pub minimum: Option<Level>,
+    /// One source: a log field id or a file pattern. Default: every shared source.
+    pub source: Option<String>,
+    pub search: Option<String>,
+    /// Default 200, at most 1000.
+    pub limit: Option<u32>,
+}
+
+#[derive(Clone)]
+pub struct LogService {
+    devices: Arc<dyn DeviceRepository>,
+    deletions: Arc<dyn LogRepository>,
+    store: Option<Arc<dyn LogStore>>,
+    clock: Arc<dyn Clock>,
+    config: LogConfig,
+    /// The size cap's deletion while it runs, so the next check waits for it.
+    capping: Arc<Mutex<Option<String>>>,
+}
+
+impl LogService {
+    pub fn new(
+        devices: Arc<dyn DeviceRepository>,
+        deletions: Arc<dyn LogRepository>,
+        store: Option<Arc<dyn LogStore>>,
+        clock: Arc<dyn Clock>,
+        config: LogConfig,
+    ) -> Self {
+        Self {
+            devices,
+            deletions,
+            store,
+            clock,
+            config,
+            capping: Arc::default(),
+        }
+    }
+
+    /// Whether the hub has a log store. Without one, agents are asked for no log source.
+    pub fn enabled(&self) -> bool {
+        self.store.is_some()
+    }
+
+    pub fn config(&self) -> LogConfig {
+        self.config
+    }
+
+    /// Stores the lines of an active device that both policies allow, at or above each source's
+    /// minimum level. A line from a source or file outside the device policy means the agent broke
+    /// its own ceiling, so the whole batch is refused. Lines the owner stopped sharing are dropped,
+    /// since the agent may not have fetched that change yet.
+    pub async fn ingest(&self, device: &Device, message: Logs) -> DomainResult<LogsIngested> {
+        if device.state != DeviceState::Active {
+            return Err(DomainError::forbidden(
+                "This device is not active, so it sends no logs.",
+            ));
+        }
+        message
+            .validate()
+            .map_err(|error| DomainError::validation(error.to_string()))?;
+        for line in &message.lines {
+            let allowed = match (line.source.field(), &line.path) {
+                (Some(field), _) => device.device_policy.fields.contains(&field),
+                (None, Some(path)) => {
+                    device.device_policy.allows(path) && device.device_policy.allows(&line.name)
+                }
+                (None, None) => false,
+            };
+            if !allowed {
+                return Err(DomainError::validation(format!(
+                    "Log source {} is off in the device policy.",
+                    line.path.as_deref().unwrap_or(line.source.id())
+                ))
+                .with_field("lines"));
+            }
+        }
+        let mut counts = LogsIngested::default();
+        let Some(store) = &self.store else {
+            counts.unshared = message.lines.len();
+            return Ok(counts);
+        };
+        let now = self.clock.now();
+        let offset = now.timestamp_millis().saturating_sub(millis(message.sent));
+        let shift = if offset.abs() > OFFSET_MS { offset } else { 0 };
+        let effective = device.effective();
+        let mut lines = Vec::with_capacity(message.lines.len());
+        for line in message.lines {
+            let minimum = match (line.source.field(), &line.path) {
+                (Some(field), _) if effective.fields.contains(&field) => {
+                    Some(effective.level(field))
+                }
+                (None, Some(path)) if logs::matches(path, &line.name) => {
+                    effective.paths.get(path).copied()
+                }
+                _ => None,
+            };
+            if minimum.is_none_or(|minimum| line.level < minimum) {
+                counts.unshared += 1;
+                continue;
+            }
+            let key = match &line.path {
+                Some(path) => LogKey::Path(path.clone()),
+                None => LogKey::Source(line.source),
+            };
+            let oldest = now - TimeDelta::days(i64::from(device.log_days(&key, self.config.days)));
+            match DateTime::from_timestamp_millis(millis(line.time).saturating_add(shift)) {
+                Some(time) if time <= now + AHEAD && time >= oldest => lines.push(StoredLine {
+                    time,
+                    device: device.id,
+                    level: line.level,
+                    source: line.source,
+                    name: line.name,
+                    path: line.path,
+                    message: line.message,
+                    extra: line.extra,
+                }),
+                _ => counts.out_of_range += 1,
+            }
+        }
+        if !lines.is_empty() {
+            store.insert(&lines).await?;
+        }
+        counts.stored = lines.len();
+        Ok(counts)
+    }
+
+    /// A device's lines, newest first, from the sources its owner shares now; for its owner and
+    /// administrators.
+    pub async fn read(
+        &self,
+        caller: &Caller,
+        id: Uuid,
+        request: LogRequest,
+    ) -> DomainResult<DeviceLogs> {
+        let device = self.readable(caller, id).await?;
+        let Some(store) = &self.store else {
+            return Ok(DeviceLogs {
+                status: LogStatus::Off,
+                lines: Vec::new(),
+            });
+        };
+        let mut keys = shared(&device);
+        if let Some(source) = &request.source {
+            let key = LogKey::parse(source).ok_or_else(|| {
+                DomainError::validation(format!("{source} is not a log source."))
+                    .with_field("source")
+            })?;
+            keys.retain(|shared| *shared == key);
+        }
+        if keys.is_empty() {
+            return Ok(DeviceLogs {
+                status: LogStatus::NotShared,
+                lines: Vec::new(),
+            });
+        }
+        let to = request.to.unwrap_or_else(|| self.clock.now());
+        let from = request.from.unwrap_or(to - TimeDelta::hours(24));
+        if from >= to {
+            return Err(DomainError::validation("From must be before to.").with_field("from"));
+        }
+        let limit = request.limit.unwrap_or(READ_LIMIT);
+        if !(1..=MAX_READ_LIMIT).contains(&limit) {
+            return Err(DomainError::validation(format!(
+                "Limit must be between 1 and {MAX_READ_LIMIT}."
+            ))
+            .with_field("limit"));
+        }
+        let search = request
+            .search
+            .map(|search| search.trim().to_owned())
+            .filter(|search| !search.is_empty());
+        if search.as_ref().is_some_and(|search| search.len() > 256) {
+            return Err(
+                DomainError::validation("Search is at most 256 bytes.").with_field("search")
+            );
+        }
+        let lines = store
+            .query(&LogQuery {
+                device: device.id,
+                keys,
+                from,
+                to,
+                minimum: request.minimum.unwrap_or(Level::Debug),
+                search,
+                limit,
+            })
+            .await?;
+        Ok(DeviceLogs {
+            status: LogStatus::Collecting,
+            lines,
+        })
+    }
+
+    /// Adds a log file pattern to a device; administrators only. It is shared at once when the
+    /// administrator owns the device, and waits for the owner's choice otherwise (ADR-010:
+    /// Personal data starts off on someone else's device). The agent still reads only files its
+    /// own policy allows.
+    pub async fn add_path(&self, caller: &Caller, id: Uuid, pattern: &str) -> DomainResult<Device> {
+        let actor = administrator(caller)?;
+        let device = self.changeable(id).await?;
+        logs::pattern(pattern).map_err(|error| {
+            DomainError::validation(format!("{pattern}: {error}.")).with_field("pattern")
+        })?;
+        if device.platform == headquarter_protocol::Platform::Android {
+            return Err(
+                DomainError::validation("Phones have no log files the agent can read.")
+                    .with_field("pattern"),
+            );
+        }
+        if device.logs.paths.contains(pattern) {
+            return Ok(device);
+        }
+        if device.logs.paths.len() >= MAX_PATHS {
+            return Err(DomainError::business_rule(
+                format!("A device has at most {MAX_PATHS} log paths."),
+                "TOO_MANY_LOG_PATHS",
+            ));
+        }
+        let mut next = device.clone();
+        next.logs.paths.insert(pattern.to_owned());
+        let shared = device.owned_by(caller);
+        if shared {
+            next.owner_policy
+                .paths
+                .insert(pattern.to_owned(), Level::default());
+        }
+        let audit = Audit::new(
+            self.clock.now(),
+            Some(actor),
+            Some(id),
+            AuditAction::LogPathAdded,
+            json!({ "pattern": pattern, "shared": shared }),
+        );
+        self.save(next, &Forget::default(), audit).await
+    }
+
+    /// Removes a log file pattern and deletes its stored lines; administrators and the owner.
+    pub async fn remove_path(
+        &self,
+        caller: &Caller,
+        id: Uuid,
+        pattern: &str,
+    ) -> DomainResult<Device> {
+        let device = self.changeable(id).await?;
+        let actor = caller
+            .id()
+            .filter(|_| caller.reaches(Access::Administrator) || device.owned_by(caller))
+            .ok_or_else(|| {
+                DomainError::forbidden(
+                    "Only administrators and the device's owner can remove log paths.",
+                )
+            })?;
+        if !device.logs.paths.contains(pattern) {
+            return Err(DomainError::not_found("Log path", pattern));
+        }
+        let mut next = device.clone();
+        next.logs.paths.remove(pattern);
+        next.owner_policy.paths.remove(pattern);
+        let key = LogKey::Path(pattern.to_owned());
+        next.logs.days.remove(&key);
+        let forget = Forget {
+            logs: BTreeSet::from([key]),
+            ..Forget::default()
+        };
+        let audit = Audit::new(
+            self.clock.now(),
+            Some(actor),
+            Some(id),
+            AuditAction::LogPathRemoved,
+            json!({ "pattern": pattern }),
+        );
+        self.save(next, &forget, audit).await
+    }
+
+    /// Starts the deletions sharing changes recorded and clears those the log store finished.
+    /// Returns how many it started.
+    pub async fn delete_pending(&self) -> DomainResult<usize> {
+        let Some(store) = &self.store else {
+            return Ok(0);
+        };
+        let pending = self.deletions.pending().await?;
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        let running = store.running().await?;
+        let mut started = 0;
+        for deletion in pending {
+            match &deletion.task {
+                Some(task) if running.contains(task) => {}
+                Some(_) => self.deletions.finished(deletion.id).await?,
+                None => {
+                    let task = store
+                        .delete(&LogFilter {
+                            before: None,
+                            selectors: Some(vec![LogSelector {
+                                device: deletion.device,
+                                keys: deletion.keys,
+                                except: Vec::new(),
+                            }]),
+                        })
+                        .await?;
+                    self.deletions.started(deletion.id, &task).await?;
+                    started += 1;
+                }
+            }
+        }
+        Ok(started)
+    }
+
+    /// Deletes lines past each source's retention: one deletion per distinct number of days in
+    /// use (ADR-011). Archived devices keep expiring. Returns how many deletions it started.
+    pub async fn expire(&self) -> DomainResult<usize> {
+        let Some(store) = &self.store else {
+            return Ok(0);
+        };
+        let mut groups: BTreeMap<u16, Vec<LogSelector>> = BTreeMap::new();
+        for archived in [false, true] {
+            let mut offset = 0;
+            loop {
+                let page = self
+                    .devices
+                    .list(DeviceQuery {
+                        owner: None,
+                        archived,
+                        page: PaginationOptions {
+                            limit: PAGE,
+                            offset,
+                        },
+                    })
+                    .await?;
+                let count = page.items.len();
+                for device in page.items {
+                    retention(&device, self.config.days, &mut groups);
+                }
+                if count < PAGE as usize {
+                    break;
+                }
+                offset += PAGE;
+            }
+        }
+        let now = self.clock.now();
+        let mut started = 0;
+        for (days, selectors) in groups {
+            if days >= MAX_LOG_DAYS {
+                continue;
+            }
+            store
+                .delete(&LogFilter {
+                    before: Some(now - TimeDelta::days(i64::from(days))),
+                    selectors: Some(selectors),
+                })
+                .await?;
+            started += 1;
+        }
+        Ok(started)
+    }
+
+    /// Keeps the log store under the size cap: while it is over and holds more than today, the
+    /// oldest stored day goes, one day per run. Returns whether it started a deletion.
+    pub async fn cap(&self) -> DomainResult<bool> {
+        let Some(store) = &self.store else {
+            return Ok(false);
+        };
+        let previous = self
+            .capping
+            .lock()
+            .map_err(|_| DomainError::internal("logs.cap.lock", "poisoned"))?
+            .clone();
+        if let Some(task) = previous
+            && store.running().await?.contains(&task)
+        {
+            return Ok(false);
+        }
+        if store.size().await? <= self.config.cap {
+            return Ok(false);
+        }
+        let today = self.clock.now().date_naive();
+        let Some(oldest) = store.oldest().await? else {
+            return Ok(false);
+        };
+        let day = oldest.date_naive();
+        if day >= today {
+            return Ok(false);
+        }
+        let before = (day + Days::new(1))
+            .and_hms_opt(0, 0, 0)
+            .map(|time| time.and_utc())
+            .ok_or_else(|| DomainError::internal("logs.cap.day", "out of range"))?;
+        let task = store
+            .delete(&LogFilter {
+                before: Some(before),
+                selectors: None,
+            })
+            .await?;
+        if let Ok(mut capping) = self.capping.lock() {
+            *capping = Some(task);
+        }
+        Ok(true)
+    }
+
+    async fn save(&self, next: Device, forget: &Forget, audit: Audit) -> DomainResult<Device> {
+        let next = next.changed(audit.at);
+        if !self.devices.share(&next, forget, &[audit]).await? {
+            return Err(changed());
+        }
+        self.devices
+            .get(next.id)
+            .await?
+            .ok_or_else(|| DomainError::not_found("Device", next.id.to_string()))
+    }
+
+    /// A device whose log paths may change: it exists and is not archived.
+    async fn changeable(&self, id: Uuid) -> DomainResult<Device> {
+        let device = self
+            .devices
+            .get(id)
+            .await?
+            .ok_or_else(|| DomainError::not_found("Device", id.to_string()))?;
+        if device.state.archived() {
+            return Err(DomainError::business_rule(
+                "A rejected or revoked device shares nothing.",
+                "DEVICE_STATE",
+            ));
+        }
+        Ok(device)
+    }
+
+    /// The device when the caller may see its values: its owner or an administrator. Others who
+    /// may see the device get 403; anyone else 404.
+    async fn readable(&self, caller: &Caller, id: Uuid) -> DomainResult<Device> {
+        let missing = || DomainError::not_found("Device", id.to_string());
+        let device = self.devices.get(id).await?.ok_or_else(missing)?;
+        if !device.visible_to(caller) {
+            return Err(missing());
+        }
+        if !device.details_visible_to(caller) {
+            return Err(DomainError::forbidden(
+                "Only the device's owner and administrators can read its logs.",
+            ));
+        }
+        Ok(device)
+    }
+}
+
+/// The log sources a device shares now: what the owner shares that its device policy allows.
+fn shared(device: &Device) -> Vec<LogKey> {
+    let effective = device.effective();
+    effective
+        .fields
+        .iter()
+        .filter_map(|field| Source::of(*field))
+        .map(LogKey::Source)
+        .chain(effective.paths.keys().cloned().map(LogKey::Path))
+        .collect()
+}
+
+/// Adds a device's retention to `groups`: its sources with their own days under those days, and
+/// every other line of the device under the hub default.
+fn retention(device: &Device, default: u16, groups: &mut BTreeMap<u16, Vec<LogSelector>>) {
+    let mut chosen: BTreeMap<u16, Vec<LogKey>> = BTreeMap::new();
+    for (key, days) in &device.logs.days {
+        chosen.entry(*days).or_default().push(key.clone());
+    }
+    let explicit: Vec<LogKey> = device.logs.days.keys().cloned().collect();
+    for (days, keys) in chosen {
+        groups.entry(days).or_default().push(LogSelector {
+            device: device.id,
+            keys,
+            except: Vec::new(),
+        });
+    }
+    groups.entry(default).or_default().push(LogSelector {
+        device: device.id,
+        keys: Vec::new(),
+        except: explicit,
+    });
+}
+
+/// The administrator's account id.
+fn administrator(caller: &Caller) -> DomainResult<Uuid> {
+    caller
+        .id()
+        .filter(|_| caller.reaches(Access::Administrator))
+        .ok_or_else(|| DomainError::forbidden("Only administrators can add log paths."))
+}
+
+fn millis(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use headquarter_protocol::{
+        CapabilityId, DevicePolicy, FieldId, KeyHash, Line, Platform, Token,
+    };
+
+    use super::*;
+    use crate::domains::devices::{DeviceService, Enroll, NewToken};
+    use crate::domains::telemetry::{FieldChange, LogChange, SharingUpdate, TelemetryService};
+    use crate::testing::{FixedClock, MemoryDevices, MemoryHubKeys, MemoryLogs};
+
+    struct Setup {
+        logs: LogService,
+        telemetry: TelemetryService,
+        devices: DeviceService,
+        repository: Arc<MemoryDevices>,
+        store: Arc<MemoryLogs>,
+        clock: Arc<FixedClock>,
+        admin: Caller,
+        owner: Caller,
+    }
+
+    fn account(level: Access) -> Caller {
+        Caller::Account {
+            id: Uuid::now_v7(),
+            level,
+        }
+    }
+
+    fn setup() -> Setup {
+        let repository = Arc::new(MemoryDevices::default());
+        let store = Arc::new(MemoryLogs::default());
+        let clock = Arc::new(FixedClock::new());
+        let keys = Arc::new(MemoryHubKeys::new(KeyHash([3; 32])));
+        Setup {
+            logs: LogService::new(
+                repository.clone(),
+                repository.clone(),
+                Some(store.clone()),
+                clock.clone(),
+                LogConfig::default(),
+            ),
+            telemetry: TelemetryService::new(
+                repository.clone(),
+                repository.clone(),
+                clock.clone(),
+                45,
+            ),
+            devices: DeviceService::new(repository.clone(), clock.clone(), keys),
+            repository,
+            store,
+            clock,
+            admin: account(Access::Administrator),
+            owner: account(Access::User),
+        }
+    }
+
+    impl Setup {
+        /// An active Linux server owned by `owner`, enrolled by an administrator, whose agent
+        /// allows the journal, Docker logs and files under `/var/log/app/`.
+        async fn device(&self) -> Device {
+            let (token, _): (Token, _) = self
+                .devices
+                .create_token(
+                    &self.admin,
+                    NewToken {
+                        name: Some("NAS".to_owned()),
+                        platform: Some(Platform::Linux),
+                        owner: self.owner.id(),
+                        require_approval: Some(false),
+                        ..NewToken::default()
+                    },
+                )
+                .await
+                .expect("token");
+            self.devices
+                .enroll(Enroll {
+                    message: headquarter_protocol::Enroll {
+                        token: token.id,
+                        secret: token.secret,
+                        platform: Platform::Linux,
+                        hostname: "nas".to_owned(),
+                        agent: "0.1.0".to_owned(),
+                        supported: BTreeSet::from([CapabilityId::AgentUpdate]),
+                        policy: DevicePolicy {
+                            fields: BTreeSet::from([
+                                FieldId::Hostname,
+                                FieldId::Journal,
+                                FieldId::DockerLogs,
+                            ]),
+                            paths: BTreeSet::from(["/var/log/app/*.log".to_owned()]),
+                            ..Default::default()
+                        },
+                        sent: 0,
+                    },
+                    key: KeyHash([1; 32]),
+                    address: None,
+                })
+                .await
+                .expect("enrolled")
+        }
+
+        async fn share(&self, device: &Device, fields: &[(FieldId, FieldChange)]) {
+            self.telemetry
+                .share(
+                    &self.owner,
+                    device.id,
+                    SharingUpdate {
+                        fields: fields
+                            .iter()
+                            .map(|(field, change)| (field.id().to_owned(), *change))
+                            .collect(),
+                        ..SharingUpdate::default()
+                    },
+                )
+                .await
+                .expect("shared");
+        }
+
+        async fn reload(&self, device: &Device) -> Device {
+            self.repository
+                .get(device.id)
+                .await
+                .expect("get")
+                .expect("device")
+        }
+
+        fn sent(&self) -> u64 {
+            u64::try_from(self.clock.now().timestamp_millis()).expect("positive")
+        }
+    }
+
+    fn on() -> FieldChange {
+        FieldChange {
+            shared: Some(true),
+            ..FieldChange::default()
+        }
+    }
+
+    fn line(time: u64, level: Level, source: Source, message: &str) -> Line {
+        Line {
+            time,
+            level,
+            source,
+            name: "app".to_owned(),
+            path: None,
+            message: message.to_owned(),
+            extra: BTreeMap::new(),
+        }
+    }
+
+    fn file(time: u64, name: &str, path: &str) -> Line {
+        Line {
+            name: name.to_owned(),
+            path: Some(path.to_owned()),
+            ..line(time, Level::Info, Source::File, "file line")
+        }
+    }
+
+    fn batch(lines: Vec<Line>, sent: u64) -> Logs {
+        Logs {
+            lines,
+            dropped: 0,
+            sent,
+        }
+    }
+
+    #[tokio::test]
+    async fn stores_only_shared_sources_at_their_level() {
+        let setup = setup();
+        let device = setup.device().await;
+        // Personal: an administrator enrolled it for someone else, so nothing is shared yet.
+        let now = setup.sent();
+        let counts = setup
+            .logs
+            .ingest(
+                &device,
+                batch(vec![line(now, Level::Error, Source::Journal, "a")], now),
+            )
+            .await
+            .expect("ingest");
+        assert_eq!((counts.stored, counts.unshared), (0, 1));
+
+        setup
+            .share(
+                &device,
+                &[(
+                    FieldId::Journal,
+                    FieldChange {
+                        log: LogChange {
+                            minimum: Some(Level::Warning),
+                            ..LogChange::default()
+                        },
+                        ..on()
+                    },
+                )],
+            )
+            .await;
+        let device = setup.reload(&device).await;
+        let counts = setup
+            .logs
+            .ingest(
+                &device,
+                batch(
+                    vec![
+                        line(now, Level::Info, Source::Journal, "quiet"),
+                        line(now, Level::Error, Source::Journal, "loud"),
+                        line(now, Level::Error, Source::Docker, "not shared"),
+                    ],
+                    now,
+                ),
+            )
+            .await
+            .expect("ingest");
+        assert_eq!((counts.stored, counts.unshared), (1, 2));
+        let stored = setup.store.lines();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].message, "loud");
+    }
+
+    #[tokio::test]
+    async fn refuses_sources_outside_the_device_policy() {
+        let setup = setup();
+        let device = setup.device().await;
+        let now = setup.sent();
+        let error = setup
+            .logs
+            .ingest(
+                &device,
+                batch(vec![line(now, Level::Info, Source::Podman, "x")], now),
+            )
+            .await
+            .expect_err("podman is off on the device");
+        assert!(error.to_string().contains("podman"), "{error}");
+        let error = setup
+            .logs
+            .ingest(
+                &device,
+                batch(vec![file(now, "/etc/shadow", "/etc/*")], now),
+            )
+            .await
+            .expect_err("file outside the device's patterns");
+        assert!(error.to_string().contains("/etc/*"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn corrects_clock_offsets_and_drops_lines_out_of_range() {
+        let setup = setup();
+        let device = setup.device().await;
+        setup.share(&device, &[(FieldId::Journal, on())]).await;
+        let device = setup.reload(&device).await;
+        let now = setup.sent();
+        // The agent's clock runs an hour behind; its lines move forward by that hour.
+        let behind = now - 3_600_000;
+        let old = behind - 15 * 86_400_000;
+        let counts = setup
+            .logs
+            .ingest(
+                &device,
+                batch(
+                    vec![
+                        line(behind, Level::Info, Source::Journal, "fresh"),
+                        line(old, Level::Info, Source::Journal, "past retention"),
+                    ],
+                    behind,
+                ),
+            )
+            .await
+            .expect("ingest");
+        assert_eq!((counts.stored, counts.out_of_range), (1, 1));
+        assert_eq!(setup.store.lines()[0].time, setup.clock.now());
+    }
+
+    #[tokio::test]
+    async fn without_a_store_nothing_is_kept_and_reads_say_off() {
+        let setup = setup();
+        let device = setup.device().await;
+        let logs = LogService::new(
+            setup.repository.clone(),
+            setup.repository.clone(),
+            None,
+            setup.clock.clone(),
+            LogConfig::default(),
+        );
+        assert!(!logs.enabled());
+        let now = setup.sent();
+        let counts = logs
+            .ingest(
+                &device,
+                batch(vec![line(now, Level::Info, Source::Journal, "x")], now),
+            )
+            .await
+            .expect("ingest");
+        assert_eq!(counts.unshared, 1);
+        let read = logs
+            .read(&setup.owner, device.id, LogRequest::default())
+            .await
+            .expect("read");
+        assert_eq!(read.status, LogStatus::Off);
+    }
+
+    #[tokio::test]
+    async fn reads_for_the_owner_and_administrators_only() {
+        let setup = setup();
+        let device = setup.device().await;
+        let read = setup
+            .logs
+            .read(&setup.owner, device.id, LogRequest::default())
+            .await
+            .expect("read");
+        assert_eq!(read.status, LogStatus::NotShared);
+
+        setup.share(&device, &[(FieldId::Journal, on())]).await;
+        let device = setup.reload(&device).await;
+        let now = setup.sent();
+        setup
+            .logs
+            .ingest(
+                &device,
+                batch(
+                    vec![
+                        line(now - 2, Level::Info, Source::Journal, "Disk full"),
+                        line(now - 1, Level::Error, Source::Journal, "restart"),
+                    ],
+                    now,
+                ),
+            )
+            .await
+            .expect("ingest");
+        setup.clock.advance(TimeDelta::seconds(1));
+        for caller in [&setup.owner, &setup.admin] {
+            let read = setup
+                .logs
+                .read(caller, device.id, LogRequest::default())
+                .await
+                .expect("read");
+            assert_eq!(read.status, LogStatus::Collecting);
+            assert_eq!(read.lines.len(), 2);
+            assert_eq!(read.lines[0].message, "restart", "newest first");
+        }
+        let read = setup
+            .logs
+            .read(
+                &setup.owner,
+                device.id,
+                LogRequest {
+                    search: Some(" disk ".to_owned()),
+                    ..LogRequest::default()
+                },
+            )
+            .await
+            .expect("read");
+        assert_eq!(read.lines.len(), 1);
+        let error = setup
+            .logs
+            .read(
+                &setup.owner,
+                device.id,
+                LogRequest {
+                    limit: Some(0),
+                    ..LogRequest::default()
+                },
+            )
+            .await
+            .expect_err("limit");
+        assert!(error.to_string().contains("Limit"), "{error}");
+        let stranger = account(Access::User);
+        assert!(
+            setup
+                .logs
+                .read(&stranger, device.id, LogRequest::default())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn administrators_add_paths_and_owners_share_them() {
+        let setup = setup();
+        let device = setup.device().await;
+        assert!(
+            setup
+                .logs
+                .add_path(&setup.owner, device.id, "/var/log/app/*.log")
+                .await
+                .is_err(),
+            "owners cannot add paths"
+        );
+        let error = setup
+            .logs
+            .add_path(&setup.admin, device.id, "var/log")
+            .await
+            .expect_err("relative");
+        assert!(error.to_string().contains("var/log"), "{error}");
+        let device = setup
+            .logs
+            .add_path(&setup.admin, device.id, "/var/log/app/*.log")
+            .await
+            .expect("added");
+        assert!(device.logs.paths.contains("/var/log/app/*.log"));
+        assert!(
+            device.owner_policy.paths.is_empty(),
+            "not shared on someone else's device"
+        );
+
+        setup
+            .telemetry
+            .share(
+                &setup.owner,
+                device.id,
+                SharingUpdate {
+                    paths: BTreeMap::from([(
+                        "/var/log/app/*.log".to_owned(),
+                        LogChange {
+                            shared: Some(true),
+                            ..LogChange::default()
+                        },
+                    )]),
+                    ..SharingUpdate::default()
+                },
+            )
+            .await
+            .expect("shared");
+        let device = setup.reload(&device).await;
+        let now = setup.sent();
+        let counts = setup
+            .logs
+            .ingest(
+                &device,
+                batch(
+                    vec![file(now, "/var/log/app/web.log", "/var/log/app/*.log")],
+                    now,
+                ),
+            )
+            .await
+            .expect("ingest");
+        assert_eq!(counts.stored, 1);
+
+        let device = setup
+            .logs
+            .remove_path(&setup.owner, device.id, "/var/log/app/*.log")
+            .await
+            .expect("removed");
+        assert!(device.logs.paths.is_empty());
+        assert_eq!(setup.logs.delete_pending().await.expect("delete"), 1);
+        setup.store.finish();
+        assert!(setup.store.lines().is_empty());
+        // The finished deletion is cleared on the next run.
+        assert_eq!(setup.logs.delete_pending().await.expect("delete"), 0);
+        assert!(
+            setup
+                .repository
+                .pending()
+                .await
+                .expect("pending")
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_owning_administrator_shares_a_new_path_at_once() {
+        let setup = setup();
+        let device = setup.device().await;
+        let owner_admin = Caller::Account {
+            id: setup.owner.id().expect("id"),
+            level: Access::Administrator,
+        };
+        let device = setup
+            .logs
+            .add_path(&owner_admin, device.id, "/var/log/app/*.log")
+            .await
+            .expect("added");
+        assert_eq!(
+            device.owner_policy.paths.get("/var/log/app/*.log"),
+            Some(&Level::Info)
+        );
+    }
+
+    #[tokio::test]
+    async fn turning_a_source_off_deletes_its_lines() {
+        let setup = setup();
+        let device = setup.device().await;
+        setup.share(&device, &[(FieldId::Journal, on())]).await;
+        let device = setup.reload(&device).await;
+        let now = setup.sent();
+        setup
+            .logs
+            .ingest(
+                &device,
+                batch(vec![line(now, Level::Info, Source::Journal, "x")], now),
+            )
+            .await
+            .expect("ingest");
+        setup
+            .share(
+                &device,
+                &[(
+                    FieldId::Journal,
+                    FieldChange {
+                        shared: Some(false),
+                        ..FieldChange::default()
+                    },
+                )],
+            )
+            .await;
+        assert_eq!(setup.logs.delete_pending().await.expect("delete"), 1);
+        setup.store.finish();
+        assert!(setup.store.lines().is_empty());
+    }
+
+    #[tokio::test]
+    async fn expires_by_each_sources_days() {
+        let setup = setup();
+        let device = setup.device().await;
+        setup
+            .share(
+                &device,
+                &[
+                    (
+                        FieldId::Journal,
+                        FieldChange {
+                            log: LogChange {
+                                days: Some(3),
+                                ..LogChange::default()
+                            },
+                            ..on()
+                        },
+                    ),
+                    (FieldId::DockerLogs, on()),
+                ],
+            )
+            .await;
+        let device = setup.reload(&device).await;
+        let now = setup.sent();
+        let day = 86_400_000;
+        setup
+            .logs
+            .ingest(
+                &device,
+                batch(
+                    vec![
+                        line(now - 5 * day, Level::Info, Source::Journal, "old journal"),
+                        line(now - 5 * day, Level::Info, Source::Docker, "old docker"),
+                        line(now, Level::Info, Source::Journal, "new journal"),
+                    ],
+                    now,
+                ),
+            )
+            .await
+            .expect("ingest");
+        assert_eq!(setup.logs.expire().await.expect("expire"), 2);
+        setup.store.finish();
+        let left: Vec<String> = setup
+            .store
+            .lines()
+            .into_iter()
+            .map(|line| line.message)
+            .collect();
+        assert_eq!(left, ["old docker", "new journal"]);
+    }
+
+    #[tokio::test]
+    async fn the_size_cap_deletes_the_oldest_day_one_at_a_time() {
+        let setup = setup();
+        let device = setup.device().await;
+        setup.share(&device, &[(FieldId::Journal, on())]).await;
+        let device = setup.reload(&device).await;
+        let now = setup.sent();
+        let day = 86_400_000;
+        setup
+            .logs
+            .ingest(
+                &device,
+                batch(
+                    vec![
+                        line(now - 3 * day, Level::Info, Source::Journal, "three"),
+                        line(now - 2 * day, Level::Info, Source::Journal, "two"),
+                        line(now, Level::Info, Source::Journal, "today"),
+                    ],
+                    now,
+                ),
+            )
+            .await
+            .expect("ingest");
+        assert!(!setup.logs.cap().await.expect("cap"), "under the cap");
+        setup.store.set_size(u64::MAX);
+        assert!(setup.logs.cap().await.expect("cap"));
+        assert!(
+            !setup.logs.cap().await.expect("cap"),
+            "waits for the running deletion"
+        );
+        setup.store.finish();
+        assert_eq!(setup.store.lines().len(), 2);
+        assert!(setup.logs.cap().await.expect("cap"));
+        setup.store.finish();
+        assert!(!setup.logs.cap().await.expect("cap"), "today's lines stay");
+        assert_eq!(setup.store.lines().len(), 1);
+    }
+}

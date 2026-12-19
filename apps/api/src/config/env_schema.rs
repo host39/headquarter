@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use headquarter_core::{Environment, LogLevel};
+use headquarter_core::{Environment, LogLevel, MAX_LOG_DAYS};
 use headquarter_database::{DbConfig, Env, EnvError, EnvParser};
 
 use crate::helpers::limits::Network;
@@ -23,7 +23,35 @@ pub struct AppConfig {
     pub device_port: u16,
     /// Networks the device listener accepts connections from; others are closed at once.
     pub device_networks: Vec<Network>,
+    /// Device logs (ADR-011): on only with a VictoriaLogs address.
+    pub logs: LogsConfig,
     pub db: DbConfig,
+}
+
+/// Device log storage (#36, ADR-011).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LogsConfig {
+    /// VictoriaLogs on the compose network, such as `http://victorialogs:9428`; logs are off
+    /// without it.
+    pub url: Option<String>,
+    /// Days a log source keeps its lines unless its owner chose otherwise, 1 to 90.
+    pub days: u16,
+    /// Bytes the stored lines may take before the oldest day is deleted; at least 100 MiB.
+    pub cap: u64,
+}
+
+/// Bytes in a MiB, for `LOGS_MAX_MB`.
+const MIB: u64 = 1024 * 1024;
+
+impl Default for LogsConfig {
+    /// Logs off; 14 days and 1 GiB once a VictoriaLogs address is set.
+    fn default() -> Self {
+        Self {
+            url: None,
+            days: 14,
+            cap: 1024 * MIB,
+        }
+    }
 }
 
 impl AppConfig {
@@ -54,7 +82,18 @@ impl AppConfig {
                 .unwrap_or(Network::PRIVATE),
         )
         .filter(|networks| !networks.is_empty());
+        let logs_url = parser
+            .optional("VICTORIALOGS_URL")
+            .filter(|url| !url.trim().is_empty());
+        let logs_days = parser.parse_or::<u16>("LOGS_RETENTION_DAYS", 14);
+        let logs_cap = parser.parse_or::<u64>("LOGS_MAX_MB", 1024);
 
+        if !(1..=MAX_LOG_DAYS).contains(&logs_days) {
+            parser.reject("LOGS_RETENTION_DAYS");
+        }
+        if logs_cap < 100 {
+            parser.reject("LOGS_MAX_MB");
+        }
         if port == 0 {
             parser.reject("PORT");
         }
@@ -77,6 +116,11 @@ impl AppConfig {
             device_host,
             device_port,
             device_networks: device_networks.unwrap_or_default(),
+            logs: LogsConfig {
+                url: logs_url,
+                days: logs_days,
+                cap: logs_cap.saturating_mul(MIB),
+            },
             db: DbConfig::parse(env)?,
         })
     }
@@ -127,6 +171,37 @@ mod tests {
             Some(config.device_networks),
             Network::list(Network::PRIVATE)
         );
+        assert_eq!(config.logs, LogsConfig::default());
+        assert_eq!(config.logs.cap, 1024 * MIB);
+    }
+
+    #[test]
+    fn parses_log_storage() {
+        let parse = |extra: &[(&str, &str)]| {
+            let mut values = vec![("ENVIRONMENT", "local")];
+            values.extend_from_slice(extra);
+            AppConfig::parse(&env(&values))
+        };
+        let config = parse(&[
+            ("VICTORIALOGS_URL", "http://victorialogs:9428"),
+            ("LOGS_RETENTION_DAYS", "30"),
+            ("LOGS_MAX_MB", "200"),
+        ])
+        .expect("valid");
+        assert_eq!(config.logs.url.as_deref(), Some("http://victorialogs:9428"));
+        assert_eq!((config.logs.days, config.logs.cap), (30, 200 * MIB));
+        assert_eq!(
+            parse(&[("VICTORIALOGS_URL", "")]).expect("off").logs.url,
+            None
+        );
+        for invalid in [
+            [("LOGS_RETENTION_DAYS", "0")],
+            [("LOGS_RETENTION_DAYS", "91")],
+            [("LOGS_MAX_MB", "99")],
+        ] {
+            let error = parse(&invalid).expect_err("invalid");
+            assert_eq!(error.fields, [invalid[0].0], "{invalid:?}");
+        }
     }
 
     #[test]

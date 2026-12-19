@@ -393,6 +393,7 @@ mod tests {
                         unavailable: Default::default(),
                         fields: [FieldId::Cpu, FieldId::Disk, FieldId::Dns].into(),
                         capabilities: BTreeSet::new(),
+                        ..Default::default()
                     },
                     sent: 0,
                 },
@@ -510,6 +511,7 @@ mod tests {
                     FieldChange {
                         shared: Some(false),
                         history: None,
+                        ..Default::default()
                     },
                 ),
                 (
@@ -517,6 +519,7 @@ mod tests {
                     FieldChange {
                         shared: None,
                         history: Some(History::Latest),
+                        ..Default::default()
                     },
                 ),
             ]),

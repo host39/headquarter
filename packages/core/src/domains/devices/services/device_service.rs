@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use crate::domains::commands::withdraw;
 use crate::domains::devices::entities::{
-    Audit, AuditAction, Device, DeviceState, EnrollmentToken, Expiry, Forget, default_history,
-    default_policy, hash, name,
+    Audit, AuditAction, Device, DeviceState, EnrollmentToken, Expiry, Forget, LogSettings,
+    default_history, default_policy, hash, name,
 };
 use crate::domains::devices::repositories::{
     ActivityQuery, DeviceQuery, DeviceRepository, Enrollment,
@@ -276,6 +276,7 @@ impl DeviceService {
             ask: false,
             interval: DEFAULT_INTERVAL,
             history: default_history(token.platform),
+            logs: LogSettings::default(),
             settings: 1,
             settings_seen: 0,
             next_key: None,
@@ -793,6 +794,7 @@ mod tests {
                     unavailable: Default::default(),
                     fields: [FieldId::Cpu].into(),
                     capabilities: Default::default(),
+                    ..Default::default()
                 },
                 sent: 0,
             },

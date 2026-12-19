@@ -39,6 +39,16 @@ Invalid or missing variables stop the process with a dotted key and every offend
 
 With SSL on, connections use `verify-full`: the certificate must chain to a trusted root and match `DB_HOST`.
 
+## Logs
+
+Device logs (#36) are off unless `VICTORIALOGS_URL` names a VictoriaLogs server; a hub without one asks agents for no log source, so low-power hubs run without it ([ADR-011](./adr/011-metric-and-log-storage.md)). VictoriaLogs must run with `-delete.enable` and `-retentionPeriod=90d`: the server deletes what each source keeps for less, the lines of sources an owner stops sharing, and the oldest day while the store is over its cap. [deploy/compose.yaml](../deploy/compose.yaml) has the service under the `logs` profile.
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `VICTORIALOGS_URL` | No | none (logs off) | VictoriaLogs base URL, `http://host:port`, on a private network: the API has no authentication |
+| `LOGS_RETENTION_DAYS` | No | `14` | Days a log source keeps its lines unless its owner chooses 1 to 90 |
+| `LOGS_MAX_MB` | No | `1024` | Size cap of the log store in MiB, at least 100; checked every 10 minutes, the oldest day goes first |
+
 ## Migrate and Seed Binaries
 
 The local `migrate` binary and `server migrate` apply migrations even when `AUTO_MIGRATE=false`. Only these manual commands use the optional `DB_READONLY_*` pair. Avoid passing those credentials to the running API.
@@ -84,4 +94,7 @@ Always public: `/`, `/health`, `/health/ready`, `/doc`, `/ui`, and RSAuth's own 
 | `GET /api/v1/devices`, `GET /api/v1/devices/{deviceId}` | User: their own devices. Managers and administrators see every device; managers get `details: null` on other people's devices |
 | `GET /api/v1/devices/{deviceId}/telemetry`, `GET /api/v1/devices/{deviceId}/telemetry/{fieldId}`, `GET /api/v1/devices/{deviceId}/sharing` | User: the device's owner and administrators (shared values only, "Hidden by owner" for the rest); managers get `403` on other people's devices |
 | `PATCH /api/v1/devices/{deviceId}/sharing` | User: the device's owner only, administrators included (ADR-010) |
+| `GET /api/v1/devices/{deviceId}/logs` | User: the device's owner and administrators, lines of sources the owner shares now; managers get `403` on other people's devices |
+| `POST /api/v1/devices/{deviceId}/log-paths` | Administrator (the path starts shared only on the administrator's own device) |
+| `DELETE /api/v1/devices/{deviceId}/log-paths` | User: the device's owner and administrators |
 | `/api/v1/enrollment-tokens`, and every other `/api/v1/devices` route (approve, reject, revoke, rename, assign an owner, delete) | Administrator |

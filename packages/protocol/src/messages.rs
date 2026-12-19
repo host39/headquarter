@@ -124,7 +124,7 @@ impl Settings {
         if !(1..=MAX_PINS).contains(&self.pins.len()) {
             return Err(Invalid::Range("pins"));
         }
-        Ok(())
+        self.policy.validate()
     }
 }
 

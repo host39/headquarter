@@ -19,6 +19,7 @@ headquarter-database = { path = "packages/database" }
 headquarter-logger = { path = "packages/logger" }
 headquarter-middleware = { path = "packages/middleware" }
 headquarter-protocol = { path = "packages/protocol" }
+headquarter-victorialogs = { path = "packages/victorialogs" }
 headquarter-api = { path = "apps/api" }
 
 # Authentication (https://github.com/atb00ker/rsauth): pinned to a commit until the first release.

@@ -5,5 +5,6 @@
 
 pub mod commands;
 pub mod devices;
+pub mod logs;
 pub mod releases;
 pub mod telemetry;

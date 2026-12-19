@@ -33,6 +33,7 @@ pub enum FieldCategory {
     Apps,
     Containers,
     Router,
+    Logs,
 }
 
 /// `standard` fields describe the machine; `personal` ones describe people or what they do.
@@ -165,6 +166,43 @@ pub struct SharingFieldDto {
     /// Whether the field can keep history; the others keep their latest value only.
     pub keeps_history: bool,
     pub history: HistoryChoice,
+    /// Log sources only (`logs` category): the minimum level and the days lines are kept.
+    pub log: Option<LogSettingsDto>,
+}
+
+/// The minimum level of a log source and how long the hub keeps its lines.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct LogSettingsDto {
+    pub minimum: LogLevel,
+    /// 1 to 90; the hub default unless the owner chose.
+    pub keep_days: u16,
+}
+
+/// A log line's level; as a minimum, `debug` means All Levels.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Debug,
+    Info,
+    Warning,
+    Error,
+}
+
+/// A log file pattern an administrator added to the device.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct SharingLogPathDto {
+    /// An absolute path; `*` and `?` match within one folder, as in `/var/log/nginx/*.log`.
+    pub pattern: String,
+    /// The agent's configuration on the device allows the pattern; otherwise its files are never
+    /// read.
+    pub allowed_on_device: bool,
+    pub shared: bool,
+    pub log: LogSettingsDto,
 }
 
 /// One write capability on one device.
@@ -198,6 +236,10 @@ pub struct SharingDto {
     pub capabilities: Vec<SharingCapabilityDto>,
     /// Ask Me Before Each Change: changes from others wait for the owner's approval.
     pub ask_before_change: bool,
+    /// The hub stores logs. Without a log store, log sources may be shared but nothing is
+    /// collected.
+    pub logs_enabled: bool,
+    pub log_paths: Vec<SharingLogPathDto>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -208,6 +250,21 @@ pub struct SharingFieldChange {
     pub shared: Option<bool>,
     /// `latest` deletes the field's history.
     pub history: Option<HistoryChoice>,
+    /// Log sources only: the lowest level collected.
+    pub minimum: Option<LogLevel>,
+    /// Log sources only: days the hub keeps lines, 1 to 90.
+    pub keep_days: Option<u16>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct SharingLogPathChange {
+    /// Turning a path off deletes its stored lines.
+    pub shared: Option<bool>,
+    pub minimum: Option<LogLevel>,
+    /// 1 to 90.
+    pub keep_days: Option<u16>,
 }
 
 /// `PATCH /api/v1/devices/{deviceId}/sharing`: for the device's owner only.
@@ -223,6 +280,8 @@ pub struct UpdateSharingRequest {
     pub capabilities: Option<BTreeMap<String, bool>>,
     /// Ask Me Before Each Change.
     pub ask_before_change: Option<bool>,
+    /// Changes to log file paths, by pattern.
+    pub log_paths: Option<BTreeMap<String, SharingLogPathChange>>,
 }
 
 #[cfg(test)]

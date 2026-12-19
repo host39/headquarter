@@ -27,7 +27,8 @@ classify() (
           Cargo.lock|Cargo.toml|.cargo/*|apps/agent/Cargo.toml|packages/protocol/Cargo.toml) agent=true ;;
         esac ;;
       apps/agent/*|packages/protocol/*) rust=true agent=true ;;
-      apps/api/*|apps/mcp/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*)
+      apps/api/*|apps/mcp/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*|\
+      packages/victorialogs/*)
         rust=true ;;
       scripts/agent-*) agent=true ;;
       deploy/*|scripts/deploy-check.sh) rust=true image=true ;;

@@ -46,3 +46,18 @@ pub const VALUE_ITEMS: usize = 512;
 
 /// Largest file of a release: an artifact, the manifest or its signature.
 pub const ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Longest log message in bytes; the agent cuts longer ones (#36).
+pub const LINE_BYTES: usize = 4096;
+
+/// Most extra fields on one log line.
+pub const LINE_EXTRAS: usize = 8;
+
+/// Most lines in one [`Logs`](crate::Logs) message.
+pub const LOG_LINES: usize = 2048;
+
+/// Longest log file pattern or resolved file path (the text limit of a name).
+pub const PATH_BYTES: usize = TEXT_BYTES;
+
+/// Most log file patterns in a device or owner policy.
+pub const MAX_PATHS: usize = 32;

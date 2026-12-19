@@ -14,13 +14,15 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Days, TimeDelta, Utc};
 use headquarter_protocol::limits::{MAX_INTERVAL, MIN_INTERVAL};
-use headquarter_protocol::{CapabilityId, FieldId, Sample, Value};
+use headquarter_protocol::{CapabilityId, FieldId, Level, Sample, Source, Value};
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::domains::commands::withdraw;
 use crate::domains::devices::services::changed;
-use crate::domains::devices::{Audit, AuditAction, Device, DeviceRepository, History};
+use crate::domains::devices::{
+    Audit, AuditAction, Device, DeviceRepository, History, LogKey, MAX_LOG_DAYS,
+};
 use crate::domains::telemetry::entities::{
     FieldState, Ingested, Overview, Point, Range, Reading, Series, SharedCapability, SharedField,
     Sharing, Status,
@@ -52,12 +54,26 @@ pub struct SharingUpdate {
     pub capabilities: BTreeMap<String, bool>,
     /// Ask Me Before Each Change.
     pub ask: Option<bool>,
+    /// Changes to log file patterns administrators added, by pattern.
+    pub paths: BTreeMap<String, LogChange>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FieldChange {
     pub shared: Option<bool>,
     pub history: Option<History>,
+    /// Log sources only: the minimum level and the days lines are kept.
+    pub log: LogChange,
+}
+
+/// A change to one log source or file pattern. Turning one off deletes its stored lines.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LogChange {
+    /// File patterns only; log sources are shared through [`FieldChange::shared`].
+    pub shared: Option<bool>,
+    pub minimum: Option<Level>,
+    /// 1 to 90 days.
+    pub days: Option<u16>,
 }
 
 #[derive(Clone)]
@@ -198,6 +214,7 @@ impl TelemetryService {
         let next = apply(&device, update)?;
         if next.owner_policy == device.owner_policy
             && next.history == device.history
+            && next.logs == device.logs
             && next.interval == device.interval
             && next.ask == device.ask
         {
@@ -403,6 +420,22 @@ fn apply(device: &Device, update: SharingUpdate) -> DomainResult<Device> {
                 next.owner_policy.fields.remove(&field);
             }
         }
+        if change.log.minimum.is_some() || change.log.days.is_some() || change.log.shared.is_some()
+        {
+            let Some(source) = Source::of(field) else {
+                return Err(
+                    DomainError::validation(format!("{field} is not a log source."))
+                        .with_field("fields"),
+                );
+            };
+            if change.log.shared.is_some() {
+                return Err(DomainError::validation(format!(
+                    "Share {field} with shared, not log.shared."
+                ))
+                .with_field("fields"));
+            }
+            log(&mut next, LogKey::Source(source), change.log)?;
+        }
         if let Some(history) = change.history {
             if history == History::Latest {
                 next.history.remove(&field);
@@ -446,6 +479,32 @@ fn apply(device: &Device, update: SharingUpdate) -> DomainResult<Device> {
         }
         next.owner_policy.capabilities.insert(capability);
     }
+    for (pattern, change) in update.paths {
+        if !device.logs.paths.contains(&pattern) {
+            return Err(DomainError::validation(format!(
+                "{pattern} is not a log path of this device. An administrator adds it first."
+            ))
+            .with_field("paths"));
+        }
+        match change.shared {
+            Some(true) => {
+                if !device.device_policy.allows(&pattern) {
+                    return Err(DomainError::business_rule(
+                        format!(
+                            "{pattern} is off on this device. Allow it in the agent's configuration first."
+                        ),
+                        "PATH_OFF_ON_DEVICE",
+                    ));
+                }
+                next.owner_policy.paths.entry(pattern.clone()).or_default();
+            }
+            Some(false) => {
+                next.owner_policy.paths.remove(&pattern);
+            }
+            None => {}
+        }
+        log(&mut next, LogKey::Path(pattern), change)?;
+    }
     if let Some(ask) = update.ask {
         next.ask = ask;
     }
@@ -459,6 +518,43 @@ fn apply(device: &Device, update: SharingUpdate) -> DomainResult<Device> {
         next.interval = interval;
     }
     Ok(next)
+}
+
+/// Applies the level and the days of `change` to one log source of `next`.
+fn log(next: &mut Device, key: LogKey, change: LogChange) -> DomainResult<()> {
+    if let Some(days) = change.days {
+        if !(1..=MAX_LOG_DAYS).contains(&days) {
+            return Err(DomainError::validation(format!(
+                "Logs are kept 1 to {MAX_LOG_DAYS} days."
+            ))
+            .with_field("days"));
+        }
+        next.logs.days.insert(key.clone(), days);
+    }
+    if let Some(minimum) = change.minimum {
+        match &key {
+            LogKey::Source(source) => {
+                if let Some(field) = source.field() {
+                    if minimum == Level::default() {
+                        next.owner_policy.levels.remove(&field);
+                    } else {
+                        next.owner_policy.levels.insert(field, minimum);
+                    }
+                }
+            }
+            LogKey::Path(path) => {
+                if let Some(level) = next.owner_policy.paths.get_mut(path) {
+                    *level = minimum;
+                } else {
+                    return Err(DomainError::validation(format!(
+                        "Share {path} before choosing its level."
+                    ))
+                    .with_field("paths"));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The audit details of a sharing change: what was shared, unshared, history and interval.
@@ -485,7 +581,23 @@ fn changes(before: &Device, after: &Device) -> serde_json::Value {
         "enabled": capabilities(after.owner_policy.capabilities.difference(&before.owner_policy.capabilities).collect()),
         "disabled": capabilities(before.owner_policy.capabilities.difference(&after.owner_policy.capabilities).collect()),
         "ask": { "from": before.ask, "to": after.ask },
+        "logLevels": { "from": &before.owner_policy.levels, "to": &after.owner_policy.levels },
+        "logPaths": { "from": &before.owner_policy.paths, "to": &after.owner_policy.paths },
+        "logDays": {
+            "from": days(before),
+            "to": days(after),
+        },
     })
+}
+
+/// Days kept per log source, by field id or pattern.
+fn days(device: &Device) -> BTreeMap<&str, u16> {
+    device
+        .logs
+        .days
+        .iter()
+        .map(|(key, days)| (key.id(), *days))
+        .collect()
 }
 
 /// The readings and raw samples of `samples` (oldest first) that `device` shares.
@@ -618,6 +730,7 @@ mod tests {
                                 FieldId::Containers,
                             ]),
                             capabilities: BTreeSet::new(),
+                            ..Default::default()
                         },
                         sent: 0,
                     },
@@ -670,7 +783,14 @@ mod tests {
 
     fn change(id: FieldId, shared: Option<bool>, history: Option<History>) -> SharingUpdate {
         SharingUpdate {
-            fields: BTreeMap::from([(id.id().to_owned(), FieldChange { shared, history })]),
+            fields: BTreeMap::from([(
+                id.id().to_owned(),
+                FieldChange {
+                    shared,
+                    history,
+                    ..Default::default()
+                },
+            )]),
             ..SharingUpdate::default()
         }
     }
@@ -915,7 +1035,7 @@ mod tests {
             .await
             .expect("hourly");
         let stored = setup.repository.device(device.id);
-        assert_eq!(stored.wire_settings(vec![], 45).interval, 3600);
+        assert_eq!(stored.wire_settings(vec![], 45, true).interval, 3600);
     }
 
     #[tokio::test]

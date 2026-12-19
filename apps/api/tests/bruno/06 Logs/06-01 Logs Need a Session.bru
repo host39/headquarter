@@ -1,0 +1,27 @@
+meta {
+  name: 06-01 Logs Need a Session
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/devices/00000000-0000-0000-0000-000000000000/logs
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-logs
+}
+
+assert {
+  res.status: eq 401
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-logs
+}
+
+docs {
+  **Endpoint:** `GET /api/v1/devices/{deviceId}/logs`
+
+  **This test verifies:** a signed-out guest cannot read a device's logs.
+}

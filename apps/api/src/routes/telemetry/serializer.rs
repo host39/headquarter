@@ -4,13 +4,15 @@ use std::collections::BTreeMap;
 
 use headquarter_contracts::{
     FieldCategory, FieldClass, FieldStatus, HistoryChoice, HistoryPointDto, HistoryRange,
-    HistorySeriesDto, SharingCapabilityDto, SharingDto, SharingFieldChange, SharingFieldDto,
-    TelemetryDto, TelemetryFieldDto, TelemetryHistoryDto, TelemetryValue, UpdateSharingRequest,
+    HistorySeriesDto, LogLevel, LogSettingsDto, SharingCapabilityDto, SharingDto,
+    SharingFieldChange, SharingFieldDto, SharingLogPathDto, TelemetryDto, TelemetryFieldDto,
+    TelemetryHistoryDto, TelemetryValue, UpdateSharingRequest,
 };
 use headquarter_core::{
-    FieldChange, History, Overview, Range, Series, Sharing, SharingUpdate, Status,
+    FieldChange, History, LogChange, LogKey, Overview, Range, Series, Sharing, SharingUpdate,
+    Status,
 };
-use headquarter_protocol::{Category, Class, FieldId, Value};
+use headquarter_protocol::{Category, Class, FieldId, Level, Source, Value};
 
 pub fn overview(overview: Overview) -> TelemetryDto {
     TelemetryDto {
@@ -60,8 +62,59 @@ pub fn chart(field: FieldId, range: HistoryRange, series: Vec<Series>) -> Teleme
     }
 }
 
-pub fn sharing(sharing: Sharing) -> SharingDto {
+/// The sharing view; `logs` says whether the hub stores logs and `days` is its default retention.
+pub fn sharing(sharing: Sharing, logs: bool, days: u16) -> SharingDto {
+    let device = &sharing.device;
+    let log_paths = device
+        .logs
+        .paths
+        .iter()
+        .map(|pattern| SharingLogPathDto {
+            pattern: pattern.clone(),
+            allowed_on_device: device.device_policy.allows(pattern),
+            shared: device.owner_policy.paths.contains_key(pattern),
+            log: LogSettingsDto {
+                minimum: level(
+                    device
+                        .owner_policy
+                        .paths
+                        .get(pattern)
+                        .copied()
+                        .unwrap_or_default(),
+                ),
+                keep_days: device.log_days(&LogKey::Path(pattern.clone()), days),
+            },
+        })
+        .collect();
+    let log = |field: FieldId| {
+        Source::of(field).map(|source| LogSettingsDto {
+            minimum: level(device.owner_policy.level(field)),
+            keep_days: device.log_days(&LogKey::Source(source), days),
+        })
+    };
+    let fields = sharing
+        .fields
+        .iter()
+        .map(|field| SharingFieldDto {
+            id: field.field.id().to_owned(),
+            category: category(field.category),
+            class: match field.class {
+                Class::Standard => FieldClass::Standard,
+                Class::Personal => FieldClass::Personal,
+            },
+            supported: field.supported,
+            available: field.available,
+            allowed_on_device: field.allowed,
+            shared: field.shared,
+            keeps_history: field.keeps_history,
+            history: history(field.history),
+            log: log(field.field),
+        })
+        .collect();
     SharingDto {
+        logs_enabled: logs,
+        log_paths,
+        fields,
         device_id: sharing.device.id.to_string(),
         interval: sharing.device.interval,
         read_only: sharing.device.read_only || sharing.device.device_policy.read_only,
@@ -75,24 +128,6 @@ pub fn sharing(sharing: Sharing) -> SharingDto {
                 supported: capability.supported,
                 allowed_on_device: capability.allowed,
                 on: capability.on,
-            })
-            .collect(),
-        fields: sharing
-            .fields
-            .into_iter()
-            .map(|field| SharingFieldDto {
-                id: field.field.id().to_owned(),
-                category: category(field.category),
-                class: match field.class {
-                    Class::Standard => FieldClass::Standard,
-                    Class::Personal => FieldClass::Personal,
-                },
-                supported: field.supported,
-                available: field.available,
-                allowed_on_device: field.allowed,
-                shared: field.shared,
-                keeps_history: field.keeps_history,
-                history: history(field.history),
             })
             .collect(),
     }
@@ -109,12 +144,48 @@ pub fn update(request: UpdateSharingRequest) -> SharingUpdate {
                 let change = FieldChange {
                     shared: change.shared,
                     history: change.history.map(to_history),
+                    log: LogChange {
+                        shared: None,
+                        minimum: change.minimum.map(to_level),
+                        days: change.keep_days,
+                    },
                 };
                 (id, change)
             })
             .collect::<BTreeMap<_, _>>(),
         capabilities: request.capabilities.unwrap_or_default(),
         ask: request.ask_before_change,
+        paths: request
+            .log_paths
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(pattern, change)| {
+                let change = LogChange {
+                    shared: change.shared,
+                    minimum: change.minimum.map(to_level),
+                    days: change.keep_days,
+                };
+                (pattern, change)
+            })
+            .collect(),
+    }
+}
+
+pub fn level(level: Level) -> LogLevel {
+    match level {
+        Level::Debug => LogLevel::Debug,
+        Level::Info => LogLevel::Info,
+        Level::Warning => LogLevel::Warning,
+        Level::Error => LogLevel::Error,
+    }
+}
+
+pub fn to_level(level: LogLevel) -> Level {
+    match level {
+        LogLevel::Debug => Level::Debug,
+        LogLevel::Info => Level::Info,
+        LogLevel::Warning => Level::Warning,
+        LogLevel::Error => Level::Error,
     }
 }
 
@@ -155,6 +226,7 @@ fn category(category: Category) -> FieldCategory {
         Category::Apps => FieldCategory::Apps,
         Category::Containers => FieldCategory::Containers,
         Category::Router => FieldCategory::Router,
+        Category::Logs => FieldCategory::Logs,
     }
 }
 

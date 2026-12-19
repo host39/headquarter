@@ -175,6 +175,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | `packages/middleware` | `headquarter-middleware` | CORS, the RSAuth adapter (access-level guards and the `Identity` caller, [ADR-005](./docs/adr/005-authentication-with-rsauth.md)), error handler, request id, request logger |
 | `packages/logger` | `headquarter-logger` | tracing subscriber (readable locally, JSON elsewhere) |
 | `packages/contracts` | `headquarter-contracts` + `@headquarter/contracts` | Shared DTOs: OpenAPI schemas, TypeScript bindings, Zod schemas |
+| `packages/victorialogs` | `headquarter-victorialogs` | The optional log store: inserts, LogsQL queries, delete tasks and the storage size over VictoriaLogs' HTTP API |
 | `packages/protocol` | `headquarter-protocol` | Agent to hub wire protocol ([README](./packages/protocol/README.md)): messages, field catalog, capabilities, validation; no IO, builds for every agent target |
 
 ### Environment Variables

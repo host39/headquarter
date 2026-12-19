@@ -7,9 +7,10 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
-use headquarter_core::testing::{FixedClock, MemoryDevices, MemoryHubKeys};
+use headquarter_core::testing::{FixedClock, MemoryDevices, MemoryHubKeys, MemoryLogs};
 use headquarter_core::{
-    CommandService, DeviceService, Environment, LogLevel, ReleaseService, TelemetryService,
+    CommandService, DeviceService, Environment, LogConfig, LogLevel, LogService, ReleaseService,
+    TelemetryService,
 };
 use headquarter_database::{DbConfig, DbSsl};
 use headquarter_middleware::{AuthConfig, RsAuth};
@@ -21,7 +22,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, LogsConfig};
 use crate::helpers::limits::Network;
 use crate::{AppDependencies, create_app};
 
@@ -38,6 +39,7 @@ pub fn config() -> AppConfig {
         device_host: "127.0.0.1".to_owned(),
         device_port: 3443,
         device_networks: Network::list(Network::PRIVATE).expect("valid"),
+        logs: LogsConfig::default(),
         db: DbConfig {
             host: "127.0.0.1".to_owned(),
             port: 1,
@@ -78,6 +80,9 @@ pub struct Services {
     pub telemetry: TelemetryService,
     pub commands: CommandService,
     pub releases: ReleaseService,
+    /// Logs on, in memory.
+    pub logs: LogService,
+    pub log_store: Arc<MemoryLogs>,
     pub repository: Arc<MemoryDevices>,
     pub clock: Arc<FixedClock>,
 }
@@ -85,6 +90,7 @@ pub struct Services {
 pub fn services() -> Services {
     let repository = Arc::new(MemoryDevices::default());
     let clock = Arc::new(FixedClock::new());
+    let log_store = Arc::new(MemoryLogs::default());
     Services {
         devices: DeviceService::new(
             repository.clone(),
@@ -94,6 +100,14 @@ pub fn services() -> Services {
         telemetry: TelemetryService::new(repository.clone(), repository.clone(), clock.clone(), 45),
         commands: CommandService::new(repository.clone(), clock.clone()),
         releases: ReleaseService::new(repository.clone(), clock.clone(), Keys::builtin()),
+        logs: LogService::new(
+            repository.clone(),
+            repository.clone(),
+            Some(log_store.clone()),
+            clock.clone(),
+            LogConfig::default(),
+        ),
+        log_store,
         repository,
         clock,
     }
@@ -113,6 +127,7 @@ pub fn with_services(config: AppConfig, auth: RsAuth, services: Services) -> Rou
         telemetry: services.telemetry,
         commands: services.commands,
         releases: services.releases,
+        logs: services.logs,
         polls: Arc::default(),
     })
 }

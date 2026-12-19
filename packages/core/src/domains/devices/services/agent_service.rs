@@ -30,6 +30,8 @@ pub struct AgentService {
     commands: CommandService,
     /// Long poll wait in seconds, sent in the settings and held by the listener.
     wait: u32,
+    /// The hub stores logs (ADR-011): only then are agents asked for log sources.
+    logs: bool,
 }
 
 impl AgentService {
@@ -45,7 +47,14 @@ impl AgentService {
             clock,
             keys,
             wait,
+            logs: false,
         }
+    }
+
+    /// Asks agents for the log sources their owners share; off until a log store is configured.
+    #[must_use]
+    pub fn with_logs(self, logs: bool) -> Self {
+        Self { logs, ..self }
     }
 
     /// Long poll wait in seconds.
@@ -138,7 +147,7 @@ impl AgentService {
     }
 
     pub fn settings(&self, device: &Device) -> Settings {
-        device.wire_settings(self.keys.pins().accepted(), self.wait)
+        device.wire_settings(self.keys.pins().accepted(), self.wait, self.logs)
     }
 
     /// Stores the capabilities and local policy the agent reports after each start.
@@ -306,6 +315,8 @@ fn difference(before: &DevicePolicy, after: &DevicePolicy) -> serde_json::Value 
         "fieldsRemoved": missing(&before.fields, &after.fields, FieldId::id),
         "capabilitiesAllowed": missing(&after.capabilities, &before.capabilities, CapabilityId::id),
         "capabilitiesRemoved": missing(&before.capabilities, &after.capabilities, CapabilityId::id),
+        "pathsAllowed": after.paths.difference(&before.paths).collect::<Vec<_>>(),
+        "pathsRemoved": before.paths.difference(&after.paths).collect::<Vec<_>>(),
     })
 }
 
@@ -388,6 +399,7 @@ mod tests {
             unavailable: Default::default(),
             fields: BTreeSet::from([FieldId::Cpu, FieldId::Hosts]),
             capabilities: BTreeSet::from([CapabilityId::HostsEntries]),
+            ..Default::default()
         }
     }
 

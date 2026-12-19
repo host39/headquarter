@@ -19,13 +19,17 @@ pub use crate::domains::commands::{
 pub use crate::domains::devices::{
     ActivityFilter, ActivityQuery, AgentService, Announcement, Audit, AuditAction, Device,
     DeviceQuery, DeviceRepository, DeviceService, DeviceState, DeviceUpdate, Enroll, Enrollment,
-    EnrollmentToken, Expiry, Forget, History, HubKey, NewToken,
+    EnrollmentToken, Expiry, Forget, History, HubKey, LogKey, LogSettings, MAX_LOG_DAYS, NewToken,
+};
+pub use crate::domains::logs::{
+    Deletion, DeviceLogs, LogConfig, LogFilter, LogQuery, LogRepository, LogRequest, LogSelector,
+    LogService, LogStatus, LogStore, LogsIngested, StoredLine,
 };
 pub use crate::domains::releases::{KEEP, Release, ReleaseRepository, ReleaseService};
 pub use crate::domains::telemetry::{
-    Bucket, FieldChange, FieldState, Ingested, Overview, Point, RAW_WINDOW, Range, Reading, Series,
-    SharedCapability, SharedField, Sharing, SharingUpdate, Status, Stored, TelemetryRepository,
-    TelemetryService,
+    Bucket, FieldChange, FieldState, Ingested, LogChange, Overview, Point, RAW_WINDOW, Range,
+    Reading, Series, SharedCapability, SharedField, Sharing, SharingUpdate, Status, Stored,
+    TelemetryRepository, TelemetryService,
 };
 // Ports (interfaces implemented by adapters in other crates)
 pub use crate::ports::clock::{Clock, SystemClock};

@@ -14,13 +14,13 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use headquarter_api::config::AppConfig;
+use headquarter_api::config::{AppConfig, LogsConfig};
 use headquarter_api::helpers::limits::Network;
 use headquarter_api::{AppDependencies, create_app};
 use headquarter_core::testing::{FixedClock, MemoryDevices, MemoryHubKeys};
 use headquarter_core::{
-    Caller, CommandService, DeviceService, Enroll, Environment, Level, LogLevel, NewToken,
-    ReleaseService, TelemetryService,
+    Caller, CommandService, DeviceService, Enroll, Environment, Level, LogConfig, LogLevel,
+    LogService, NewToken, ReleaseService, TelemetryService,
 };
 use headquarter_database::{DbConfig, DbSsl};
 use headquarter_mcp::client::Server;
@@ -62,6 +62,7 @@ fn config() -> AppConfig {
         device_host: "127.0.0.1".to_owned(),
         device_port: 0,
         device_networks: Network::list(Network::PRIVATE).expect("valid"),
+        logs: LogsConfig::default(),
         db: DbConfig {
             host: "127.0.0.1".to_owned(),
             port: 1,
@@ -206,6 +207,13 @@ async fn world() -> World {
         devices,
         telemetry: TelemetryService::new(repository.clone(), repository.clone(), clock.clone(), 45),
         commands: CommandService::new(repository.clone(), clock.clone()),
+        logs: LogService::new(
+            repository.clone(),
+            repository.clone(),
+            None,
+            clock.clone(),
+            LogConfig::default(),
+        ),
         releases: ReleaseService::new(repository, clock, Keys::builtin()),
         polls: Arc::default(),
     });

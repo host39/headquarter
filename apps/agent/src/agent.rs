@@ -1,8 +1,9 @@
 //! The agent's loop ([ADR-008], "Transport"): one thread and one kept-alive connection. Each turn
 //! fetches settings when the hub says they changed, announces the capabilities once per run,
-//! collects a sample when one is due, sends results and buffered samples, and then long polls.
-//! The poll's wait ends when the next report is due, so the process sleeps in a socket read
-//! between reports and commands and has no timer of its own.
+//! collects a sample when one is due, reads new log lines when they are due, sends results,
+//! buffered samples and log lines, and then long polls. The poll's wait ends when the next report
+//! or log read is due, so the process sleeps in a socket read between them and has no timer of
+//! its own.
 //!
 //! The consent filter ([ADR-010], "Enforcement") lives here: the agent collects only fields in
 //! the intersection of its device policy and the owner policy it last received (nothing before it
@@ -20,11 +21,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use headquarter_protocol::limits::{
-    BODY_BYTES, MAX_RESULTS, POLL_BYTES, POLL_COMMANDS, TEXT_BYTES,
+    BODY_BYTES, LOG_LINES, MAX_RESULTS, POLL_BYTES, POLL_COMMANDS, TEXT_BYTES,
 };
 use headquarter_protocol::{
-    Action, Capabilities, Command, CommandResult, DevicePolicy, Keys, Outcome, Platform, Poll,
-    PollAnswer, Refusal, Report, Results, Rotate, Sample, Settings, State, paths,
+    Action, Capabilities, Command, CommandResult, DevicePolicy, Keys, Line, Logs, Outcome,
+    Platform, Poll, PollAnswer, Refusal, Report, Results, Rotate, Sample, Settings, State, paths,
 };
 #[cfg(feature = "update")]
 use headquarter_protocol::{Download, limits::ARTIFACT_BYTES};
@@ -55,6 +56,8 @@ const SEEN: usize = 1024;
 /// Time one release file may take to download.
 #[cfg(feature = "update")]
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// How often new log lines are read while a log source is shared.
+const LOG_EVERY: Duration = Duration::from_secs(60);
 /// A refusal by the hub is logged at most this often.
 const QUIET: Duration = Duration::from_secs(60 * 60);
 
@@ -105,7 +108,13 @@ pub struct Agent {
     settings_due: bool,
     announced: bool,
     report_at: Option<Instant>,
-    buffer: Buffer,
+    buffer: Buffer<Sample>,
+    /// Log lines waiting for the hub (#52).
+    logs: Buffer<Line>,
+    /// Lines dropped since the last batch reached the hub, because the log buffer was full.
+    dropped: u64,
+    /// When log lines are read next; `None` while no log source is shared.
+    logs_at: Option<Instant>,
     results: Vec<CommandResult>,
     seen: VecDeque<Uuid>,
     backoff: Backoff,
@@ -155,6 +164,9 @@ impl Agent {
         policy.validate(platform)?;
         Ok(Self {
             buffer: Buffer::new(config.buffer(platform)),
+            logs: Buffer::new(config.log_buffer(platform)),
+            dropped: 0,
+            logs_at: None,
             config,
             platform,
             store,
@@ -225,8 +237,10 @@ impl Agent {
                 self.announce()?;
             }
             self.collect();
+            self.read_logs();
             self.send_results()?;
             self.send_reports()?;
+            self.send_logs()?;
         }
         self.poll()
     }
@@ -387,9 +401,68 @@ impl Agent {
         }
     }
 
+    /// Reads new log lines when due, only from the sources both policies share. The buffer keeps
+    /// the newest lines: when it is full the oldest go and are counted for the hub (#52).
+    fn read_logs(&mut self) {
+        let effective = self.policy.effective(&self.saved.settings.policy);
+        let shared = effective.paths.len()
+            + effective
+                .fields
+                .iter()
+                .filter(|field| field.is_log())
+                .count();
+        let now_at = Instant::now();
+        if shared == 0 {
+            // Tails forget their positions, so sharing again starts at the end.
+            if self.logs_at.take().is_some() {
+                self.modules.read(&effective);
+            }
+            return;
+        }
+        if self.logs_at.is_some_and(|at| at > now_at) {
+            return;
+        }
+        self.logs_at = Some(now_at + LOG_EVERY);
+        let mut dropped = 0;
+        for line in self.modules.read(&effective) {
+            dropped += self.logs.push(line);
+        }
+        if dropped > 0 {
+            tracing::warn!(dropped, "agent.logs.buffer-full");
+            self.dropped = self
+                .dropped
+                .saturating_add(u64::try_from(dropped).unwrap_or(u64::MAX));
+        }
+    }
+
+    fn send_logs(&mut self) -> Result<(), Failure> {
+        while !self.logs.is_empty() {
+            let lines = self.logs.batch(BATCH_BYTES, LOG_LINES);
+            let count = lines.len();
+            let message = Logs {
+                lines,
+                dropped: self.dropped,
+                sent: now(),
+            };
+            match self.request(paths::LOGS, encode(&message), REQUEST_TIMEOUT) {
+                Ok(_) => {
+                    self.logs.remove(count);
+                    self.dropped = 0;
+                }
+                // The hub will never take these lines (a source it refuses, too large).
+                Err(failure) if matches!(failure.status(), Some(400 | 413)) => {
+                    tracing::warn!(count, error = %failure, "agent.logs.rejected");
+                    self.logs.remove(count);
+                }
+                Err(failure) => return Err(failure),
+            }
+        }
+        Ok(())
+    }
+
     fn send_reports(&mut self) -> Result<(), Failure> {
         while !self.buffer.is_empty() {
-            let samples = self.buffer.batch(BATCH_BYTES);
+            let samples = self.buffer.batch(BATCH_BYTES, usize::MAX);
             let count = samples.len();
             let report = Report {
                 samples,
@@ -436,9 +509,12 @@ impl Agent {
     /// The long poll, held until the hub's wait or the next report, whichever comes first.
     fn poll(&mut self) -> Result<Duration, Failure> {
         let hub_wait = self.saved.settings.wait;
-        let until_report = self
-            .report_at
-            .map(|at| at.saturating_duration_since(Instant::now()));
+        let now_at = Instant::now();
+        let until_report = [self.report_at, self.logs_at]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|at| at.saturating_duration_since(now_at));
         let own = until_report
             .map(|until| u32::try_from(until.as_secs() + 1).unwrap_or(u32::MAX))
             .filter(|own| *own < hub_wait);
@@ -754,6 +830,7 @@ mod tests {
         let config: Config = serde_json::from_value(config).expect("config");
         let modules = Modules {
             collectors: vec![Box::new(Health)],
+            tails: Vec::new(),
             actuators: vec![Box::new(Dns { result })],
         };
         let mut agent =
@@ -767,6 +844,7 @@ mod tests {
         Policy {
             fields: fields.iter().copied().collect(),
             capabilities: capabilities.iter().copied().collect(),
+            ..Default::default()
         }
     }
 
@@ -875,7 +953,7 @@ mod tests {
         let mut agent = enrolled(json!({}), owner(&[FieldId::Cpu], &[]), Ok(()));
         agent.report_at = Some(Instant::now());
         agent.collect();
-        let samples = agent.buffer.batch(usize::MAX);
+        let samples = agent.buffer.batch(usize::MAX, usize::MAX);
         assert_eq!(samples.len(), 1);
         assert_eq!(
             samples[0].values.keys().copied().collect::<Vec<_>>(),
@@ -893,6 +971,80 @@ mod tests {
         agent.report_at = Some(Instant::now());
         agent.collect();
         assert!(agent.buffer.is_empty());
+        fs_cleanup(&state(&agent));
+    }
+
+    /// Gives `count` logread lines per read, at error level, numbered from 0.
+    struct Burst {
+        count: usize,
+        reads: usize,
+    }
+
+    impl crate::modules::Tail for Burst {
+        fn fields(&self, _platform: Platform) -> Vec<FieldId> {
+            vec![FieldId::Logread]
+        }
+
+        fn read(&mut self, policy: &Policy, lines: &mut Vec<Line>) {
+            self.reads += 1;
+            if !policy.fields.contains(&FieldId::Logread) {
+                return;
+            }
+            for number in 0..self.count {
+                lines.push(Line {
+                    time: 1,
+                    level: headquarter_protocol::Level::Error,
+                    source: headquarter_protocol::Source::Logread,
+                    name: "dnsmasq".to_owned(),
+                    path: None,
+                    message: format!("line {number:04}"),
+                    extra: std::collections::BTreeMap::new(),
+                });
+            }
+            // A careless tail: a line of a source nobody shares.
+            lines.push(Line {
+                source: headquarter_protocol::Source::Journal,
+                ..lines[lines.len() - 1].clone()
+            });
+        }
+    }
+
+    #[test]
+    fn buffers_shared_log_lines_and_counts_what_it_drops() {
+        let mut agent = enrolled(
+            json!({ "log_buffer": 4096 }),
+            owner(&[FieldId::Logread], &[]),
+            Ok(()),
+        );
+        agent.modules.tails.push(Box::new(Burst {
+            count: 200,
+            reads: 0,
+        }));
+        agent.policy = agent.modules.policy(&agent.config, Platform::OpenWrt);
+        assert!(agent.policy.fields.contains(&FieldId::Logread));
+        agent.read_logs();
+        let lines = agent.logs.batch(usize::MAX, usize::MAX);
+        assert!(lines.len() < 200, "the 4 KiB buffer holds fewer lines");
+        assert_eq!(
+            lines.last().map(|line| line.message.as_str()),
+            Some("line 0199")
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.source == headquarter_protocol::Source::Logread)
+        );
+        assert_eq!(agent.dropped, 200 - lines.len() as u64);
+        assert!(agent.logs_at.is_some_and(|at| at > Instant::now()));
+        // Not due yet: nothing is read.
+        agent.read_logs();
+        assert_eq!(agent.logs.batch(usize::MAX, usize::MAX).len(), lines.len());
+        fs_cleanup(&state(&agent));
+
+        // The owner shares no log source: no read is scheduled.
+        let mut agent = enrolled(json!({}), owner(&[FieldId::Cpu], &[]), Ok(()));
+        agent.read_logs();
+        assert!(agent.logs_at.is_none() && agent.logs.is_empty());
         fs_cleanup(&state(&agent));
     }
 

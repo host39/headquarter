@@ -1,0 +1,163 @@
+//! Against a running VictoriaLogs started with `-delete.enable`, named by `VICTORIALOGS_TEST_URL`
+//! (for example `http://127.0.0.1:9428`). Ignored by default, and passes without checking anything
+//! when the variable is unset, so `make test-db` runs without VictoriaLogs:
+//! `VICTORIALOGS_TEST_URL=http://127.0.0.1:9428 cargo test -p headquarter-victorialogs --
+//! --ignored`. Each run uses a new device id, so runs do not meet.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use chrono::{TimeDelta, Utc};
+use headquarter_core::{LogFilter, LogKey, LogQuery, LogSelector, LogStore, StoredLine};
+use headquarter_protocol::{Level, Source};
+use headquarter_victorialogs::VictoriaLogs;
+use uuid::Uuid;
+
+fn store() -> Option<VictoriaLogs> {
+    let url = std::env::var("VICTORIALOGS_TEST_URL").ok()?;
+    Some(VictoriaLogs::new(&url).expect("address"))
+}
+
+fn line(device: Uuid, minutes: i64, level: Level, source: Source, message: &str) -> StoredLine {
+    StoredLine {
+        time: Utc::now() - TimeDelta::minutes(minutes),
+        device,
+        level,
+        source,
+        name: "sshd".to_owned(),
+        path: None,
+        message: message.to_owned(),
+        extra: BTreeMap::from([("pid".to_owned(), "42".to_owned())]),
+    }
+}
+
+fn query(device: Uuid, keys: Vec<LogKey>) -> LogQuery {
+    LogQuery {
+        device,
+        keys,
+        from: Utc::now() - TimeDelta::hours(1),
+        to: Utc::now() + TimeDelta::minutes(1),
+        minimum: Level::Debug,
+        search: None,
+        limit: 100,
+    }
+}
+
+/// Lines become searchable about a second after insertion, later on a busy machine: waits up to
+/// 15 seconds for `count` lines.
+async fn settle(store: &VictoriaLogs, query: &LogQuery, count: usize) -> Vec<StoredLine> {
+    for _ in 0..30 {
+        let lines = store.query(query).await.expect("query");
+        if lines.len() >= count {
+            return lines;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    store.query(query).await.expect("query")
+}
+
+#[tokio::test]
+#[ignore = "needs VictoriaLogs at VICTORIALOGS_TEST_URL"]
+async fn stores_queries_and_deletes() {
+    let Some(store) = store() else {
+        return;
+    };
+    let device = Uuid::now_v7();
+    let journal = LogKey::Source(Source::Journal);
+    let docker = LogKey::Source(Source::Docker);
+    store
+        .insert(&[
+            line(
+                device,
+                30,
+                Level::Info,
+                Source::Journal,
+                "Accepted \"publickey\" for john",
+            ),
+            line(device, 20, Level::Error, Source::Journal, "Disk full"),
+            line(device, 10, Level::Warning, Source::Docker, "restarting"),
+        ])
+        .await
+        .expect("insert");
+    let all = settle(
+        &store,
+        &query(device, vec![journal.clone(), docker.clone()]),
+        3,
+    )
+    .await;
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0].message, "restarting", "newest first");
+    assert_eq!(all[2].extra["pid"], "42");
+    assert_eq!(all[2].level, Level::Info);
+
+    let errors = store
+        .query(&LogQuery {
+            minimum: Level::Error,
+            ..query(device, vec![journal.clone(), docker.clone()])
+        })
+        .await
+        .expect("query");
+    assert_eq!(errors.len(), 1);
+    let quoted = store
+        .query(&LogQuery {
+            search: Some("\"PUBLICKEY\" for".to_owned()),
+            ..query(device, vec![journal.clone()])
+        })
+        .await
+        .expect("query");
+    assert_eq!(quoted.len(), 1, "case-insensitive phrase with quotes");
+    let other = store
+        .query(&query(Uuid::now_v7(), vec![journal.clone()]))
+        .await
+        .expect("query");
+    assert!(other.is_empty());
+    assert!(store.size().await.expect("size") > 0);
+    assert!(store.oldest().await.expect("oldest").is_some());
+
+    let task = store
+        .delete(&LogFilter {
+            before: None,
+            selectors: Some(vec![LogSelector {
+                device,
+                keys: Vec::new(),
+                except: vec![docker.clone()],
+            }]),
+        })
+        .await
+        .expect("delete");
+    wait(&store, &task).await;
+    let left = store
+        .query(&query(device, vec![journal, docker]))
+        .await
+        .expect("query");
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].source, Source::Docker);
+
+    let task = store
+        .delete(&LogFilter {
+            before: Some(Utc::now() - TimeDelta::minutes(5)),
+            selectors: Some(vec![LogSelector {
+                device,
+                keys: vec![LogKey::Source(Source::Docker)],
+                except: Vec::new(),
+            }]),
+        })
+        .await
+        .expect("delete");
+    wait(&store, &task).await;
+    let left = store
+        .query(&query(device, vec![LogKey::Source(Source::Docker)]))
+        .await
+        .expect("query");
+    assert!(left.is_empty(), "{left:?}");
+}
+
+async fn wait(store: &VictoriaLogs, task: &str) {
+    for _ in 0..50 {
+        if !store.running().await.expect("running").contains(task) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    panic!("deletion {task} still running");
+}

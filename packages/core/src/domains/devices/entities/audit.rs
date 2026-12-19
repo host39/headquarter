@@ -54,10 +54,14 @@ pub enum AuditAction {
     CommandNoResult,
     /// A waiting command lost its permission and was cancelled.
     CommandCancelled,
+    /// An administrator added a log file path; `details.pattern` names it.
+    LogPathAdded,
+    /// A log file path was removed, and its stored lines with it.
+    LogPathRemoved,
 }
 
 impl AuditAction {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 32] = [
         Self::TokenCreated,
         Self::TokenCancelled,
         Self::DeviceEnrolled,
@@ -88,6 +92,8 @@ impl AuditAction {
         Self::CommandExpired,
         Self::CommandNoResult,
         Self::CommandCancelled,
+        Self::LogPathAdded,
+        Self::LogPathRemoved,
     ];
 
     pub fn parse(id: &str) -> Option<Self> {
@@ -126,6 +132,8 @@ impl AuditAction {
             Self::CommandExpired => "command.expired",
             Self::CommandNoResult => "command.no-result",
             Self::CommandCancelled => "command.cancelled",
+            Self::LogPathAdded => "device.log-path-added",
+            Self::LogPathRemoved => "device.log-path-removed",
         }
     }
 }

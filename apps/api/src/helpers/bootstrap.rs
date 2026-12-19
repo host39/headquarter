@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use axum::Router;
 use headquarter_core::{
-    AgentService, BoxError, CommandService, DeviceService, ReleaseService, SystemClock,
-    TelemetryService,
+    AgentService, BoxError, CommandService, DeviceService, LogConfig, LogService, LogStore,
+    ReleaseService, SystemClock, TelemetryService,
 };
 use headquarter_database::operations::migrate;
 use headquarter_database::repositories::{SqlxDeviceRepository, SqlxTelemetryRepository};
@@ -18,6 +18,7 @@ use headquarter_middleware::{AuthConfig, RsAuth};
 use headquarter_protocol::Keys;
 use headquarter_protocol::limits::DEFAULT_WAIT;
 use headquarter_protocol::release::{MANIFEST, SIGNATURE};
+use headquarter_victorialogs::VictoriaLogs;
 use rustls::ServerConfig;
 
 use crate::config::AppConfig;
@@ -36,6 +37,7 @@ pub struct ApiContext {
     pub auth: RsAuth,
     pub devices: DeviceService,
     pub telemetry: TelemetryService,
+    pub logs: LogService,
     pub commands: CommandService,
 }
 
@@ -87,12 +89,35 @@ impl ApiContext {
         let tls = Arc::new(listener::tls(provider, keys.clone())?);
         let repository = Arc::new(SqlxDeviceRepository::new(db.clone()));
         let devices = DeviceService::new(repository.clone(), Arc::new(SystemClock), keys.clone());
+        // Logs are optional (ADR-011): only with a VictoriaLogs address.
+        let store = match &config.logs.url {
+            Some(url) => {
+                let store: Arc<dyn LogStore> = Arc::new(VictoriaLogs::new(url)?);
+                tracing::info!(url, "api.logs.enabled");
+                Some(store)
+            }
+            None => {
+                tracing::info!("api.logs.off");
+                None
+            }
+        };
+        let logs = LogService::new(
+            repository.clone(),
+            repository.clone(),
+            store,
+            Arc::new(SystemClock),
+            LogConfig {
+                days: config.logs.days,
+                cap: config.logs.cap,
+            },
+        );
         let agent = AgentService::new(
             repository.clone(),
             Arc::new(SystemClock),
             keys,
             DEFAULT_WAIT,
-        );
+        )
+        .with_logs(logs.enabled());
         let commands = CommandService::new(repository.clone(), Arc::new(SystemClock));
         let releases =
             ReleaseService::new(repository.clone(), Arc::new(SystemClock), Keys::builtin());
@@ -114,12 +139,19 @@ impl ApiContext {
             auth: auth.clone(),
             devices: devices.clone(),
             telemetry: telemetry.clone(),
+            logs: logs.clone(),
             commands: commands.clone(),
             releases: releases.clone(),
             polls: polls.clone(),
         });
-        let device_app =
-            create_device_app(agent, devices.clone(), telemetry.clone(), releases, polls);
+        let device_app = create_device_app(
+            agent,
+            devices.clone(),
+            telemetry.clone(),
+            releases,
+            logs.clone(),
+            polls,
+        );
 
         Ok(Self {
             config,
@@ -130,6 +162,7 @@ impl ApiContext {
             auth,
             devices,
             telemetry,
+            logs,
             commands,
         })
     }
@@ -184,6 +217,26 @@ pub async fn telemetry(telemetry: TelemetryService) {
         if runs.is_multiple_of(12) {
             cleanup("api.telemetry", telemetry.expire()).await;
         }
+        runs = runs.wrapping_add(1);
+    }
+}
+
+/// The log storage jobs of ADR-011 while the server runs, when logs are on: every 10 minutes the
+/// deletions sharing changes recorded and the size cap (oldest day first), and once a day the
+/// retention of each source.
+pub async fn logs(logs: LogService) {
+    if !logs.enabled() {
+        return;
+    }
+    let mut every = tokio::time::interval(Duration::from_secs(10 * 60));
+    let mut runs: u32 = 0;
+    loop {
+        every.tick().await;
+        cleanup("api.logs.deletions", logs.delete_pending()).await;
+        if runs.is_multiple_of(6 * 24) {
+            cleanup("api.logs.retention", logs.expire()).await;
+        }
+        cleanup("api.logs.cap", logs.cap()).await;
         runs = runs.wrapping_add(1);
     }
 }

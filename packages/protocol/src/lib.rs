@@ -3,6 +3,7 @@
 //! - [`messages`]: every request and answer body under `/agent/v{VERSION}`.
 //! - [`catalog`]: the field catalog and the write capabilities ([ADR-010]).
 //! - [`command`]: typed command arguments and their validation.
+//! - [`logs`]: log lines, levels, sources and log file patterns (#36).
 //! - [`policy`]: the device and owner policies and their intersection.
 //! - [`token`]: the enrollment token, key hashes and fingerprints ([ADR-009]).
 //! - [`certificate`]: the self-signed Ed25519 certificates both sides present ([ADR-009]).
@@ -21,6 +22,7 @@ pub mod command;
 pub mod error;
 mod ids;
 pub mod limits;
+pub mod logs;
 pub mod messages;
 pub mod paths;
 pub mod policy;
@@ -33,6 +35,7 @@ pub use crate::command::{
     Action, ArgumentError, DnsServers, HostChange, Network, RouteChange, Update,
 };
 pub use crate::error::Invalid;
+pub use crate::logs::{Level, Line, Logs, Source};
 pub use crate::messages::{
     Background, Bucket, Capabilities, Command, CommandResult, Download, Enroll, Enrolled, Outcome,
     Poll, PollAnswer, Refusal, Report, Results, Rotate, Sample, Settings, State, VersionMismatch,

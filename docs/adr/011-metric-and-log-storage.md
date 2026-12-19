@@ -67,6 +67,8 @@ Deleting whole days removes the oldest lines first, as decided; the cost is that
 
 **Memory** is capped with `-memory.allowedBytes` (the deployment guide gives a value for 1 GB boards), since VictoriaLogs otherwise sizes its caches from the machine's total memory.
 
+**As built (#36, 2026-12-19).** `VICTORIALOGS_URL` turns logs on; `LOGS_RETENTION_DAYS` sets the hub default and `LOGS_MAX_MB` the cap (an environment variable until Settings exists). Stream fields are `device` and `source` (`journal`, `docker`, `podman`, `logread` or `file`); `name`, `level`, `path`, `app` and the other extras are plain fields. Retention is chosen per log source and per file path (1 to 90 days). The compose service sets `-memory.allowedPercent=20` rather than a byte count, and its `-retention.maxDiskSpaceUsageBytes` backstop equals `LOGS_MAX_MB`, so VictoriaLogs drops whole days itself if the hub's job stops. Consent deletions go through the `log_deletions` table and are started and retried every 10 minutes; a device deletion records one for the whole device. Per-app retention (#46) is not built.
+
 ### Old and Low-Power Hardware
 
 The owner's requirement (2026-12-19) is that RAM, CPU and similar gauges are always shown as graphs over time, that the hub performs well, and that heavier features are optional so the whole stack runs on old or low-power machines. The minimal hub is the server binary and PostgreSQL. It keeps latest state, raw samples and hourly rollups, so CPU, memory, load, disk, temperature and battery charts work with no other service; the load estimate above leaves about a thousandfold margin on writes. Logs add VictoriaLogs and its memory, and the operator turns them on only when the machine has room. Every scheduled job named here (partitions, rollups, retention, log cap) is light enough to run on the minimal hub, and the deployment guide (#32) gives a low-power example with logs off and the smallest PostgreSQL settings.
@@ -206,7 +208,7 @@ If raw history ever must be kept for the full retention, or storage on small hub
 
 - Raspberry Pi hardware and SD cards for any engine.
 - VictoriaLogs and VictoriaMetrics memory under `-memory.allowedBytes` on a 1 GB board.
-- How quickly a VictoriaLogs delete task returns disk space, which the Settings cap relies on; #36 must measure it.
+- How quickly a VictoriaLogs delete task returns disk space on real data. #36 measured only synthetic lines on x86_64 (VictoriaLogs 1.56.0, 2026-12-19): 300,000 lines in 0.9 MB of storage were gone from `vl_data_size_bytes` within 3 seconds of the task.
 - Real journals instead of synthetic lines.
 
 ## Consequences

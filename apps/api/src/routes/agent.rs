@@ -26,13 +26,14 @@ use axum::routing::post;
 use axum::{Extension, Json, Router};
 use headquarter_contracts::ErrorResponse;
 use headquarter_core::{
-    AgentService, Device, DeviceService, DomainError, Enroll, ReleaseService, TelemetryService,
+    AgentService, Device, DeviceService, DomainError, Enroll, LogService, ReleaseService,
+    TelemetryService,
 };
 use headquarter_middleware::{HttpError, JsonBody, not_found, request_id, request_logger};
 use headquarter_protocol::limits::{BODY_BYTES, INFLATED_BYTES};
 use headquarter_protocol::{
-    Capabilities, Download, Enrolled, KeyHash, Poll, PollAnswer, Report, Results, Rotate, Settings,
-    VERSION, VersionMismatch, paths,
+    Capabilities, Download, Enrolled, KeyHash, Logs, Poll, PollAnswer, Report, Results, Rotate,
+    Settings, VERSION, VersionMismatch, paths,
 };
 use tower_http::decompression::RequestDecompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
@@ -60,6 +61,7 @@ pub struct AgentState {
     devices: DeviceService,
     telemetry: TelemetryService,
     releases: ReleaseService,
+    logs: LogService,
     polls: Arc<Polls>,
     requests: Arc<Buckets<KeyHash>>,
     enrollments: Arc<Buckets<IpAddr>>,
@@ -73,6 +75,7 @@ impl AgentState {
         devices: DeviceService,
         telemetry: TelemetryService,
         releases: ReleaseService,
+        logs: LogService,
         polls: Arc<Polls>,
     ) -> Self {
         // Online means a request within twice the wait plus 15 seconds (ADR-008).
@@ -83,6 +86,7 @@ impl AgentState {
             devices,
             telemetry,
             releases,
+            logs,
             polls,
             requests: Arc::new(Buckets::new(REQUESTS, REQUEST_EVERY)),
             enrollments: Arc::new(Buckets::new(ENROLLS, ENROLL_EVERY)),
@@ -100,6 +104,7 @@ pub fn router(state: AgentState) -> Router {
         .route(paths::SETTINGS, post(settings))
         .route(paths::CAPABILITIES, post(capabilities))
         .route(paths::REPORTS, post(reports))
+        .route(paths::LOGS, post(logs))
         .route(paths::RESULTS, post(results))
         .route(paths::ROTATE, post(rotate))
         .route(paths::UPDATE, post(update))
@@ -276,6 +281,33 @@ async fn reports(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Stores a batch of log lines within both policies (#36). Without a log store the lines are
+/// dropped: the agent was asked for no source, so only a batch sent before the change gets here.
+async fn logs(
+    State(state): State<AgentState>,
+    Extension(peer): Extension<Peer>,
+    JsonBody(message): JsonBody<Logs>,
+) -> Answer<StatusCode> {
+    let device = authenticate(&state, peer, None).await?;
+    let dropped = message.dropped;
+    let counts = state.logs.ingest(&device, message).await?;
+    tracing::debug!(
+        device = %device.id,
+        stored = counts.stored,
+        unshared = counts.unshared,
+        "api.agent.logs.stored"
+    );
+    if counts.out_of_range > 0 || dropped > 0 {
+        tracing::warn!(
+            device = %device.id,
+            out_of_range = counts.out_of_range,
+            dropped_on_device = dropped,
+            "api.agent.logs.dropped"
+        );
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Records command results. A result for a command the device was not sent, or one that already
 /// ended, is skipped and logged.
 async fn results(
@@ -381,9 +413,10 @@ mod tests {
     use axum::http::{HeaderMap, Request, StatusCode};
     use flate2::Compression;
     use flate2::write::GzEncoder;
-    use headquarter_core::testing::{FixedClock, MemoryDevices};
+    use headquarter_core::testing::{FixedClock, MemoryDevices, MemoryLogs};
     use headquarter_core::{
-        AgentService, Caller, DeviceService, HubKeys, Level, NewToken, TelemetryService,
+        AgentService, Caller, DeviceService, HubKeys, Level, LogConfig, LogService, NewToken,
+        TelemetryService,
     };
     use headquarter_protocol::{FieldId, KeyHash, Keys, Platform, Token, paths};
     use http_body_util::{BodyExt, Full};
@@ -417,6 +450,7 @@ mod tests {
         keys: Arc<HubKeyFiles>,
         devices: DeviceService,
         repository: Arc<MemoryDevices>,
+        log_store: Arc<MemoryLogs>,
         polls: Arc<Polls>,
         admin: Caller,
         directory: PathBuf,
@@ -440,9 +474,25 @@ mod tests {
         let agent = AgentService::new(repository.clone(), clock.clone(), keys.clone(), 1);
         let telemetry =
             TelemetryService::new(repository.clone(), repository.clone(), clock.clone(), 1);
-        let releases = ReleaseService::new(repository.clone(), clock, Keys::builtin());
+        let releases = ReleaseService::new(repository.clone(), clock.clone(), Keys::builtin());
+        let log_store = Arc::new(MemoryLogs::default());
+        let logs = LogService::new(
+            repository.clone(),
+            repository.clone(),
+            Some(log_store.clone()),
+            clock,
+            LogConfig::default(),
+        );
+        let agent = agent.with_logs(true);
         let polls = Arc::new(Polls::default());
-        let app = create_device_app(agent, devices.clone(), telemetry, releases, polls.clone());
+        let app = create_device_app(
+            agent,
+            devices.clone(),
+            telemetry,
+            releases,
+            logs,
+            polls.clone(),
+        );
         let tls = Arc::new(listener::tls(provider(), keys.clone()).expect("tls"));
         let socket = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = socket.local_addr().expect("address");
@@ -453,6 +503,7 @@ mod tests {
             keys,
             devices,
             repository,
+            log_store,
             polls,
             admin: Caller::Account {
                 id: Uuid::now_v7(),
@@ -762,6 +813,52 @@ mod tests {
         assert_eq!(held.await.expect("poll").status, StatusCode::FORBIDDEN);
         let revoked = agent.post(paths::POLL, &poll(1)).await;
         assert_eq!(revoked.status, StatusCode::FORBIDDEN);
+    }
+
+    /// #36: an active device's log lines from sources both policies allow are stored; a source
+    /// outside its own policy refuses the batch.
+    #[tokio::test]
+    async fn an_agent_sends_logs() {
+        let hub = start(Network::PRIVATE).await;
+        let identity = Identity::new();
+        let mut agent = Agent::connect(&hub, Some(&identity), hub.pin())
+            .await
+            .expect("connected");
+        let token = hub.token().await;
+        let mut message = enroll(&token);
+        message["policy"]["fields"] = json!(["health.cpu", "logs.logread"]);
+        let enrolled = agent.post(paths::ENROLL, &message).await;
+        assert_eq!(enrolled.status, StatusCode::OK, "{}", enrolled.body);
+        let id = device_id(&enrolled);
+        let line = |source: &str| {
+            json!({
+                "lines": [{ "time": 3, "level": "error", "source": source, "name": "dnsmasq", "message": "no address" }],
+                "dropped": 2,
+                "sent": 3,
+            })
+        };
+        let pending = agent.post(paths::LOGS, &line("logread")).await;
+        assert_eq!(pending.status, StatusCode::FORBIDDEN);
+        hub.devices.approve(&hub.admin, id).await.expect("approved");
+        let settings = agent
+            .send(json_request(paths::SETTINGS, Vec::new(), false))
+            .await
+            .expect("settings");
+        assert!(
+            settings.body["policy"]["fields"]
+                .as_array()
+                .expect("fields")
+                .contains(&json!("logs.logread")),
+            "{}",
+            settings.body
+        );
+        let stored = agent.post(paths::LOGS, &line("logread")).await;
+        assert_eq!(stored.status, StatusCode::NO_CONTENT);
+        let lines = hub.log_store.lines();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].message, "no address");
+        let ceiling = agent.post(paths::LOGS, &line("journal")).await;
+        assert_eq!(ceiling.status, StatusCode::BAD_REQUEST, "{}", ceiling.body);
     }
 
     #[tokio::test]

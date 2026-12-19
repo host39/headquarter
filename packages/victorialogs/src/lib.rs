@@ -1,0 +1,519 @@
+//! The hub's log store on VictoriaLogs ([ADR-011]): the core's [`LogStore`] over VictoriaLogs'
+//! HTTP API, plain HTTP on the compose network, where the service is never exposed.
+//!
+//! - Lines go to `/insert/jsonline` with `device` and `source` as stream fields, so every device
+//!   and source is its own stream; `name`, `level`, `path` and the extra fields are plain fields.
+//! - Reads use LogsQL at `/select/logsql/query`. Every value from a person or a device is quoted,
+//!   so it cannot change the query.
+//! - Deletions are VictoriaLogs tasks (`/delete/run_task`, `/delete/active_tasks`), which need the
+//!   service's `-delete.enable` flag.
+//! - The storage size is the sum of `vl_data_size_bytes` on `/metrics`.
+//!
+//! [ADR-011]: https://github.com/host39/headquarter/blob/main/docs/adr/011-metric-and-log-storage.md
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use chrono::{DateTime, SecondsFormat, Utc};
+use headquarter_core::{
+    DomainError, DomainResult, LogFilter, LogKey, LogQuery, LogSelector, LogStore, StoredLine,
+};
+use headquarter_protocol::{Level, Source};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{Method, Request, Uri};
+use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::rt::TokioExecutor;
+use url::Url;
+use url::form_urlencoded::Serializer;
+use uuid::Uuid;
+
+/// Time one request may take.
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Largest answer read: a query of 1,000 lines of 4 KiB with their fields fits.
+const ANSWER_BYTES: usize = 16 * 1024 * 1024;
+
+/// Fields VictoriaLogs adds or the hub stores itself; the rest of a line are its extra fields.
+const OWN: &[&str] = &[
+    "_time",
+    "_msg",
+    "_stream",
+    "_stream_id",
+    "device",
+    "source",
+    "name",
+    "level",
+    "path",
+];
+
+/// Why a VictoriaLogs address is unusable.
+#[derive(Debug, thiserror::Error)]
+#[error("victorialogs.address.invalid {0}")]
+pub struct AddressError(String);
+
+/// VictoriaLogs at one address.
+#[derive(Clone)]
+pub struct VictoriaLogs {
+    base: String,
+    client: Client<HttpConnector, Full<Bytes>>,
+}
+
+impl VictoriaLogs {
+    /// The store at `address`, such as `http://victorialogs:9428`. Plain HTTP only: the service
+    /// stays on the compose network.
+    pub fn new(address: &str) -> Result<Self, AddressError> {
+        let url = Url::parse(address)
+            .map_err(|error| AddressError(format!("{address} is not a URL: {error}")))?;
+        if url.scheme() != "http" || url.host_str().is_none() || url.query().is_some() {
+            return Err(AddressError(format!(
+                "{address} must be http://host:port, on the compose network"
+            )));
+        }
+        let mut connector = HttpConnector::new();
+        connector.set_connect_timeout(Some(Duration::from_secs(5)));
+        Ok(Self {
+            base: url.as_str().trim_end_matches('/').to_owned(),
+            client: Client::builder(TokioExecutor::new()).build(connector),
+        })
+    }
+
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        content_type: &str,
+        body: Vec<u8>,
+        key: &'static str,
+    ) -> DomainResult<Bytes> {
+        let uri: Uri = format!("{}{path}", self.base)
+            .parse()
+            .map_err(|error| DomainError::internal(key, error))?;
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(hyper::header::CONTENT_TYPE, content_type)
+            .body(Full::new(Bytes::from(body)))
+            .map_err(|error| DomainError::internal(key, error))?;
+        let response = tokio::time::timeout(TIMEOUT, async {
+            let response = self
+                .client
+                .request(request)
+                .await
+                .map_err(|error| DomainError::internal(key, error))?;
+            let status = response.status();
+            let body = Limited::new(response.into_body(), ANSWER_BYTES)
+                .collect()
+                .await
+                .map_err(|error| DomainError::internal(key, error))?
+                .to_bytes();
+            Ok::<_, DomainError>((status, body))
+        })
+        .await
+        .map_err(|_| DomainError::internal(key, "timed out"))??;
+        match response {
+            (status, body) if status.is_success() => Ok(body),
+            (status, body) => Err(DomainError::internal(
+                key,
+                format!(
+                    "{status}: {}",
+                    String::from_utf8_lossy(&body[..body.len().min(512)])
+                ),
+            )),
+        }
+    }
+
+    async fn select(
+        &self,
+        query: &str,
+        limit: Option<u32>,
+    ) -> DomainResult<Vec<serde_json::Value>> {
+        const KEY: &str = "victorialogs.query.failed";
+        let form = {
+            let mut form = Serializer::new(String::new());
+            form.append_pair("query", query);
+            if let Some(limit) = limit {
+                form.append_pair("limit", &limit.to_string());
+            }
+            form.finish()
+        };
+        let body = self
+            .call(
+                Method::POST,
+                "/select/logsql/query",
+                "application/x-www-form-urlencoded",
+                form.into_bytes(),
+                KEY,
+            )
+            .await?;
+        body.split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                serde_json::from_slice(line).map_err(|error| DomainError::internal(KEY, error))
+            })
+            .collect()
+    }
+}
+
+#[async_trait]
+impl LogStore for VictoriaLogs {
+    async fn insert(&self, lines: &[StoredLine]) -> DomainResult<()> {
+        const KEY: &str = "victorialogs.insert.failed";
+        let mut body = Vec::with_capacity(lines.len() * 256);
+        for line in lines {
+            serde_json::to_writer(&mut body, &document(line))
+                .map_err(|error| DomainError::internal(KEY, error))?;
+            body.push(b'\n');
+        }
+        self.call(
+            Method::POST,
+            "/insert/jsonline?_stream_fields=device,source&_msg_field=_msg&_time_field=_time",
+            "application/stream+json",
+            body,
+            KEY,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn query(&self, query: &LogQuery) -> DomainResult<Vec<StoredLine>> {
+        let mut lines: Vec<StoredLine> = self
+            .select(&search(query), Some(query.limit))
+            .await?
+            .into_iter()
+            .filter_map(line)
+            .collect();
+        lines.sort_by_key(|line| std::cmp::Reverse(line.time));
+        Ok(lines)
+    }
+
+    async fn delete(&self, filter: &LogFilter) -> DomainResult<String> {
+        const KEY: &str = "victorialogs.delete.failed";
+        let path = format!(
+            "/delete/run_task?{}",
+            Serializer::new(String::new())
+                .append_pair("filter", &logsql(filter))
+                .finish()
+        );
+        let body = self
+            .call(Method::POST, &path, "text/plain", Vec::new(), KEY)
+            .await?;
+        let answer: serde_json::Value =
+            serde_json::from_slice(&body).map_err(|error| DomainError::internal(KEY, error))?;
+        answer
+            .get("task_id")
+            .and_then(|task| match task {
+                serde_json::Value::String(task) => Some(task.clone()),
+                serde_json::Value::Number(task) => Some(task.to_string()),
+                _ => None,
+            })
+            .ok_or_else(|| DomainError::internal(KEY, "no task_id in the answer"))
+    }
+
+    async fn running(&self) -> DomainResult<BTreeSet<String>> {
+        const KEY: &str = "victorialogs.tasks.failed";
+        let body = self
+            .call(
+                Method::GET,
+                "/delete/active_tasks",
+                "text/plain",
+                Vec::new(),
+                KEY,
+            )
+            .await?;
+        let tasks: serde_json::Value =
+            serde_json::from_slice(&body).map_err(|error| DomainError::internal(KEY, error))?;
+        Ok(tasks
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|task| match task.get("task_id")? {
+                serde_json::Value::String(task) => Some(task.clone()),
+                serde_json::Value::Number(task) => Some(task.to_string()),
+                _ => None,
+            })
+            .collect())
+    }
+
+    async fn size(&self) -> DomainResult<u64> {
+        const KEY: &str = "victorialogs.size.failed";
+        let body = self
+            .call(Method::GET, "/metrics", "text/plain", Vec::new(), KEY)
+            .await?;
+        Ok(data_size(&String::from_utf8_lossy(&body)))
+    }
+
+    async fn oldest(&self) -> DomainResult<Option<DateTime<Utc>>> {
+        let rows = self.select("* | stats min(_time) as oldest", None).await?;
+        Ok(rows
+            .first()
+            .and_then(|row| row.get("oldest")?.as_str().map(str::to_owned))
+            .and_then(|oldest| DateTime::parse_from_rfc3339(&oldest).ok())
+            .map(|oldest| oldest.with_timezone(&Utc)))
+    }
+}
+
+/// The JSON document of one line.
+fn document(line: &StoredLine) -> serde_json::Value {
+    let mut document = serde_json::Map::new();
+    for (key, value) in &line.extra {
+        document.insert(key.clone(), value.clone().into());
+    }
+    document.insert(
+        "_time".to_owned(),
+        line.time
+            .to_rfc3339_opts(SecondsFormat::Millis, true)
+            .into(),
+    );
+    document.insert("_msg".to_owned(), line.message.clone().into());
+    document.insert("device".to_owned(), line.device.to_string().into());
+    document.insert("source".to_owned(), line.source.id().into());
+    document.insert("name".to_owned(), line.name.clone().into());
+    document.insert("level".to_owned(), line.level.id().into());
+    if let Some(path) = &line.path {
+        document.insert("path".to_owned(), path.clone().into());
+    }
+    serde_json::Value::Object(document)
+}
+
+/// A stored line from a query answer; `None` for one this hub did not write.
+fn line(row: serde_json::Value) -> Option<StoredLine> {
+    let row = row.as_object()?;
+    let text = |key: &str| row.get(key).and_then(serde_json::Value::as_str);
+    Some(StoredLine {
+        time: DateTime::parse_from_rfc3339(text("_time")?)
+            .ok()?
+            .with_timezone(&Utc),
+        device: Uuid::parse_str(text("device")?).ok()?,
+        level: Level::parse(text("level")?)?,
+        source: Source::parse(text("source")?)?,
+        name: text("name").unwrap_or_default().to_owned(),
+        path: text("path")
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned),
+        message: text("_msg").unwrap_or_default().to_owned(),
+        extra: row
+            .iter()
+            .filter(|(key, _)| !OWN.contains(&key.as_str()))
+            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+            .filter(|(_, value)| !value.is_empty())
+            .collect::<BTreeMap<_, _>>(),
+    })
+}
+
+/// The LogsQL of a read.
+fn search(query: &LogQuery) -> String {
+    let mut parts = vec![
+        format!("{{device={}}}", quote(&query.device.to_string())),
+        format!("_time:[{}, {})", time(query.from), time(query.to)),
+        format!(
+            "({})",
+            query.keys.iter().map(key).collect::<Vec<_>>().join(" OR ")
+        ),
+    ];
+    if query.minimum > Level::Debug {
+        let levels: Vec<String> = Level::ALL
+            .iter()
+            .filter(|level| **level >= query.minimum)
+            .map(|level| quote(level.id()))
+            .collect();
+        parts.push(format!("level:in({})", levels.join(", ")));
+    }
+    if let Some(search) = &query.search {
+        parts.push(format!("i({})", quote(search)));
+    }
+    parts.join(" ")
+}
+
+/// The LogsQL filter of a deletion.
+fn logsql(filter: &LogFilter) -> String {
+    let mut parts = Vec::new();
+    if let Some(before) = filter.before {
+        parts.push(format!("_time:<{}", time(before)));
+    }
+    if let Some(selectors) = &filter.selectors {
+        parts.push(format!(
+            "({})",
+            selectors
+                .iter()
+                .map(selector)
+                .collect::<Vec<_>>()
+                .join(" OR ")
+        ));
+    }
+    if parts.is_empty() {
+        "*".to_owned()
+    } else {
+        parts.join(" ")
+    }
+}
+
+fn selector(selector: &LogSelector) -> String {
+    let mut parts = vec![format!(
+        "{{device={}}}",
+        quote(&selector.device.to_string())
+    )];
+    if !selector.keys.is_empty() {
+        parts.push(format!(
+            "({})",
+            selector
+                .keys
+                .iter()
+                .map(key)
+                .collect::<Vec<_>>()
+                .join(" OR ")
+        ));
+    }
+    parts.extend(
+        selector
+            .except
+            .iter()
+            .map(|except| format!("-{}", key(except))),
+    );
+    format!("({})", parts.join(" "))
+}
+
+fn key(key: &LogKey) -> String {
+    match key {
+        LogKey::Source(source) => format!("source:={}", quote(source.id())),
+        LogKey::Path(path) => format!("path:={}", quote(path)),
+    }
+}
+
+/// A LogsQL double-quoted string: JSON escapes are valid Go string escapes.
+fn quote(value: &str) -> String {
+    serde_json::Value::String(value.to_owned()).to_string()
+}
+
+fn time(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// The sum of `vl_data_size_bytes` (stored lines and indexes) in a metrics page.
+fn data_size(metrics: &str) -> u64 {
+    metrics
+        .lines()
+        .filter(|line| {
+            line.starts_with("vl_data_size_bytes{") || line.starts_with("vl_data_size_bytes ")
+        })
+        .filter_map(|line| line.rsplit(' ').next()?.parse::<f64>().ok())
+        .map(|bytes| bytes.max(0.0) as u64)
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+
+    use super::*;
+
+    fn device() -> Uuid {
+        Uuid::parse_str("01900000-0000-7000-8000-000000000001").expect("uuid")
+    }
+
+    #[test]
+    fn quotes_every_value() {
+        assert_eq!(quote(r#"a"b\c"#), r#""a\"b\\c""#);
+        let filter = LogFilter {
+            before: None,
+            selectors: Some(vec![LogSelector {
+                device: device(),
+                keys: vec![LogKey::Path(r#"/var/log/x") OR *"#.to_owned())],
+                except: Vec::new(),
+            }]),
+        };
+        assert_eq!(
+            logsql(&filter),
+            r#"(({device="01900000-0000-7000-8000-000000000001"} (path:="/var/log/x\") OR *")))"#
+        );
+    }
+
+    #[test]
+    fn builds_retention_and_cap_filters() {
+        let before = Utc
+            .with_ymd_and_hms(2026, 12, 5, 0, 0, 0)
+            .single()
+            .expect("time");
+        let filter = LogFilter {
+            before: Some(before),
+            selectors: Some(vec![LogSelector {
+                device: device(),
+                keys: Vec::new(),
+                except: vec![LogKey::Source(Source::Journal)],
+            }]),
+        };
+        assert_eq!(
+            logsql(&filter),
+            r#"_time:<2026-12-05T00:00:00Z (({device="01900000-0000-7000-8000-000000000001"} -source:="journal"))"#
+        );
+        assert_eq!(
+            logsql(&LogFilter {
+                before: Some(before),
+                selectors: None
+            }),
+            "_time:<2026-12-05T00:00:00Z"
+        );
+        assert_eq!(logsql(&LogFilter::default()), "*");
+    }
+
+    #[test]
+    fn builds_reads() {
+        let from = Utc
+            .with_ymd_and_hms(2026, 12, 18, 0, 0, 0)
+            .single()
+            .expect("time");
+        let query = LogQuery {
+            device: device(),
+            keys: vec![
+                LogKey::Source(Source::Journal),
+                LogKey::Path("/var/log/nginx/*.log".to_owned()),
+            ],
+            from,
+            to: from + chrono::TimeDelta::days(1),
+            minimum: Level::Warning,
+            search: Some("failed password".to_owned()),
+            limit: 10,
+        };
+        assert_eq!(
+            search(&query),
+            r#"{device="01900000-0000-7000-8000-000000000001"} _time:[2026-12-18T00:00:00Z, 2026-12-19T00:00:00Z) (source:="journal" OR path:="/var/log/nginx/*.log") level:in("warning", "error") i("failed password")"#
+        );
+    }
+
+    #[test]
+    fn round_trips_a_line() {
+        let stored = StoredLine {
+            time: Utc
+                .with_ymd_and_hms(2026, 12, 18, 1, 2, 3)
+                .single()
+                .expect("time"),
+            device: device(),
+            level: Level::Error,
+            source: Source::File,
+            name: "/var/log/nginx/error.log".to_owned(),
+            path: Some("/var/log/nginx/*.log".to_owned()),
+            message: "upstream timed out".to_owned(),
+            extra: BTreeMap::from([("pid".to_owned(), "42".to_owned())]),
+        };
+        let mut row = document(&stored);
+        row["_stream"] = "{device=\"x\"}".into();
+        assert_eq!(line(row), Some(stored));
+    }
+
+    #[test]
+    fn sums_the_data_size() {
+        let metrics = "vl_data_size_bytes{type=\"storage\"} 1000\n\
+             vl_data_size_bytes{type=\"indexdb\"} 24\n\
+             vl_compressed_data_size_bytes{type=\"storage\"} 9\n";
+        assert_eq!(data_size(metrics), 1024);
+    }
+
+    #[test]
+    fn refuses_addresses_off_the_compose_network() {
+        assert!(VictoriaLogs::new("http://victorialogs:9428").is_ok());
+        assert!(VictoriaLogs::new("https://logs.example.com").is_err());
+        assert!(VictoriaLogs::new("victorialogs:9428").is_err());
+    }
+}

@@ -28,7 +28,7 @@ tracing = { workspace = true }
 uuid = { workspace = true, features = ["serde"] }
 
 [features]
-default = ["device", "health", "network", "apps", "containers", "router", "update"]
+default = ["device", "health", "network", "apps", "containers", "router", "logs", "update"]
 # Collector of the device fields: hostname, OS, kernel, model, uptime.
 device = []
 # Collector of CPU, memory, load, disk, temperature and battery from /proc and /sys (statvfs
@@ -44,6 +44,9 @@ containers = []
 # Collector of OpenWrt's DHCP leases, static hosts, routes, WireGuard peers (generic netlink) and
 # firewall zones, from UCI files, lease files and /proc/net. Reports nothing on plain Linux.
 router = []
+# Log sources (#36): the systemd journal through `journalctl`, OpenWrt's `logread`, files at
+# paths both policies list, and with `containers` the logs of Docker and Podman containers.
+logs = []
 # The `agent.update` capability and the root updater (`update-apply`): signed releases through the
 # hub, installed with dpkg, apk or a file replace, with a health gate and rollback (ADR-012).
 update = ["dep:rustix"]
