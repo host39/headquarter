@@ -11,7 +11,7 @@ That splits the project into two parts:
 1. **Headquarter (the hub).** The main machine where the web UI and API live and where all user interaction happens.
 2. **The agent (working name, final name TBD).** A small monitoring and management service installed on every device we want to manage. It connects back to Headquarter, reports data, and carries out actions on that device.
 
-```
+```text
                     ┌───────────────────────────────┐
                     │        Headquarter (hub)       │
                     │  Web UI · API · auth · storage │
@@ -32,7 +32,7 @@ The hub machine also runs an agent, so it is managed the same way as everything 
 ## Two kinds of users, two views
 
 | Role | What they see |
-|------|---------------|
+| ------ | --------------- |
 | **Administrator** | Every machine, every agent, every container and service, device health, and management actions (start/stop containers, manage router hosts, and so on). |
 | **Normal user** | Only the services available to them, as a portal of app tiles. They do not need to know which machine a service runs on. |
 
@@ -68,7 +68,7 @@ Its core job on every device:
 Not every device can do everything. The agent reports which capabilities it supports, and the UI only shows actions that make sense for that device.
 
 | Capability | Linux server | Raspberry Pi | OpenWrt router | Notes |
-|------------|:-:|:-:|:-:|-------|
+| ------------ | :-: | :-: | :-: | ------- |
 | System metrics (CPU, memory, disk, network, temps) | ✓ | ✓ | ✓ | Baseline for every agent |
 | Online / reachability and IP addresses | ✓ | ✓ | ✓ | Baseline for every agent |
 | Edit `/etc/hosts` | ✓ | ✓ | ✓ | |

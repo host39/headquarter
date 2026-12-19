@@ -6,15 +6,15 @@
 
 # Headquarter
 
-[![Status](https://img.shields.io/badge/status-planning-3D6782)](#roadmap)
-[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-lightgrey)](./LICENSE.md)
+[![Status](https://img.shields.io/badge/status-early%20development-3D6782)](#roadmap)
+[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-lightgrey)](./LICENSE)
 
 </div>
 
 **Headquarter (HQ)** is the central control plane for the homelab. Think of it as an office.com style portal for everything running at home: one place to launch your apps, manage your Docker containers, watch the health of every service, and get alerted when something goes wrong.
 
-> **Status:** Early planning. This README describes the vision and intended scope. Nothing below is implemented yet.
-
+> **Status:** Early development. The API workspace is in place from the shared template; the features below are not implemented yet.
+>
 > **Direction update:** Headquarter is expanding from managing a single machine to managing the whole network. A central hub (UI and API) plus a small agent installed on each device (servers, Raspberry Pis, routers, and so on), with device-specific capabilities and separate admin and user views. See [docs/multi-node-architecture.md](docs/multi-node-architecture.md).
 
 ---
@@ -31,6 +31,7 @@ A homelab grows fast. Services end up scattered across ports, hosts, and bookmar
 ## Core Features
 
 ### 1. App Launcher (the "portal")
+
 - Tile-based home page linking to every self-hosted service.
 - One grid of apps with their real icons, pinned apps first; no groups or categories.
 - Live status badge on each tile (up, degraded, down).
@@ -38,6 +39,7 @@ A homelab grows fast. Services end up scattered across ports, hosts, and bookmar
 - Access levels per app (Public, Signed-In Users, Managers, Administrators) and a signed-out page with the Public apps.
 
 ### 2. Docker Management
+
 - List containers across one or more Docker hosts.
 - Start, stop, restart, and remove containers.
 - View logs (live tail and history).
@@ -46,6 +48,7 @@ A homelab grows fast. Services end up scattered across ports, hosts, and bookmar
 - Basic Docker Compose stack awareness.
 
 ### 3. Service and Health Monitoring
+
 - Health checks for services (HTTP, TCP, ping, container health status).
 - Host metrics: CPU, memory, disk, network, temperatures.
 - Uptime history and response time graphs.
@@ -53,13 +56,14 @@ A homelab grows fast. Services end up scattered across ports, hosts, and bookmar
 - At-a-glance overview of the whole lab.
 
 ### 4. Alerting
+
 - Configurable rules (service down, disk above threshold, container restarting in a loop, certificate expiring, and similar).
 - Notification channels such as email, push, or chat webhooks.
 - Alert history, acknowledgement, and silencing.
 
 ## Planned Architecture (draft)
 
-```
+```text
                  ┌──────────────────────────┐
                  │      Headquarter UI       │
                  │ (portal, dashboards, ops) │
@@ -79,7 +83,7 @@ A homelab grows fast. Services end up scattered across ports, hosts, and bookmar
                                        channels
 ```
 
-Technology choices (frontend framework, backend language, datastore) are still open and will be documented here once decided.
+The hub API is Rust (axum) on PostgreSQL, from the shared template. The agent language and the client stack are still open (see the issues).
 
 ## Security Considerations
 
@@ -93,12 +97,12 @@ Headquarter will have control over the Docker socket, which is effectively root 
 
 ## Roadmap
 
-- [ ] Decide on tech stack
+- [ ] Decide on the agent stack
 - [ ] Design the hub and agent split (see [multi-node architecture](docs/multi-node-architecture.md))
 - [ ] Minimal agent: enrollment, heartbeat, system metrics
 - [ ] Admin view of all machines vs user view of available services
 - [ ] Capability modules per device type (Docker, systemd, OpenWrt router hosts)
-- [ ] Project scaffolding and local dev setup
+- [x] Project scaffolding and local dev setup
 - [ ] App launcher with static configuration
 - [ ] Docker host connection and container listing
 - [ ] Container actions (start, stop, restart, logs)
@@ -108,9 +112,84 @@ Headquarter will have control over the Docker socket, which is effectively root 
 - [ ] Authentication and roles
 - [ ] Deployment via Docker Compose
 
-## Getting Started
+## Development
 
-Setup instructions will be added once the initial code lands.
+Headquarter started from [Rust Initialization](https://github.com/atb00ker/template-rust-init): a Rust (axum) API on PostgreSQL with a clean, domain-driven structure. This phase builds the administration API and the device agents only; web and mobile clients come later. Shared agent rules and skills live in [DotMCP](https://github.com/atb00ker/dotmcp/blob/main/development/CLAUDE.md).
+
+### Prerequisites
+
+- Rust stable (see `rust-toolchain.toml`; rustup installs it on first build)
+- Node.js 22 (see `.nvmrc`) and pnpm 10 for Biome, markdownlint, the boundary check and Bruno
+- Docker (for the local Postgres database)
+- Make (optional, recommended)
+- Optional: [`watchexec`](https://github.com/watchexec/watchexec) (`cargo install --locked watchexec-cli`) to restart the API on change
+
+### Quick Start
+
+```bash
+make setup          # install, copy .env.local, start Postgres, migrate + seed
+make dev            # Postgres, API on :3000
+```
+
+The API applies pending PostgreSQL migrations before listening. For manual deployment, see [migration settings](./docs/deployment-container.md#migrations).
+
+`GET http://localhost:3000/health` answers when the API is up. The OpenAPI document is at <http://localhost:3000/doc> and Swagger UI at <http://localhost:3000/ui>.
+
+### Make Commands
+
+| Command | Description |
+| --- | --- |
+| `make install` | Install pnpm and Cargo dependencies |
+| `make update` | Update dependencies within semver ranges |
+| `make update-latest` | Update pnpm dependencies to latest stable; bump Cargo versions in `Cargo.toml` by hand |
+| `make setup` | Install, copy env, start DB, migrate, seed |
+| `make dev` | Start Postgres, then run the API |
+| `make migrate` | Apply migrations and optional readonly grants |
+| `make seed` | Apply local SQL seed files |
+| `make migrations` | Scaffold a migration pair (`name=create_widgets`) |
+| `make contracts` | Regenerate TypeScript bindings from the Rust contracts |
+| `pnpm db:stop` / `pnpm db:reset` | Stop or reset the Postgres container |
+| `make test` | Rust and TypeScript unit tests |
+| `make test-db` | Tests that need Postgres |
+| `make test-bruno` | Bruno API tests |
+| `make lint` | rustfmt, Clippy, Rust import paths, Biome, markdownlint |
+| `make format` | Auto-fix lint and format |
+| `make type-check` | `cargo check` + TypeScript across the workspace |
+| `make boundaries` | Enforce crate dependency rules |
+| `make check` | format + lint + type-check + test + boundaries |
+| `make ci` | Same checks without writes, plus contract drift |
+| `make build` | Release API binaries |
+| `make clean` | Wipe build output, dependencies, and the database volume |
+
+After `make update` or `make update-latest`, run `make check` to catch breaking changes.
+
+### Package Map
+
+| Path | Package | Responsibility |
+| --- | --- | --- |
+| `apps/api` | `headquarter-api` | axum HTTP server, composition root, OpenAPI routes and manual migration command |
+| `packages/core` | `headquarter-core` | Domain entities, services, ports, shared errors and types |
+| `packages/database` | `headquarter-database` | Postgres pool, env, migrations, seed, sqlx repositories |
+| `packages/middleware` | `headquarter-middleware` | CORS, auth guard (real authentication: rsauth, [ADR-005](./docs/adr/005-authentication-with-rsauth.md)), error handler, request id, request logger |
+| `packages/logger` | `headquarter-logger` | tracing subscriber (readable locally, JSON elsewhere) |
+| `packages/contracts` | `headquarter-contracts` + `@headquarter/contracts` | Shared DTOs: OpenAPI schemas, TypeScript bindings, Zod schemas |
+
+### Environment Variables
+
+See [docs/env.md](./docs/env.md) for the full reference. `make setup` copies `apps/api/.env.sample` to `apps/api/.env.local`.
+
+### Documentation
+
+- **Architecture**: [docs/adr/001-domain-driven-design.md](./docs/adr/001-domain-driven-design.md) (layering, dependency rules, adding a domain end to end)
+- **Rust backend stack**: [docs/adr/003-rust-backend-stack.md](./docs/adr/003-rust-backend-stack.md)
+- **Contracts and TypeScript bindings**: [docs/adr/004-contracts-and-type-sharing.md](./docs/adr/004-contracts-and-type-sharing.md)
+- **Migrations and seed**: [docs/adr/002-database-migrations-and-seed.md](./docs/adr/002-database-migrations-and-seed.md)
+- **Authentication**: [docs/adr/005-authentication-with-rsauth.md](./docs/adr/005-authentication-with-rsauth.md) (use rsauth, never hand-rolled auth)
+- **Environment variables**: [docs/env.md](./docs/env.md)
+- **OpenAPI / Swagger**: [docs/openapi.md](./docs/openapi.md)
+- [Deploy the API container](./docs/deployment-container.md) with PostgreSQL and a reverse proxy for TLS
+- **Shared conventions** (what flows from this template to other repos, and how): [docs/template/README.md](https://github.com/atb00ker/template-rust-init/blob/main/docs/template/README.md)
+- [Agent instructions](./CLAUDE.md) for local commands, hooks, path rules and the shared DotMCP working agreement
 
 ## Contributing
 
@@ -118,4 +197,4 @@ This is a personal homelab project. Ideas and issues are welcome in the issue tr
 
 ## License
 
-Headquarter is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). You may use, modify, and share it for noncommercial purposes. Commercial use is not permitted under this license.
+Headquarter is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may use, modify, and share it for noncommercial purposes. Commercial use is not permitted under this license.
