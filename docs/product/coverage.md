@@ -110,6 +110,8 @@ These requirements come from the design review and the design signed off on Dece
 | R63 | Device log buffers have a size cap for small routers | #52 (filed as a gap, see below) | Planned |
 | R64 | UI rules: title case, capitalised app names, dense desktop, pop-up create flows, no hint text | #10 (UI guide) | Later |
 | R65 | Administrators see where an app runs and its container's logs, recent and live; unmatched containers listed | #99; backend built ([apps.md](../apps.md)), screens in #40, #44 | Later |
+| R66 | Installing ZTNET optionally makes the Headquarter connection, and network status reaches Headquarter | #5, [ADR-006](../adr/006-shared-device-component-with-ztnet.md) (confirmed 2026-12-19), #105, host39/ztnet#27, host39/ztnet#28 | Planned |
+| R67 | The agent ZTNET installs collects system logs (journal, logread) as well as application logs | #36, host39/ztnet#27, host39/ztnet#28 | Planned |
 
 ## Gaps Filed
 
