@@ -20,6 +20,9 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `LOG_LEVEL` | No | `info` | `debug`, `info`, `warn`, or `error` |
 | `CORS_ALLOWED_ORIGINS` | No | none | Comma-separated hostnames (`app.example.com`) or suffixes (`.example.com`) browsers may call from. Localhost is always allowed in `local` |
 | `DEVICE_KEY_FILE` | No | `data/device-key.der` (`/data/device-key.der` in the container) | The hub's device listener key (Ed25519, PKCS#8 DER), created with mode `0600` on first start. Enrollment tokens carry its pin ([ADR-009](./adr/009-device-enrollment-identity-and-trust.md)); keep it out of the database backup and back it up separately |
+| `DEVICE_HOST` | No | `0.0.0.0` | Bind address of the device listener, which agents dial with mutual TLS, for example the VPN or LAN address ([device listener](./deployment-container.md#device-listener)) |
+| `DEVICE_PORT` | No | `3443` | Port of the device listener; must differ from `PORT` |
+| `DEVICE_NETWORKS` | No | loopback, private, shared (`100.64.0.0/10`), link-local and unique local ranges | Comma-separated CIDR ranges the device listener accepts connections from; others are closed before the TLS handshake. `0.0.0.0/0,::/0` accepts every address |
 | `AUTO_MIGRATE` | No | `true` | Apply pending migrations before listening. `false` requires [manually applied migrations](./deployment-container.md#migrations) and only verifies their history |
 | `DB_HOST` | Yes | none | Postgres host |
 | `DB_PORT` | Yes | none | Postgres port |

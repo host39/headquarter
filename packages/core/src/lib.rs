@@ -13,11 +13,13 @@ pub mod testing;
 
 // Domains
 pub use crate::domains::devices::{
-    Audit, AuditAction, Device, DeviceQuery, DeviceRepository, DeviceService, DeviceState,
-    DeviceUpdate, Enroll, Enrollment, EnrollmentToken, Expiry, NewToken,
+    AgentService, Announcement, Audit, AuditAction, Device, DeviceQuery, DeviceRepository,
+    DeviceService, DeviceState, DeviceUpdate, Enroll, Enrollment, EnrollmentToken, Expiry, HubKey,
+    NewToken,
 };
 // Ports (interfaces implemented by adapters in other crates)
 pub use crate::ports::clock::{Clock, SystemClock};
+pub use crate::ports::hub_keys::{HubKeys, Pins};
 pub use crate::ports::logger::LogLevel;
 // Shared errors and types
 pub use crate::shared::constants::DEFAULT_PAGE_SIZE;

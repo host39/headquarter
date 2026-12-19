@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Runs the Bruno collection against the API. Starts the API with `apps/api/.env.local` when it is
-# not already listening, and stops it afterwards.
+# Runs the Bruno collection against the API and its device listener. Starts the API with
+# `apps/api/.env.local` when it is not already listening, and stops it afterwards. The device
+# listener tests present a throwaway Ed25519 client certificate made here.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -39,5 +40,15 @@ if ! curl -sf "$BASE_URL/health" >/dev/null; then
   fi
 fi
 
+# A client certificate whose key no device holds. The hub's certificate is self-signed (agents
+# trust it by its pin), hence `--insecure`.
+openssl req -x509 -newkey ed25519 -nodes -days 1 -subj /CN=bruno \
+  -keyout "$RUN_DIR/agent.key" -out "$RUN_DIR/agent.crt" 2>/dev/null
+cat >"$RUN_DIR/client-certs.json" <<JSON
+{"enabled": true, "certs": [{"domain": "localhost:3443", "type": "cert",
+  "certFilePath": "$ROOT/$RUN_DIR/agent.crt", "keyFilePath": "$ROOT/$RUN_DIR/agent.key"}]}
+JSON
+
 cd apps/api/tests/bruno
-"$ROOT/node_modules/.bin/bru" run --env development
+"$ROOT/node_modules/.bin/bru" run --env development --insecure \
+  --client-cert-config "$ROOT/$RUN_DIR/client-certs.json"

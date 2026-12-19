@@ -15,6 +15,7 @@ fn every_route_is_under_the_versioned_prefix() {
         paths::CAPABILITIES,
         paths::REPORTS,
         paths::RESULTS,
+        paths::ROTATE,
     ] {
         let name = route
             .strip_prefix(paths::PREFIX)

@@ -4,6 +4,7 @@ use headquarter_core::DeviceService;
 use headquarter_database::DbPool;
 
 use crate::config::AppConfig;
+use crate::helpers::polls::Polls;
 
 /// Shared state handed to every handler via `State<AppState>`.
 #[derive(Clone)]
@@ -11,4 +12,6 @@ pub struct AppState {
     pub config: Arc<AppConfig>,
     pub db: DbPool,
     pub devices: DeviceService,
+    /// Held long polls of the device listener, woken when an administrator changes a device.
+    pub polls: Arc<Polls>,
 }

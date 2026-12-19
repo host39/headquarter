@@ -4,20 +4,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use headquarter_core::{BoxError, DeviceService, SystemClock};
+use headquarter_core::{AgentService, BoxError, DeviceService, SystemClock};
 use headquarter_database::operations::migrate;
 use headquarter_database::repositories::SqlxDeviceRepository;
 use headquarter_database::{DbPool, Env};
 use headquarter_logger::LoggerOptions;
 use headquarter_middleware::{AuthConfig, RsAuth};
+use headquarter_protocol::limits::DEFAULT_WAIT;
+use rustls::ServerConfig;
 
 use crate::config::AppConfig;
-use crate::helpers::device_key;
-use crate::{AppDependencies, create_app};
+use crate::helpers::hub_keys::HubKeyFiles;
+use crate::helpers::listener;
+use crate::helpers::polls::Polls;
+use crate::{AppDependencies, create_app, create_device_app};
 
 pub struct ApiContext {
     pub config: AppConfig,
     pub app: Router,
+    /// The device listener's app and TLS configuration.
+    pub device_app: Router,
+    pub tls: Arc<ServerConfig>,
     pub db: DbPool,
     pub auth: RsAuth,
     pub devices: DeviceService,
@@ -43,23 +50,32 @@ impl ApiContext {
             .config(auth_config)
             .build()
             .await?;
-        let pin = device_key::pin(&config.device_key_file)
-            .map_err(|error| format!("api.device-key.failed {error}"))?;
-        let devices = DeviceService::new(
-            Arc::new(SqlxDeviceRepository::new(db.clone())),
-            Arc::new(SystemClock),
-            pin,
+        // Device TLS uses aws-lc-rs with hybrid post-quantum key exchange; the provider is passed
+        // explicitly, never installed process-wide.
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let keys = Arc::new(
+            HubKeyFiles::open(&config.device_key_file, provider.clone())
+                .map_err(|error| format!("api.hub-key.failed {error}"))?,
         );
+        let tls = Arc::new(listener::tls(provider, keys.clone())?);
+        let repository = Arc::new(SqlxDeviceRepository::new(db.clone()));
+        let devices = DeviceService::new(repository.clone(), Arc::new(SystemClock), keys.clone());
+        let agent = AgentService::new(repository, Arc::new(SystemClock), keys, DEFAULT_WAIT);
+        let polls = Arc::new(Polls::default());
         let app = create_app(AppDependencies {
             config: config.clone(),
             db: db.clone(),
             auth: auth.clone(),
             devices: devices.clone(),
+            polls: polls.clone(),
         });
+        let device_app = create_device_app(agent, devices.clone(), polls);
 
         Ok(Self {
             config,
             app,
+            device_app,
+            tls,
             db,
             auth,
             devices,

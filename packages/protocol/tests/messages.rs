@@ -6,7 +6,8 @@ use std::fmt::Debug;
 use headquarter_protocol::{
     Action, Capabilities, CapabilityId, Command, CommandResult, DevicePolicy, DnsServers, Enroll,
     Enrolled, FieldId, HostChange, KeyHash, Outcome, Policy, Poll, PollAnswer, Refusal, Report,
-    Results, RouteChange, Sample, Secret, Settings, State, TokenId, Update, Value, VersionMismatch,
+    Results, Rotate, RouteChange, Sample, Secret, Settings, State, TokenId, Update, Value,
+    VersionMismatch,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -93,11 +94,33 @@ fn poll_answer() {
                 version: "0.2.0".to_owned(),
             }),
         )],
+        rotate: true,
     });
+    assert_eq!(json["rotate"], true);
     assert_eq!(json["commands"][0]["capability"], "agent.update");
     assert_eq!(
         json["commands"][0]["arguments"],
         json!({ "version": "0.2.0" })
+    );
+}
+
+#[test]
+fn poll_answer_without_rotate() {
+    let answer: PollAnswer =
+        serde_json::from_value(json!({ "state": "pending", "settings": 1, "commands": [] }))
+            .expect("rotate defaults to false");
+    assert!(!answer.rotate);
+}
+
+#[test]
+fn rotate() {
+    let json = round_trip(&Rotate {
+        key: KeyHash([1; 32]),
+        sent: 9,
+    });
+    assert_eq!(
+        json,
+        json!({ "key": KeyHash([1; 32]).to_string(), "sent": 9 })
     );
 }
 

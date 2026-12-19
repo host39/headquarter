@@ -30,7 +30,7 @@ pub use crate::command::{
 pub use crate::error::Invalid;
 pub use crate::messages::{
     Capabilities, Command, CommandResult, Enroll, Enrolled, Outcome, Poll, PollAnswer, Refusal,
-    Report, Results, Sample, Settings, State, VersionMismatch,
+    Report, Results, Rotate, Sample, Settings, State, VersionMismatch,
 };
 pub use crate::policy::{DevicePolicy, Policy};
 pub use crate::token::{KeyHash, Secret, Token, TokenId};

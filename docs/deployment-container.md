@@ -26,6 +26,21 @@ On first start the server creates the device listener key at `/data/device-key.d
 
 Run the probe once the server logs `api.server.listening`. Terminate TLS at the proxy and forward requests to `http://127.0.0.1:3000`. For a proxy in Docker, use a shared private network and forward to `http://headquarter-api:3000` without publishing the port. Keep the API off the public network.
 
+## Device Listener
+
+Agents connect to a second port, `3443` by default (`DEVICE_HOST`, `DEVICE_PORT`), with mutual TLS ([ADR-009](./adr/009-device-enrollment-identity-and-trust.md)). The hub terminates this TLS itself: an agent trusts the hub only by the pin of the device listener key, and the hub knows each device by its client certificate. An HTTPS reverse proxy cannot sit in front of it. Publish the port directly, or forward raw TCP (nginx `stream`, HAProxy `mode tcp`, a Traefik TCP router with TLS passthrough).
+
+```bash
+docker run -d --name headquarter-api --read-only \
+  --env-file /etc/headquarter/api.env \
+  -v headquarter-data:/data \
+  -p 127.0.0.1:3000:3000 -p 10.8.0.1:3443:3443 headquarter-api
+```
+
+Bind the published port to the VPN or LAN address the devices use. The listener also closes connections from outside `DEVICE_NETWORKS` (private ranges by default) before the handshake. Docker's default iptables forwarding keeps the client address for published ports, so the check sees the device's address; a TCP proxy in front must preserve it too, or every device appears to come from the proxy.
+
+To rotate the device listener key, call `POST /api/v1/hub-key/rotation`. Agents fetch the next key's pin with their settings; `GET /api/v1/hub-key` lists the devices that have not yet. `POST /api/v1/hub-key/rotation/complete` switches the listener to the new key without a restart, and those devices must enroll again. After a key leak, start and complete at once. The rotation keeps the next key at `/data/device-key.der.next` until it completes, so keep `/data` writable.
+
 ## Migrations
 
 By default (`AUTO_MIGRATE=true`), startup applies pending [migrations](./adr/002-database-migrations-and-seed.md) under a PostgreSQL advisory lock before binding the HTTP port. The database account needs schema migration privileges. Back up persistent data before upgrading. Startup never seeds data or changes roles.

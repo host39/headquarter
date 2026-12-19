@@ -11,6 +11,7 @@ import type { DeviceState } from "@contracts/generated/DeviceState";
 import type { EnrollmentTokenDto } from "@contracts/generated/EnrollmentTokenDto";
 import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
+import type { HubKeyDto } from "@contracts/generated/HubKeyDto";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { RootResponse } from "@contracts/generated/RootResponse";
 import type { TokenExpiry } from "@contracts/generated/TokenExpiry";
@@ -28,6 +29,7 @@ export type { DeviceState } from "@contracts/generated/DeviceState";
 export type { EnrollmentTokenDto } from "@contracts/generated/EnrollmentTokenDto";
 export type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 export type { HealthResponse } from "@contracts/generated/HealthResponse";
+export type { HubKeyDto } from "@contracts/generated/HubKeyDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { RootResponse } from "@contracts/generated/RootResponse";
@@ -118,6 +120,8 @@ export const deviceDetailsSchema = z.object({
   agentVersion: z.string(),
   address: z.string().nullable(),
   fingerprint: z.string(),
+  keyRotationRequestedAt: z.iso.datetime({ offset: true }).nullable(),
+  keyConflictAt: z.iso.datetime({ offset: true }).nullable(),
 }) satisfies z.ZodType<DeviceDetailsDto>;
 
 export const deviceSchema = z.object({
@@ -135,6 +139,14 @@ export const deviceSchema = z.object({
   archivedAt: z.iso.datetime({ offset: true }).nullable(),
   details: deviceDetailsSchema.nullable(),
 }) satisfies z.ZodType<DeviceDto>;
+
+export const hubKeySchema = z.object({
+  pin: z.string(),
+  fingerprint: z.string(),
+  nextPin: z.string().nullable(),
+  nextFingerprint: z.string().nullable(),
+  behind: z.array(z.uuid()),
+}) satisfies z.ZodType<HubKeyDto>;
 
 export const updateDeviceRequestSchema = z.strictObject({
   name: z.string().optional(),

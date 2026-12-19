@@ -1,5 +1,6 @@
 -- create_devices: apply. Order columns per .claude/rules/postgres-column-alignment.md.
--- Devices, their enrollment tokens and the audit log (ADR-009, ADR-010).
+-- Devices, their enrollment tokens and the audit log (ADR-009, ADR-010). The settings columns
+-- are written only by the agent's requests and by hub key rotations, never by full-row updates.
 
 CREATE TABLE devices (
   created_at    timestamptz NOT NULL,
@@ -8,6 +9,13 @@ CREATE TABLE devices (
   approved_at   timestamptz,
   -- When the device was rejected or revoked.
   archived_at   timestamptz,
+  -- When an administrator asked for a new device key, until the agent switches to it.
+  rotation_requested_at timestamptz,
+  -- When the hub saw the key used from two addresses in turn; a mark, never a revocation.
+  key_conflict_at timestamptz,
+  -- The version of the agent's settings, and the version the agent last said it holds.
+  settings_version bigint   NOT NULL CHECK (settings_version > 0),
+  settings_seen bigint      NOT NULL CHECK (settings_seen >= 0),
   revision      integer     NOT NULL,
   id            uuid        PRIMARY KEY,
   -- Cleared when the owner's account is deleted, until an administrator assigns a new owner.
@@ -24,7 +32,15 @@ CREATE TABLE devices (
   key_algorithm text        NOT NULL DEFAULT 'ed25519' CHECK (key_algorithm = 'ed25519'),
   -- SHA-256 of the device key's Subject Public Key Info.
   key_hash      bytea       NOT NULL UNIQUE CHECK (octet_length(key_hash) = 32),
+  -- The key the agent announced during a rotation; it becomes key_hash on its first use.
+  next_key_hash bytea       UNIQUE CHECK (octet_length(next_key_hash) = 32),
+  -- Capability ids the agent build supports.
+  supported     text[]      NOT NULL,
+  -- The agent's local policy (the ceiling) and the owner policy, as protocol JSON (ADR-010).
+  device_policy jsonb       NOT NULL,
+  owner_policy  jsonb       NOT NULL,
   CHECK (replaces IS NULL OR state = 'pending'),
+  CHECK (next_key_hash IS NULL OR rotation_requested_at IS NOT NULL),
   CHECK ((archived_at IS NOT NULL) = (state IN ('rejected', 'revoked')))
 );
 

@@ -1,0 +1,672 @@
+//! What an enrolled agent may do on the device listener (ADR-008, ADR-009, ADR-010).
+//!
+//! The listener names the device by the key hash of its TLS client certificate, never by a field
+//! in the body. Every request reloads the device, so a rejected or revoked device is refused at
+//! once. A pending device may only poll and fetch its settings.
+
+use std::sync::Arc;
+
+use headquarter_protocol::{
+    Capabilities, Enrolled, KeyHash, PollAnswer, Report, Results, Rotate, Sample, Settings,
+};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::domains::devices::entities::{Audit, AuditAction, Device, DeviceState};
+use crate::domains::devices::repositories::{Announcement, DeviceRepository};
+use crate::domains::devices::services::device_service::changed;
+use crate::ports::clock::Clock;
+use crate::ports::hub_keys::HubKeys;
+use crate::shared::errors::{DomainError, DomainResult};
+
+#[derive(Clone)]
+pub struct AgentService {
+    devices: Arc<dyn DeviceRepository>,
+    clock: Arc<dyn Clock>,
+    keys: Arc<dyn HubKeys>,
+    /// Long poll wait in seconds, sent in the settings and held by the listener.
+    wait: u32,
+}
+
+impl AgentService {
+    pub fn new(
+        devices: Arc<dyn DeviceRepository>,
+        clock: Arc<dyn Clock>,
+        keys: Arc<dyn HubKeys>,
+        wait: u32,
+    ) -> Self {
+        Self {
+            devices,
+            clock,
+            keys,
+            wait,
+        }
+    }
+
+    /// Long poll wait in seconds.
+    pub fn wait(&self) -> u32 {
+        self.wait
+    }
+
+    /// The device for the key of a TLS client certificate, after recording the request. `None`
+    /// when no device holds the key: only Enroll accepts such a key. The first request with a
+    /// key the agent announced makes it the device key and retires the old one. `settings` is the
+    /// version a poll says the agent holds.
+    pub async fn authenticate(
+        &self,
+        key: KeyHash,
+        address: Option<String>,
+        settings: Option<u64>,
+    ) -> DomainResult<Option<Device>> {
+        let Some(mut device) = self.devices.by_key(key).await? else {
+            return Ok(None);
+        };
+        refuse_archived(&device)?;
+        let now = self.clock.now();
+        if device.key != key
+            && let Some(promoted) = device.clone().promote(now)
+        {
+            let audit = Audit::new(
+                now,
+                None,
+                Some(device.id),
+                AuditAction::KeyRotated,
+                json!({
+                    "fingerprint": promoted.key.fingerprint(),
+                    "previousFingerprint": device.key.fingerprint(),
+                }),
+            );
+            if !self.devices.promote(&promoted, device.key, &audit).await? {
+                return Err(changed());
+            }
+            device = promoted;
+        }
+        self.devices
+            .seen(device.id, now, address.as_deref(), settings)
+            .await?;
+        device.last_seen_at = now;
+        device.address = address;
+        if let Some(settings) = settings {
+            device.settings_seen = settings;
+        }
+        Ok(Some(device))
+    }
+
+    /// The device again, for a held poll that woke up: refused once it is rejected, revoked or
+    /// deleted.
+    pub async fn reload(&self, id: Uuid) -> DomainResult<Device> {
+        let device = self.devices.get(id).await?.ok_or_else(archived)?;
+        refuse_archived(&device)?;
+        Ok(device)
+    }
+
+    /// The answer to Enroll.
+    pub fn enrolled(&self, device: &Device) -> DomainResult<Enrolled> {
+        Ok(Enrolled {
+            device: device.id,
+            state: device.wire_state().ok_or_else(archived)?,
+            settings: self.settings(device),
+        })
+    }
+
+    /// The answer to a poll from an agent that holds settings version `held`, and whether it
+    /// should go out at once instead of after the wait.
+    pub fn answer(&self, device: &Device, held: u64) -> DomainResult<(PollAnswer, bool)> {
+        let answer = PollAnswer {
+            state: device.wire_state().ok_or_else(archived)?,
+            settings: device.settings,
+            // Commands arrive with #8.
+            commands: Vec::new(),
+            rotate: device.rotation_due(),
+        };
+        let ready = answer.settings != held || answer.rotate;
+        Ok((answer, ready))
+    }
+
+    pub fn settings(&self, device: &Device) -> Settings {
+        device.wire_settings(self.keys.pins().accepted(), self.wait)
+    }
+
+    /// Stores the capabilities and local policy the agent reports after each start.
+    pub async fn capabilities(&self, device: Device, message: Capabilities) -> DomainResult<()> {
+        active(&device)?;
+        message
+            .validate(device.platform)
+            .map_err(|error| DomainError::validation(error.to_string()))?;
+        if device.agent == message.agent
+            && device.supported == message.supported
+            && device.device_policy == message.policy
+        {
+            return Ok(());
+        }
+        let device = Device {
+            agent: message.agent,
+            supported: message.supported,
+            device_policy: message.policy,
+            ..device.changed(self.clock.now())
+        };
+        if self.devices.update(&device, &[]).await? {
+            Ok(())
+        } else {
+            Err(changed())
+        }
+    }
+
+    /// Checks a report and returns the values the owner shares. A field outside the device
+    /// policy means the agent broke its own ceiling, so the whole report is refused. A field the
+    /// owner stopped sharing is dropped, since the agent may not have fetched that change yet.
+    pub fn report(&self, device: &Device, report: Report) -> DomainResult<Vec<Sample>> {
+        active(device)?;
+        report
+            .validate()
+            .map_err(|error| DomainError::validation(error.to_string()))?;
+        if let Some(field) = report
+            .samples
+            .iter()
+            .flat_map(|sample| sample.values.keys())
+            .find(|field| !device.device_policy.fields.contains(field))
+        {
+            return Err(DomainError::validation(format!(
+                "Field {field} is off in the device policy."
+            ))
+            .with_field("samples"));
+        }
+        let shared = device.effective().fields;
+        Ok(report
+            .samples
+            .into_iter()
+            .map(|mut sample| {
+                sample.values.retain(|field, _| shared.contains(field));
+                sample
+            })
+            .filter(|sample| !sample.values.is_empty())
+            .collect())
+    }
+
+    /// Checks command results. The hub sends no commands before #8, which records them.
+    pub fn results(&self, device: &Device, results: &Results) -> DomainResult<()> {
+        active(device)?;
+        results
+            .validate()
+            .map_err(|error| DomainError::validation(error.to_string()))
+    }
+
+    /// Records the next key the agent generated after an administrator asked for one.
+    pub async fn rotate(&self, device: Device, message: Rotate) -> DomainResult<()> {
+        active(&device)?;
+        if device.rotation_requested_at.is_none() {
+            return Err(DomainError::business_rule(
+                "No key rotation was requested for this device.",
+                "ROTATION_NOT_REQUESTED",
+            ));
+        }
+        if message.key == device.key {
+            return Err(
+                DomainError::validation("The next key must be a new key.").with_field("key")
+            );
+        }
+        let now = self.clock.now();
+        let device = Device {
+            next_key: Some(message.key),
+            ..device.changed(now)
+        };
+        let audit = Audit::new(
+            now,
+            None,
+            Some(device.id),
+            AuditAction::KeyAnnounced,
+            json!({ "fingerprint": message.key.fingerprint() }),
+        );
+        match self.devices.announce(&device, &audit).await? {
+            Announcement::Stored => Ok(()),
+            Announcement::Changed => Err(changed()),
+            Announcement::KeyKnown => Err(DomainError::business_rule(
+                "This device key is already known. Generate a new key.",
+                "KEY_KNOWN",
+            )),
+        }
+    }
+
+    /// Marks a device whose key was used from two addresses in turn (ADR-009, "Compromised
+    /// Device"). The device keeps working; an administrator decides. A device marked already, or
+    /// changed meanwhile, is left as it is.
+    pub async fn conflict(&self, device: Device, addresses: [&str; 2]) -> DomainResult<()> {
+        if device.key_conflict_at.is_some() {
+            return Ok(());
+        }
+        let now = self.clock.now();
+        let audit = Audit::new(
+            now,
+            None,
+            Some(device.id),
+            AuditAction::KeyConflict,
+            json!({
+                "fingerprint": device.key.fingerprint(),
+                "addresses": addresses,
+            }),
+        );
+        let device = Device {
+            key_conflict_at: Some(now),
+            ..device.changed(now)
+        };
+        self.devices.update(&device, &[audit]).await?;
+        Ok(())
+    }
+}
+
+fn refuse_archived(device: &Device) -> DomainResult<()> {
+    if device.state.archived() {
+        Err(archived())
+    } else {
+        Ok(())
+    }
+}
+
+fn archived() -> DomainError {
+    DomainError::forbidden("This device was rejected or revoked. Enroll it again with a new token.")
+}
+
+fn active(device: &Device) -> DomainResult<()> {
+    match device.state {
+        DeviceState::Active => Ok(()),
+        DeviceState::Pending => Err(DomainError::forbidden(
+            "The device is waiting for an administrator's approval.",
+        )),
+        DeviceState::Rejected | DeviceState::Revoked => Err(archived()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use chrono::TimeDelta;
+    use headquarter_protocol::{
+        CapabilityId, CommandResult, DevicePolicy, FieldId, Outcome, Platform, Token, Value,
+    };
+
+    use super::*;
+    use crate::domains::devices::services::device_service::{DeviceService, Enroll, NewToken};
+    use crate::shared::types::{Caller, Level};
+    use crate::testing::{FixedClock, MemoryDevices, MemoryHubKeys};
+
+    const PIN: KeyHash = KeyHash([3; 32]);
+
+    struct Setup {
+        agent: AgentService,
+        admin_service: DeviceService,
+        repository: Arc<MemoryDevices>,
+        clock: Arc<FixedClock>,
+        keys: Arc<MemoryHubKeys>,
+        admin: Caller,
+    }
+
+    fn setup() -> Setup {
+        let repository = Arc::new(MemoryDevices::default());
+        let clock = Arc::new(FixedClock::new());
+        let keys = Arc::new(MemoryHubKeys::new(PIN));
+        Setup {
+            agent: AgentService::new(repository.clone(), clock.clone(), keys.clone(), 45),
+            admin_service: DeviceService::new(repository.clone(), clock.clone(), keys.clone()),
+            repository,
+            clock,
+            keys,
+            admin: Caller::Account {
+                id: Uuid::now_v7(),
+                level: Level::Administrator,
+            },
+        }
+    }
+
+    fn policy() -> DevicePolicy {
+        DevicePolicy {
+            read_only: false,
+            fields: BTreeSet::from([FieldId::Cpu, FieldId::Hosts]),
+            capabilities: BTreeSet::from([CapabilityId::HostsEntries]),
+        }
+    }
+
+    impl Setup {
+        /// A device enrolled with key `key` through a token owned by someone else, so Personal
+        /// fields such as `router.hosts` start unshared.
+        async fn device(&self, key: u8, approve: bool) -> Device {
+            let (token, _): (Token, _) = self
+                .admin_service
+                .create_token(
+                    &self.admin,
+                    NewToken {
+                        name: Some("Router".to_owned()),
+                        platform: Some(Platform::OpenWrt),
+                        owner: Some(Uuid::now_v7()),
+                        ..NewToken::default()
+                    },
+                )
+                .await
+                .expect("token");
+            let device = self
+                .admin_service
+                .enroll(Enroll {
+                    message: headquarter_protocol::Enroll {
+                        token: token.id,
+                        secret: token.secret,
+                        platform: Platform::OpenWrt,
+                        hostname: "OpenWrt".to_owned(),
+                        agent: "0.1.0".to_owned(),
+                        supported: BTreeSet::from([CapabilityId::HostsEntries]),
+                        policy: policy(),
+                        sent: 0,
+                    },
+                    key: KeyHash([key; 32]),
+                    address: Some("192.168.1.2".to_owned()),
+                })
+                .await
+                .expect("enrolled");
+            if approve {
+                self.admin_service
+                    .approve(&self.admin, device.id)
+                    .await
+                    .expect("approved")
+            } else {
+                device
+            }
+        }
+
+        async fn login(&self, key: u8) -> DomainResult<Option<Device>> {
+            self.agent
+                .authenticate(KeyHash([key; 32]), Some("192.168.1.2".to_owned()), None)
+                .await
+        }
+
+        fn actions(&self) -> Vec<&'static str> {
+            self.repository
+                .audit()
+                .iter()
+                .map(|entry| entry.action.id())
+                .collect()
+        }
+    }
+
+    fn report(fields: &[FieldId]) -> Report {
+        Report {
+            samples: vec![Sample {
+                time: 1,
+                values: fields
+                    .iter()
+                    .map(|field| {
+                        let value = match field {
+                            FieldId::Hosts => Value::Records(vec![BTreeMap::from([(
+                                "name".to_owned(),
+                                "nas".to_owned(),
+                            )])]),
+                            _ => Value::Number(12.0),
+                        };
+                        (*field, value)
+                    })
+                    .collect(),
+            }],
+            sent: 2,
+        }
+    }
+
+    #[tokio::test]
+    async fn knows_devices_by_key_and_records_each_request() {
+        let setup = setup();
+        assert_eq!(setup.login(9).await.expect("lookup"), None);
+        let device = setup.device(1, true).await;
+        setup.clock.advance(TimeDelta::seconds(30));
+        let seen = setup
+            .agent
+            .authenticate(KeyHash([1; 32]), Some("10.0.0.2".to_owned()), Some(1))
+            .await
+            .expect("lookup")
+            .expect("known");
+        assert_eq!(seen.id, device.id);
+        let stored = setup.repository.device(device.id);
+        assert_eq!(stored.last_seen_at, setup.clock.now());
+        assert_eq!(stored.address.as_deref(), Some("10.0.0.2"));
+        assert_eq!(stored.settings_seen, 1);
+        // Recording a request leaves the revision alone.
+        assert_eq!(stored.revision, device.revision);
+    }
+
+    #[tokio::test]
+    async fn refuses_rejected_and_revoked_devices_at_once() {
+        let setup = setup();
+        let rejected = setup.device(1, false).await;
+        setup
+            .admin_service
+            .reject(&setup.admin, rejected.id)
+            .await
+            .expect("rejected");
+        let revoked = setup.device(2, true).await;
+        setup
+            .admin_service
+            .revoke(&setup.admin, revoked.id)
+            .await
+            .expect("revoked");
+        for key in [1, 2] {
+            assert_eq!(
+                setup.login(key).await.expect_err("refused").code(),
+                "FORBIDDEN"
+            );
+        }
+        assert!(setup.agent.reload(revoked.id).await.is_err());
+        assert!(setup.agent.reload(Uuid::now_v7()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_pending_device_may_only_poll() {
+        let setup = setup();
+        let device = setup.device(1, false).await;
+        let (answer, ready) = setup.agent.answer(&device, 1).expect("answer");
+        assert_eq!(answer.state, headquarter_protocol::State::Pending);
+        assert!(!ready);
+        assert_eq!(setup.agent.settings(&device).pins, [PIN]);
+        let refused = setup.agent.report(&device, report(&[FieldId::Cpu]));
+        assert_eq!(refused.expect_err("pending").code(), "FORBIDDEN");
+        assert!(
+            setup
+                .agent
+                .results(
+                    &device,
+                    &Results {
+                        results: vec![],
+                        sent: 0
+                    }
+                )
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_at_once_when_settings_changed() {
+        let setup = setup();
+        let device = setup.device(1, true).await;
+        let enrolled = setup.agent.enrolled(&device).expect("enrolled");
+        assert_eq!(enrolled.settings.version, 1);
+        assert_eq!(enrolled.settings.wait, 45);
+        assert!(!setup.agent.answer(&device, 1).expect("answer").1);
+        assert!(setup.agent.answer(&device, 0).expect("answer").1);
+    }
+
+    #[tokio::test]
+    async fn keeps_only_the_shared_fields_of_a_report() {
+        let setup = setup();
+        let device = setup.device(1, true).await;
+        // `router.hosts` is in the device policy, but the owner has not shared it.
+        let samples = setup
+            .agent
+            .report(&device, report(&[FieldId::Cpu, FieldId::Hosts]))
+            .expect("accepted");
+        assert_eq!(samples.len(), 1);
+        assert_eq!(
+            samples[0].values.keys().copied().collect::<Vec<_>>(),
+            [FieldId::Cpu]
+        );
+        // A sample left with no shared value is dropped.
+        let none = setup
+            .agent
+            .report(&device, report(&[FieldId::Hosts]))
+            .expect("accepted");
+        assert!(none.is_empty());
+        // A field outside the device policy breaks the agent's own ceiling.
+        let error = setup
+            .agent
+            .report(&device, report(&[FieldId::Memory]))
+            .expect_err("refused");
+        assert_eq!(error.code(), "VALIDATION_ERROR");
+        // A value of the wrong kind is refused too.
+        let mut wrong = report(&[FieldId::Cpu]);
+        wrong.samples[0]
+            .values
+            .insert(FieldId::Cpu, Value::Text("high".to_owned()));
+        assert!(setup.agent.report(&device, wrong).is_err());
+    }
+
+    #[tokio::test]
+    async fn validates_results() {
+        let setup = setup();
+        let device = setup.device(1, true).await;
+        let results = |reason: &str| Results {
+            results: vec![CommandResult {
+                id: Uuid::now_v7(),
+                outcome: Outcome::Failed {
+                    reason: reason.to_owned(),
+                },
+            }],
+            sent: 0,
+        };
+        assert!(setup.agent.results(&device, &results("disk full")).is_ok());
+        assert!(setup.agent.results(&device, &results("")).is_err());
+    }
+
+    #[tokio::test]
+    async fn stores_changed_capabilities() {
+        let setup = setup();
+        let device = setup.device(1, true).await;
+        let message = |agent: &str, policy: DevicePolicy| Capabilities {
+            agent: agent.to_owned(),
+            supported: BTreeSet::from([CapabilityId::HostsEntries]),
+            policy,
+            sent: 0,
+        };
+        setup
+            .agent
+            .capabilities(device.clone(), message("0.1.0", policy()))
+            .await
+            .expect("unchanged");
+        assert_eq!(setup.repository.device(device.id).revision, device.revision);
+        let read_only = DevicePolicy {
+            read_only: true,
+            capabilities: BTreeSet::new(),
+            ..policy()
+        };
+        setup
+            .agent
+            .capabilities(device.clone(), message("0.2.0", read_only.clone()))
+            .await
+            .expect("stored");
+        let stored = setup.repository.device(device.id);
+        assert_eq!(stored.agent, "0.2.0");
+        assert_eq!(stored.device_policy, read_only);
+        let mut invalid = policy();
+        invalid.fields.insert(FieldId::Containers);
+        let error = setup
+            .agent
+            .capabilities(stored, message("0.2.0", invalid))
+            .await
+            .expect_err("not on OpenWrt");
+        assert_eq!(error.code(), "VALIDATION_ERROR");
+    }
+
+    #[tokio::test]
+    async fn rotates_the_device_key() {
+        let setup = setup();
+        let device = setup.device(1, true).await;
+        let rotate = |key: u8| Rotate {
+            key: KeyHash([key; 32]),
+            sent: 0,
+        };
+        let error = setup
+            .agent
+            .rotate(device.clone(), rotate(2))
+            .await
+            .expect_err("not requested");
+        assert_eq!(error.code(), "ROTATION_NOT_REQUESTED");
+
+        let other = setup.device(3, true).await;
+        let device = setup
+            .admin_service
+            .rotate_key(&setup.admin, device.id)
+            .await
+            .expect("requested");
+        assert!(setup.agent.answer(&device, 1).expect("answer").0.rotate);
+        let known = setup
+            .agent
+            .rotate(device.clone(), rotate(other.key.0[0]))
+            .await;
+        assert_eq!(known.expect_err("known").code(), "KEY_KNOWN");
+        assert!(setup.agent.rotate(device.clone(), rotate(1)).await.is_err());
+        setup
+            .agent
+            .rotate(device.clone(), rotate(2))
+            .await
+            .expect("announced");
+        let announced = setup.repository.device(device.id);
+        assert!(!setup.agent.answer(&announced, 1).expect("answer").0.rotate);
+
+        // The old key still works until the agent uses the new one.
+        assert!(setup.login(1).await.expect("old key").is_some());
+        let switched = setup.login(2).await.expect("new key").expect("known");
+        assert_eq!(switched.key, KeyHash([2; 32]));
+        assert_eq!(switched.rotation_requested_at, None);
+        assert_eq!(setup.login(1).await.expect("old key"), None);
+        assert!(setup.repository.retired(KeyHash([1; 32])));
+        assert!(
+            setup
+                .actions()
+                .ends_with(&["device.key-announced", "device.key-rotated"])
+        );
+    }
+
+    #[tokio::test]
+    async fn marks_a_key_conflict_once() {
+        let setup = setup();
+        let device = setup.device(1, true).await;
+        setup
+            .agent
+            .conflict(device.clone(), ["10.0.0.2", "10.0.0.3"])
+            .await
+            .expect("marked");
+        let marked = setup.repository.device(device.id);
+        assert_eq!(marked.key_conflict_at, Some(setup.clock.now()));
+        assert_eq!(marked.state, DeviceState::Active);
+        setup
+            .agent
+            .conflict(marked, ["10.0.0.3", "10.0.0.2"])
+            .await
+            .expect("already marked");
+        let conflicts = setup
+            .actions()
+            .into_iter()
+            .filter(|action| *action == "device.key-conflict")
+            .count();
+        assert_eq!(conflicts, 1);
+    }
+
+    #[tokio::test]
+    async fn sends_both_pins_during_a_hub_rotation() {
+        let setup = setup();
+        let device = setup.device(1, true).await;
+        setup
+            .admin_service
+            .start_hub_rotation(&setup.admin)
+            .await
+            .expect("started");
+        let next = setup.keys.pins().next.expect("next");
+        let device = setup.repository.device(device.id);
+        assert_eq!(device.settings, 2);
+        assert_eq!(setup.agent.settings(&device).pins, [PIN, next]);
+        assert!(setup.agent.answer(&device, 1).expect("answer").1);
+    }
+}

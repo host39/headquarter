@@ -28,5 +28,7 @@ COPY --from=build --chown=10001:10001 /data /data
 USER 10001:10001
 ENV HOST=0.0.0.0 PORT=3000 DEVICE_KEY_FILE=/data/device-key.der
 VOLUME ["/data"]
-EXPOSE 3000
+# 3000: administration API behind the reverse proxy. 3443: device listener (mutual TLS, never
+# terminated by a proxy).
+EXPOSE 3000 3443
 ENTRYPOINT ["/server"]

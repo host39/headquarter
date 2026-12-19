@@ -14,7 +14,7 @@ pub mod health;
 
 pub use crate::devices::{
     CreateEnrollmentTokenRequest, CreatedEnrollmentTokenDto, DeviceDetailsDto, DeviceDto,
-    DevicePlatform, DeviceState, EnrollmentTokenDto, TokenExpiry, UpdateDeviceRequest,
+    DevicePlatform, DeviceState, EnrollmentTokenDto, HubKeyDto, TokenExpiry, UpdateDeviceRequest,
 };
 pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;

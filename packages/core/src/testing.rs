@@ -10,10 +10,11 @@ use headquarter_protocol::{KeyHash, TokenId};
 use uuid::Uuid;
 
 use crate::domains::devices::{
-    Audit, Device, DeviceQuery, DeviceRepository, Enrollment, EnrollmentToken,
+    Announcement, Audit, Device, DeviceQuery, DeviceRepository, Enrollment, EnrollmentToken,
 };
 use crate::ports::clock::Clock;
-use crate::shared::errors::DomainResult;
+use crate::ports::hub_keys::{HubKeys, Pins};
+use crate::shared::errors::{BoxError, DomainResult};
 use crate::shared::types::PaginatedResult;
 
 /// A clock that stands still until a test moves it.
@@ -65,6 +66,16 @@ impl MemoryDevices {
         self.store().audit.clone()
     }
 
+    /// The stored device; panics when there is none.
+    pub fn device(&self, id: Uuid) -> Device {
+        self.store().devices[&id].clone()
+    }
+
+    /// Whether `key` may never enroll again.
+    pub fn retired(&self, key: KeyHash) -> bool {
+        self.store().retired.contains(&key)
+    }
+
     fn store(&self) -> std::sync::MutexGuard<'_, Store> {
         self.0.lock().expect("store lock")
     }
@@ -80,6 +91,26 @@ impl Store {
 
     fn unchanged(&self, device: &Device) -> bool {
         self.devices.get(&device.id) == Some(device)
+    }
+
+    /// Whether `key` is retired or held by a device as its key or its next key.
+    fn known(&self, key: KeyHash) -> bool {
+        self.retired.contains(&key)
+            || self
+                .devices
+                .values()
+                .any(|device| device.key == key || device.next_key == Some(key))
+    }
+
+    /// Stores `device` like the Postgres `UPDATE`, which leaves the settings versions alone.
+    fn write(&mut self, device: &Device) {
+        let stored = &self.devices[&device.id];
+        let device = Device {
+            settings: stored.settings,
+            settings_seen: stored.settings_seen,
+            ..device.clone()
+        };
+        self.devices.insert(device.id, device);
     }
 }
 
@@ -135,9 +166,7 @@ impl DeviceRepository for MemoryDevices {
             return Ok(Enrollment::TokenUsed);
         };
         stored.used_at = Some(device.created_at);
-        let known = store.retired.contains(&device.key)
-            || store.devices.values().any(|other| other.key == device.key);
-        if known {
+        if store.known(device.key) {
             // The transaction rolls back: the token stays unused.
             if let Some(stored) = store.tokens.get_mut(&token) {
                 stored.used_at = None;
@@ -177,7 +206,7 @@ impl DeviceRepository for MemoryDevices {
         if !store.current(device) {
             return Ok(false);
         }
-        store.devices.insert(device.id, device.clone());
+        store.write(device);
         store.audit.extend_from_slice(audits);
         Ok(true)
     }
@@ -195,7 +224,7 @@ impl DeviceRepository for MemoryDevices {
         let previous = store.devices[&target.id].key;
         store.devices.remove(&pending.id);
         store.retired.insert(previous);
-        store.devices.insert(target.id, target.clone());
+        store.write(target);
         store.audit.push(audit.clone());
         Ok(true)
     }
@@ -216,5 +245,123 @@ impl DeviceRepository for MemoryDevices {
         store.retired.insert(device.key);
         store.audit.push(audit.clone());
         Ok(true)
+    }
+
+    async fn by_key(&self, key: KeyHash) -> DomainResult<Option<Device>> {
+        Ok(self
+            .store()
+            .devices
+            .values()
+            .find(|device| device.key == key || device.next_key == Some(key))
+            .cloned())
+    }
+
+    async fn seen(
+        &self,
+        id: Uuid,
+        at: DateTime<Utc>,
+        address: Option<&str>,
+        settings: Option<u64>,
+    ) -> DomainResult<()> {
+        if let Some(device) = self.store().devices.get_mut(&id) {
+            device.last_seen_at = at;
+            device.address = address.map(str::to_owned);
+            if let Some(settings) = settings {
+                device.settings_seen = settings;
+            }
+        }
+        Ok(())
+    }
+
+    async fn announce(&self, device: &Device, audit: &Audit) -> DomainResult<Announcement> {
+        let mut store = self.store();
+        if !store.current(device) {
+            return Ok(Announcement::Changed);
+        }
+        if device.next_key.is_some_and(|key| store.known(key)) {
+            return Ok(Announcement::KeyKnown);
+        }
+        store.write(device);
+        store.audit.push(audit.clone());
+        Ok(Announcement::Stored)
+    }
+
+    async fn promote(
+        &self,
+        device: &Device,
+        previous: KeyHash,
+        audit: &Audit,
+    ) -> DomainResult<bool> {
+        let mut store = self.store();
+        if !store.current(device) {
+            return Ok(false);
+        }
+        store.write(device);
+        store.retired.insert(previous);
+        store.audit.push(audit.clone());
+        Ok(true)
+    }
+
+    async fn bump_settings(&self, audit: &Audit) -> DomainResult<()> {
+        let mut store = self.store();
+        for device in store.devices.values_mut() {
+            device.settings += 1;
+        }
+        store.audit.push(audit.clone());
+        Ok(())
+    }
+
+    async fn behind(&self) -> DomainResult<Vec<Uuid>> {
+        let mut behind: Vec<_> = self
+            .store()
+            .devices
+            .values()
+            .filter(|device| !device.state.archived() && device.settings_seen != device.settings)
+            .map(|device| device.id)
+            .collect();
+        behind.sort();
+        Ok(behind)
+    }
+}
+
+/// [`HubKeys`] in memory: each new key's pin counts up from the first one's last byte.
+#[derive(Debug)]
+pub struct MemoryHubKeys(Mutex<Pins>);
+
+impl MemoryHubKeys {
+    pub fn new(current: KeyHash) -> Self {
+        Self(Mutex::new(Pins {
+            current,
+            next: None,
+        }))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Pins> {
+        self.0.lock().expect("keys lock")
+    }
+}
+
+impl HubKeys for MemoryHubKeys {
+    fn pins(&self) -> Pins {
+        *self.lock()
+    }
+
+    fn start(&self) -> Result<KeyHash, BoxError> {
+        let mut pins = self.lock();
+        let mut next = pins.current;
+        next.0[31] = next.0[31].wrapping_add(1);
+        pins.next = Some(next);
+        Ok(next)
+    }
+
+    fn complete(&self) -> Result<KeyHash, BoxError> {
+        let mut pins = self.lock();
+        pins.current = pins.next.take().ok_or("no rotation")?;
+        Ok(pins.current)
+    }
+
+    fn cancel(&self) -> Result<(), BoxError> {
+        self.lock().next = None;
+        Ok(())
     }
 }

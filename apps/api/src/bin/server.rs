@@ -1,13 +1,20 @@
-//! HTTP server, one-shot migration command, and the generator of `AUTH_OPAQUE_SETUP`.
+//! HTTP server (the administration API and the device listener), one-shot migration command, and
+//! the generator of `AUTH_OPAQUE_SETUP`.
 
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::process::ExitCode;
+use std::sync::Arc;
 
+use axum::Router;
+use headquarter_api::AppConfig;
 use headquarter_api::helpers::bootstrap::{ApiContext, purge};
+use headquarter_api::helpers::listener;
 use headquarter_core::BoxError;
 use headquarter_database::operations::migrate;
+use rustls::ServerConfig;
 use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 
 #[tokio::main]
 async fn main() -> Result<ExitCode, BoxError> {
@@ -52,11 +59,14 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     let ApiContext {
         config,
         app,
+        device_app,
+        tls,
         db,
         auth,
         devices,
     } = context;
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
+    let agents = agents(&config, tls, device_app).await?;
     tracing::info!(
         host = config.host,
         port = config.port,
@@ -73,11 +83,29 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     .with_graceful_shutdown(shutdown())
     .await;
     cleanup.abort();
+    agents.abort();
     served?;
 
     db.close().await;
     tracing::info!("api.server.stopped");
     Ok(())
+}
+
+/// Binds the device listener and serves it in the background. Agents hold long polls, so it
+/// stops with the server instead of draining.
+async fn agents(
+    config: &AppConfig,
+    tls: Arc<ServerConfig>,
+    app: Router,
+) -> Result<JoinHandle<()>, BoxError> {
+    let socket = TcpListener::bind((config.device_host.as_str(), config.device_port)).await?;
+    tracing::info!(
+        host = config.device_host,
+        port = config.device_port,
+        "api.device-listener.listening"
+    );
+    let networks = Arc::from(config.device_networks.clone());
+    Ok(tokio::spawn(listener::serve(socket, tls, networks, app)))
 }
 
 /// Resolves on Ctrl+C or SIGTERM so in-flight requests can finish.

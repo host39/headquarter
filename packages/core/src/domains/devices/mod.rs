@@ -1,5 +1,5 @@
-//! `devices`: enrollment tokens, enrolled devices, their approval, ownership and revocation, and
-//! the audit entries these write ([ADR-009], [ADR-010]).
+//! `devices`: enrollment tokens, enrolled devices, their approval, ownership, revocation and key
+//! rotation, the agent's authenticated calls, and the audit entries these write ([ADR-009], [ADR-010]).
 //!
 //! [ADR-009]: https://github.com/host39/headquarter/blob/main/docs/adr/009-device-enrollment-identity-and-trust.md
 //! [ADR-010]: https://github.com/host39/headquarter/blob/main/docs/adr/010-consent-and-permission-model.md
@@ -11,5 +11,9 @@ pub mod services;
 pub use crate::domains::devices::entities::{
     Audit, AuditAction, Device, DeviceState, EnrollmentToken, Expiry,
 };
-pub use crate::domains::devices::repositories::{DeviceQuery, DeviceRepository, Enrollment};
-pub use crate::domains::devices::services::{DeviceService, DeviceUpdate, Enroll, NewToken};
+pub use crate::domains::devices::repositories::{
+    Announcement, DeviceQuery, DeviceRepository, Enrollment,
+};
+pub use crate::domains::devices::services::{
+    AgentService, DeviceService, DeviceUpdate, Enroll, HubKey, NewToken,
+};
