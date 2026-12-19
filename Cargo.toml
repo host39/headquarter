@@ -32,7 +32,7 @@ async-trait = "0.1.92"
 # The agent's keys, randomness and hashes (ADR-007, ADR-009); already in the tree through rustls.
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 axum = "0.8.9"
-base64 = "0.22.1"
+base64 = "0.23.1"
 bytes = "1.12.2"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 # The MCP server's configuration folder (`apps/mcp`).
