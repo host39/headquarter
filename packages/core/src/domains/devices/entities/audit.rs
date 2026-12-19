@@ -18,6 +18,9 @@ pub enum AuditAction {
     DeviceRevoked,
     DeviceRenamed,
     OwnerChanged,
+    /// The owner changed what the device shares, how long it keeps history or how often it
+    /// reports.
+    SharingChanged,
     DeviceDeleted,
     /// An administrator asked the device for a new key.
     KeyRotationRequested,
@@ -44,6 +47,7 @@ impl AuditAction {
             Self::DeviceRevoked => "device.revoked",
             Self::DeviceRenamed => "device.renamed",
             Self::OwnerChanged => "device.owner-changed",
+            Self::SharingChanged => "device.sharing-changed",
             Self::DeviceDeleted => "device.deleted",
             Self::KeyRotationRequested => "device.key-rotation-requested",
             Self::KeyAnnounced => "device.key-announced",

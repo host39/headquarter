@@ -1,0 +1,8 @@
+meta {
+  name: 05 Telemetry
+  seq: 6
+}
+
+docs {
+  Device telemetry and sharing (`/api/v1/devices/{deviceId}/telemetry`, `/api/v1/devices/{deviceId}/sharing`). Bruno cannot sign in with OPAQUE, so the owner, administrator and manager views are covered by the tests in `apps/api/src/routes/telemetry/mod.rs` and the Postgres tests of `SqlxTelemetryRepository`.
+}

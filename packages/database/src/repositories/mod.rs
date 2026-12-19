@@ -4,5 +4,7 @@
 //! `DomainError::internal("database.<area>.<operation>.failed", error)`.
 
 mod devices;
+mod telemetry;
 
 pub use crate::repositories::devices::SqlxDeviceRepository;
+pub use crate::repositories::telemetry::SqlxTelemetryRepository;

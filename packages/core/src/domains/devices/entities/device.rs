@@ -1,14 +1,15 @@
 //! An enrolled device and its states (ADR-009, "Device States").
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use headquarter_protocol::limits::DEFAULT_INTERVAL;
 use headquarter_protocol::{
     CapabilityId, DevicePolicy, FieldId, KeyHash, Platform, Policy, Settings, State,
 };
 use uuid::Uuid;
 
+use crate::domains::devices::entities::sharing::{Forget, History, default_history};
 use crate::shared::errors::{DomainError, DomainResult};
 use crate::shared::types::{Caller, Level};
 
@@ -66,8 +67,12 @@ pub struct Device {
     pub supported: BTreeSet<CapabilityId>,
     /// The agent's local policy: the ceiling of what it collects and runs (ADR-010).
     pub device_policy: DevicePolicy,
-    /// What the owner shares (ADR-010). Starts at the catalog defaults; editing it is #7.
+    /// What the owner shares (ADR-010). Starts at the catalog defaults.
     pub owner_policy: Policy,
+    /// Seconds between reports, set by the owner.
+    pub interval: u32,
+    /// How long each field keeps history; a field left out keeps its latest value only.
+    pub history: BTreeMap<FieldId, History>,
     /// The version of what [`Settings`] holds; changes with every change to it.
     pub settings: u64,
     /// The settings version the agent last said it holds.
@@ -128,20 +133,70 @@ impl Device {
         }
         Settings {
             version: self.settings,
-            interval: DEFAULT_INTERVAL,
+            interval: self.interval,
             wait,
             policy,
             pins,
         }
     }
 
+    /// How long the hub keeps `field`'s history.
+    pub fn history(&self, field: FieldId) -> History {
+        self.history.get(&field).copied().unwrap_or(History::Latest)
+    }
+
+    /// Online: a request within twice the long poll wait plus 15 seconds (ADR-008).
+    pub fn online(&self, now: DateTime<Utc>, wait: u32) -> bool {
+        now - self.last_seen_at <= TimeDelta::seconds(2 * i64::from(wait) + 15)
+    }
+
+    /// Whether a value sampled at `at` is stale: older than twice the report interval (ADR-008).
+    pub fn stale(&self, at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+        now - at > TimeDelta::seconds(2 * i64::from(self.interval))
+    }
+
+    /// Whether `caller` owns the device. Only the owner edits what it shares (ADR-010).
+    pub fn owned_by(&self, caller: &Caller) -> bool {
+        caller.id().is_some() && caller.id() == self.owner
+    }
+
+    /// The stored data that goes when this device's sharing becomes `next`'s.
+    pub fn forget(&self, next: &Self) -> Forget {
+        Forget {
+            fields: self
+                .owner_policy
+                .fields
+                .difference(&next.owner_policy.fields)
+                .copied()
+                .collect(),
+            history: next
+                .owner_policy
+                .fields
+                .iter()
+                .copied()
+                .filter(|field| {
+                    self.history(*field) != History::Latest
+                        && next.history(*field) == History::Latest
+                })
+                .collect(),
+        }
+    }
+
+    /// The device with the catalog defaults for a new owner (ADR-010, "Changing the owner").
+    /// `owner_chose` says whether the owner made the change themselves, which shares Personal
+    /// fields like a token the owner created.
+    pub(crate) fn reset_sharing(self, owner_chose: bool) -> Self {
+        Self {
+            owner_policy: default_policy(self.platform, owner_chose),
+            interval: DEFAULT_INTERVAL,
+            history: default_history(self.platform),
+            ..self
+        }
+    }
+
     /// Whether the agent should generate a new key: asked for and not yet announced.
     pub fn rotation_due(&self) -> bool {
         self.rotation_requested_at.is_some() && self.next_key.is_none()
-    }
-
-    fn owned_by(&self, caller: &Caller) -> bool {
-        caller.id().is_some() && caller.id() == self.owner
     }
 
     /// This device after a write at `now`.
@@ -288,6 +343,8 @@ mod tests {
             supported: BTreeSet::new(),
             device_policy: DevicePolicy::default(),
             owner_policy: Policy::default(),
+            interval: DEFAULT_INTERVAL,
+            history: BTreeMap::new(),
             settings: 1,
             settings_seen: 0,
             next_key: None,

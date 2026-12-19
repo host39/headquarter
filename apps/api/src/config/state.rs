@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use headquarter_core::DeviceService;
+use headquarter_core::{DeviceService, TelemetryService};
 use headquarter_database::DbPool;
 
 use crate::config::AppConfig;
@@ -12,6 +12,7 @@ pub struct AppState {
     pub config: Arc<AppConfig>,
     pub db: DbPool,
     pub devices: DeviceService,
+    pub telemetry: TelemetryService,
     /// Held long polls of the device listener, woken when an administrator changes a device.
     pub polls: Arc<Polls>,
 }

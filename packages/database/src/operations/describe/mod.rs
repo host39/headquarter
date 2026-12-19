@@ -41,4 +41,19 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         summary: "Append-only record of enrollment and device administration",
         omitted_columns: &[],
     },
+    TableDoc {
+        name: "telemetry_latest",
+        summary: "The latest value of every field a device shares",
+        omitted_columns: &[],
+    },
+    TableDoc {
+        name: "telemetry_samples",
+        summary: "Raw samples of numeric fields, in day partitions kept 48 hours",
+        omitted_columns: &[],
+    },
+    TableDoc {
+        name: "telemetry_hourly",
+        summary: "Hourly minimum, maximum and average of numeric fields, kept per field's history",
+        omitted_columns: &[],
+    },
 ];

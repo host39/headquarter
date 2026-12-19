@@ -1,13 +1,17 @@
 //! `DeviceRepository` on Postgres (`devices`, `enrollment_tokens`, `retired_keys`, `audit_log`).
 //! Every write stores its audit entries in the same transaction.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use headquarter_core::{
     Announcement, Audit, Device, DeviceQuery, DeviceRepository, DeviceState, DomainError,
-    DomainResult, Enrollment, EnrollmentToken, PaginatedResult,
+    DomainResult, Enrollment, EnrollmentToken, Forget, History, PaginatedResult,
 };
-use headquarter_protocol::{CapabilityId, DevicePolicy, KeyHash, Platform, Policy, TokenId};
+use headquarter_protocol::{
+    CapabilityId, DevicePolicy, FieldId, KeyHash, Platform, Policy, TokenId,
+};
 use sqlx::types::Json;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -17,7 +21,8 @@ use crate::types::DbPool;
 const DEVICE_COLUMNS: &str = "created_at, updated_at, last_seen_at, approved_at, archived_at, \
      rotation_requested_at, key_conflict_at, settings_version, settings_seen, revision, id, \
      owner_id, replaces, read_only, state, platform, name, hostname, agent_version, address, \
-     key_hash, next_key_hash, supported, device_policy, owner_policy";
+     key_hash, next_key_hash, supported, device_policy, owner_policy, report_interval, \
+     field_history";
 
 const TOKEN_COLUMNS: &str = "created_at, expires_at, used_at, created_by, owner_id, replaces, \
      read_only, require_approval, id, platform, name, secret_hash";
@@ -66,6 +71,8 @@ struct DeviceRow {
     supported: Vec<String>,
     device_policy: Json<DevicePolicy>,
     owner_policy: Json<Policy>,
+    report_interval: i32,
+    field_history: Json<BTreeMap<String, u16>>,
 }
 
 impl TryFrom<DeviceRow> for Device {
@@ -91,6 +98,9 @@ impl TryFrom<DeviceRow> for Device {
                 .collect::<DomainResult<_>>()?,
             device_policy: row.device_policy.0,
             owner_policy: row.owner_policy.0,
+            interval: u32::try_from(row.report_interval)
+                .map_err(|_| invalid("devices.report-interval"))?,
+            history: stored_history(row.field_history.0)?,
             settings: version(row.settings_version, "devices.settings-version")?,
             settings_seen: version(row.settings_seen, "devices.settings-seen")?,
             next_key: row
@@ -157,6 +167,32 @@ fn version(value: i64, column: &str) -> DomainResult<u64> {
     u64::try_from(value).map_err(|_| invalid(column))
 }
 
+/// History by field from the stored days. Ids this build no longer knows are skipped, like the
+/// protocol does.
+fn stored_history(stored: BTreeMap<String, u16>) -> DomainResult<BTreeMap<FieldId, History>> {
+    let mut history = BTreeMap::new();
+    for (id, days) in stored {
+        if let Some(field) = FieldId::parse(&id) {
+            let kept = History::parse(days).ok_or_else(|| invalid("devices.field-history"))?;
+            history.insert(field, kept);
+        }
+    }
+    Ok(history)
+}
+
+/// History days by field id, as stored.
+fn history(device: &Device) -> BTreeMap<&'static str, u16> {
+    device
+        .history
+        .iter()
+        .map(|(field, history)| (field.id(), history.days()))
+        .collect()
+}
+
+fn ids(fields: &BTreeSet<FieldId>) -> Vec<&'static str> {
+    fields.iter().map(|field| field.id()).collect()
+}
+
 fn supported(device: &Device) -> Vec<&'static str> {
     device.supported.iter().map(|id| id.id()).collect()
 }
@@ -186,6 +222,10 @@ fn failed(key: &'static str) -> impl Fn(sqlx::Error) -> DomainError {
         }
         _ => DomainError::internal(key, error),
     }
+}
+
+fn interval(device: &Device, key: &'static str) -> DomainResult<i32> {
+    i32::try_from(device.interval).map_err(failed_value(key))
 }
 
 /// A value that does not fit its column.
@@ -219,7 +259,8 @@ async fn record(
 }
 
 /// Writes `device` over the stored row at the previous revision; `false` when it moved on. The
-/// settings versions stay as stored: only requests and hub key rotations move them.
+/// settings versions and what the device shares stay as stored: only requests, hub key rotations
+/// and sharing changes move them.
 async fn write(
     tx: &mut Transaction<'_, Postgres>,
     device: &Device,
@@ -230,7 +271,7 @@ async fn write(
          archived_at = $6, revision = $2, owner_id = $7, replaces = $8, read_only = $9, \
          state = $10, name = $11, hostname = $12, agent_version = $13, address = $14, \
          key_hash = $15, next_key_hash = $16, supported = $17, device_policy = $18, \
-         owner_policy = $19, rotation_requested_at = $20, key_conflict_at = $21 \
+         rotation_requested_at = $19, key_conflict_at = $20 \
          WHERE id = $1 AND revision = $2 - 1",
     )
     .bind(device.id)
@@ -251,7 +292,6 @@ async fn write(
     .bind(device.next_key.as_ref().map(|key| key.0.as_slice()))
     .bind(supported(device))
     .bind(Json(&device.device_policy))
-    .bind(Json(&device.owner_policy))
     .bind(device.rotation_requested_at)
     .bind(device.key_conflict_at)
     .execute(&mut **tx)
@@ -413,9 +453,9 @@ impl DeviceRepository for SqlxDeviceRepository {
             "INSERT INTO devices (created_at, updated_at, last_seen_at, approved_at, \
              archived_at, revision, id, owner_id, replaces, read_only, state, platform, name, \
              hostname, agent_version, address, key_hash, settings_version, settings_seen, \
-             supported, device_policy, owner_policy) \
+             supported, device_policy, owner_policy, report_interval, field_history) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
-             $18, $19, $20, $21, $22) \
+             $18, $19, $20, $21, $22, $23, $24) \
              ON CONFLICT (key_hash) DO NOTHING",
         )
         .bind(device.created_at)
@@ -440,6 +480,8 @@ impl DeviceRepository for SqlxDeviceRepository {
         .bind(supported(device))
         .bind(Json(&device.device_policy))
         .bind(Json(&device.owner_policy))
+        .bind(interval(device, KEY)?)
+        .bind(Json(history(device)))
         .execute(&mut *tx)
         .await
         .map_err(failed(KEY))?
@@ -498,6 +540,54 @@ impl DeviceRepository for SqlxDeviceRepository {
         let mut tx = self.begin(KEY).await?;
         if !write(&mut tx, device, KEY).await? {
             return Ok(false);
+        }
+        record(&mut tx, audits, KEY).await?;
+        commit(tx, KEY).await?;
+        Ok(true)
+    }
+
+    async fn share(
+        &self,
+        device: &Device,
+        forget: &Forget,
+        audits: &[Audit],
+    ) -> DomainResult<bool> {
+        const KEY: &str = "database.devices.share.failed";
+        let mut tx = self.begin(KEY).await?;
+        if !write(&mut tx, device, KEY).await? {
+            return Ok(false);
+        }
+        sqlx::query(
+            "UPDATE devices SET owner_policy = $2, report_interval = $3, field_history = $4, \
+             settings_version = settings_version + 1 WHERE id = $1",
+        )
+        .bind(device.id)
+        .bind(Json(&device.owner_policy))
+        .bind(interval(device, KEY)?)
+        .bind(Json(history(device)))
+        .execute(&mut *tx)
+        .await
+        .map_err(failed(KEY))?;
+        if !forget.fields.is_empty() {
+            sqlx::query("DELETE FROM telemetry_latest WHERE device_id = $1 AND field = ANY($2)")
+                .bind(device.id)
+                .bind(ids(&forget.fields))
+                .execute(&mut *tx)
+                .await
+                .map_err(failed(KEY))?;
+        }
+        let mut history = forget.fields.clone();
+        history.extend(forget.history.iter().copied());
+        if !history.is_empty() {
+            for table in ["telemetry_samples", "telemetry_hourly"] {
+                let sql = format!("DELETE FROM {table} WHERE device_id = $1 AND field = ANY($2)");
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .bind(device.id)
+                    .bind(ids(&history))
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(failed(KEY))?;
+            }
         }
         record(&mut tx, audits, KEY).await?;
         commit(tx, KEY).await?;

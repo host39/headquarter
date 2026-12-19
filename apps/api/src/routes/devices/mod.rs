@@ -175,7 +175,10 @@ pub async fn list_devices(
         items: result
             .items
             .into_iter()
-            .map(|device| serializer::device(device, &caller))
+            .map(|device| {
+                let online = state.telemetry.online(&device);
+                serializer::device(device, &caller, online)
+            })
             .collect(),
         total: result.total,
     }))
@@ -198,7 +201,7 @@ pub async fn get_device(
     Path(device_id): Path<String>,
 ) -> DeviceResponse {
     let device = state.devices.get(&caller, parse(&device_id)?).await?;
-    Ok(respond(device, &caller))
+    Ok(respond(&state, device, &caller))
 }
 
 #[utoipa::path(
@@ -230,7 +233,7 @@ pub async fn update_device(
         .devices
         .update(&caller, parse(&device_id)?, changes)
         .await?;
-    Ok(respond(device, &caller))
+    Ok(respond(&state, device, &caller))
 }
 
 #[utoipa::path(
@@ -277,7 +280,7 @@ pub async fn approve_device(
 ) -> DeviceResponse {
     let device = state.devices.approve(&caller, parse(&device_id)?).await?;
     state.polls.wake(device.id);
-    Ok(respond(device, &caller))
+    Ok(respond(&state, device, &caller))
 }
 
 #[utoipa::path(
@@ -300,7 +303,7 @@ pub async fn reject_device(
 ) -> DeviceResponse {
     let device = state.devices.reject(&caller, parse(&device_id)?).await?;
     state.polls.wake(device.id);
-    Ok(respond(device, &caller))
+    Ok(respond(&state, device, &caller))
 }
 
 #[utoipa::path(
@@ -323,7 +326,7 @@ pub async fn revoke_device(
 ) -> DeviceResponse {
     let device = state.devices.revoke(&caller, parse(&device_id)?).await?;
     state.polls.wake(device.id);
-    Ok(respond(device, &caller))
+    Ok(respond(&state, device, &caller))
 }
 
 #[utoipa::path(
@@ -349,7 +352,7 @@ pub async fn rotate_device_key(
         .rotate_key(&caller, parse(&device_id)?)
         .await?;
     state.polls.wake(device.id);
-    Ok(respond(device, &caller))
+    Ok(respond(&state, device, &caller))
 }
 
 /// A device id from the path; anything else is a device that does not exist.
@@ -359,9 +362,10 @@ fn parse(device_id: &str) -> Result<Uuid, DomainError> {
         .map_err(|_| DomainError::not_found("Device", device_id))
 }
 
-fn respond(device: Device, caller: &Caller) -> Json<DetailsResponse<DeviceDto>> {
+fn respond(state: &AppState, device: Device, caller: &Caller) -> Json<DetailsResponse<DeviceDto>> {
+    let online = state.telemetry.online(&device);
     Json(DetailsResponse {
-        data: serializer::device(device, caller),
+        data: serializer::device(device, caller, online),
     })
 }
 
@@ -377,7 +381,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::helpers::testing::{
-        Account, PIN, TestResponse, account, administrator, auth, config, devices, send,
+        Account, PIN, TestResponse, account, administrator, auth, config, send, services,
         with_services,
     };
 
@@ -394,10 +398,10 @@ mod tests {
         let admin = administrator(&auth).await;
         let manager = account(&auth, &admin, "manager", Role::Manager).await;
         let user = account(&auth, &admin, "user", Role::User).await;
-        let devices = devices();
+        let services = services();
         World {
-            app: with_services(config(), auth, devices.clone()),
-            devices,
+            app: with_services(config(), auth, services.clone()),
+            devices: services.devices,
             admin,
             manager,
             user,

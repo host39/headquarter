@@ -117,6 +117,8 @@ pub struct DeviceDto {
     pub created_at: String,
     pub updated_at: String,
     pub last_seen_at: String,
+    /// A request within the last 105 seconds (twice the long poll wait plus 15 seconds).
+    pub online: bool,
     pub approved_at: Option<String>,
     /// When the device was rejected or revoked.
     pub archived_at: Option<String>,

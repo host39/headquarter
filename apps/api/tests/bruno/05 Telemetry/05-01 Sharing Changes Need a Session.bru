@@ -1,0 +1,33 @@
+meta {
+  name: 05-01 Sharing Changes Need a Session
+  type: http
+  seq: 2
+}
+
+patch {
+  url: {{baseUrl}}/api/v1/devices/00000000-0000-0000-0000-000000000000/sharing
+  body: json
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-sharing
+}
+
+body:json {
+  {
+    "fields": { "health.cpu": { "shared": false } }
+  }
+}
+
+assert {
+  res.status: eq 401
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-sharing
+}
+
+docs {
+  **Endpoint:** `PATCH /api/v1/devices/{deviceId}/sharing`
+
+  **This test verifies:** only a signed-in owner can change what a device shares; a signed-out guest gets `401`.
+}

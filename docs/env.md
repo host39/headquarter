@@ -79,4 +79,6 @@ Always public: `/`, `/health`, `/health/ready`, `/doc`, `/ui`, and RSAuth's own 
 | Routes | Level |
 | --- | --- |
 | `GET /api/v1/devices`, `GET /api/v1/devices/{deviceId}` | User: their own devices. Managers and administrators see every device; managers get `details: null` on other people's devices |
+| `GET /api/v1/devices/{deviceId}/telemetry`, `GET /api/v1/devices/{deviceId}/telemetry/{fieldId}`, `GET /api/v1/devices/{deviceId}/sharing` | User: the device's owner and administrators (shared values only, "Hidden by owner" for the rest); managers get `403` on other people's devices |
+| `PATCH /api/v1/devices/{deviceId}/sharing` | User: the device's owner only, administrators included (ADR-010) |
 | `/api/v1/enrollment-tokens`, and every other `/api/v1/devices` route (approve, reject, revoke, rename, assign an owner, delete) | Administrator |

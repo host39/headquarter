@@ -11,6 +11,7 @@ pub mod devices;
 pub mod envelopes;
 pub mod error;
 pub mod health;
+pub mod telemetry;
 
 pub use crate::devices::{
     CreateEnrollmentTokenRequest, CreatedEnrollmentTokenDto, DeviceDetailsDto, DeviceDto,
@@ -19,3 +20,8 @@ pub use crate::devices::{
 pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;
 pub use crate::health::{HealthResponse, ReadyResponse, RootResponse};
+pub use crate::telemetry::{
+    FieldCategory, FieldClass, FieldStatus, HistoryChoice, HistoryPointDto, HistoryRange,
+    HistorySeriesDto, SharingDto, SharingFieldChange, SharingFieldDto, TelemetryDto,
+    TelemetryFieldDto, TelemetryHistoryDto, TelemetryValue, UpdateSharingRequest,
+};

@@ -20,7 +20,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Extension, Json, Router};
 use headquarter_contracts::ErrorResponse;
-use headquarter_core::{AgentService, Device, DeviceService, DomainError, Enroll};
+use headquarter_core::{
+    AgentService, Device, DeviceService, DomainError, Enroll, TelemetryService,
+};
 use headquarter_middleware::{HttpError, JsonBody, not_found, request_id, request_logger};
 use headquarter_protocol::limits::{BODY_BYTES, INFLATED_BYTES};
 use headquarter_protocol::{
@@ -48,6 +50,7 @@ const ENROLL_EVERY: Duration = Duration::from_secs(6);
 pub struct AgentState {
     agent: AgentService,
     devices: DeviceService,
+    telemetry: TelemetryService,
     polls: Arc<Polls>,
     requests: Arc<Buckets<Uuid>>,
     enrollments: Arc<Buckets<IpAddr>>,
@@ -55,12 +58,18 @@ pub struct AgentState {
 }
 
 impl AgentState {
-    pub fn new(agent: AgentService, devices: DeviceService, polls: Arc<Polls>) -> Self {
+    pub fn new(
+        agent: AgentService,
+        devices: DeviceService,
+        telemetry: TelemetryService,
+        polls: Arc<Polls>,
+    ) -> Self {
         // Online means a request within twice the wait plus 15 seconds (ADR-008).
         let online = Duration::from_secs(2 * u64::from(agent.wait()) + 15);
         Self {
             agent,
             devices,
+            telemetry,
             polls,
             requests: Arc::new(Buckets::new(REQUESTS, REQUEST_EVERY)),
             enrollments: Arc::new(Buckets::new(ENROLLS, ENROLL_EVERY)),
@@ -198,15 +207,31 @@ async fn capabilities(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Checks a report against the catalog and the policies. Storing the values is #7.
+/// Checks a report against the catalog and the policies, and stores what the owner shares.
 async fn reports(
     State(state): State<AgentState>,
     Extension(peer): Extension<Peer>,
     JsonBody(report): JsonBody<Report>,
 ) -> Answer<StatusCode> {
     let device = limited(&state, peer).await?;
+    let sent = report.sent;
     let samples = state.agent.report(&device, report)?;
-    tracing::debug!(device = %device.id, samples = samples.len(), "api.agent.report.accepted");
+    let id = device.id;
+    let counts = state.telemetry.ingest(device, samples, sent).await?;
+    tracing::debug!(
+        device = %id,
+        readings = counts.readings,
+        points = counts.points,
+        "api.agent.report.stored"
+    );
+    if counts.future + counts.late > 0 {
+        tracing::warn!(
+            device = %id,
+            future = counts.future,
+            late = counts.late,
+            "api.agent.report.dropped"
+        );
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -301,8 +326,10 @@ mod tests {
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use headquarter_core::testing::{FixedClock, MemoryDevices};
-    use headquarter_core::{AgentService, Caller, DeviceService, HubKeys, Level, NewToken};
-    use headquarter_protocol::{KeyHash, Platform, Token, paths};
+    use headquarter_core::{
+        AgentService, Caller, DeviceService, HubKeys, Level, NewToken, TelemetryService,
+    };
+    use headquarter_protocol::{FieldId, KeyHash, Platform, Token, paths};
     use http_body_util::{BodyExt, Full};
     use hyper::client::conn::http1::SendRequest;
     use hyper_util::rt::TokioIo;
@@ -333,6 +360,7 @@ mod tests {
         address: SocketAddr,
         keys: Arc<HubKeyFiles>,
         devices: DeviceService,
+        repository: Arc<MemoryDevices>,
         polls: Arc<Polls>,
         admin: Caller,
         directory: PathBuf,
@@ -353,9 +381,10 @@ mod tests {
         let clock = Arc::new(FixedClock::new());
         let devices = DeviceService::new(repository.clone(), clock.clone(), keys.clone());
         // A one second wait keeps idle polls short.
-        let agent = AgentService::new(repository, clock, keys.clone(), 1);
+        let agent = AgentService::new(repository.clone(), clock.clone(), keys.clone(), 1);
+        let telemetry = TelemetryService::new(repository.clone(), repository.clone(), clock, 1);
         let polls = Arc::new(Polls::default());
-        let app = create_device_app(agent, devices.clone(), polls.clone());
+        let app = create_device_app(agent, devices.clone(), telemetry, polls.clone());
         let tls = Arc::new(listener::tls(provider(), keys.clone()).expect("tls"));
         let socket = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = socket.local_addr().expect("address");
@@ -365,6 +394,7 @@ mod tests {
             address,
             keys,
             devices,
+            repository,
             polls,
             admin: Caller::Account {
                 id: Uuid::now_v7(),
@@ -625,6 +655,12 @@ mod tests {
             .post(paths::REPORTS, &report("health.cpu", json!(12)))
             .await;
         assert_eq!(accepted.status, StatusCode::NO_CONTENT);
+        // The agent's clock is far behind: the sample moves by the offset and is stored.
+        let readings = hub.repository.readings(id);
+        assert_eq!(
+            readings[&FieldId::Cpu].value,
+            headquarter_protocol::Value::Number(12.0)
+        );
         let ceiling = agent
             .post(paths::REPORTS, &report("health.memory", json!(40)))
             .await;

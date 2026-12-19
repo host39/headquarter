@@ -9,7 +9,7 @@ pub mod repositories;
 pub mod services;
 
 pub use crate::domains::devices::entities::{
-    Audit, AuditAction, Device, DeviceState, EnrollmentToken, Expiry,
+    Audit, AuditAction, Device, DeviceState, EnrollmentToken, Expiry, Forget, History,
 };
 pub use crate::domains::devices::repositories::{
     Announcement, DeviceQuery, DeviceRepository, Enrollment,

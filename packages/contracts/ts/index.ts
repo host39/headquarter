@@ -10,12 +10,27 @@ import type { DevicePlatform } from "@contracts/generated/DevicePlatform";
 import type { DeviceState } from "@contracts/generated/DeviceState";
 import type { EnrollmentTokenDto } from "@contracts/generated/EnrollmentTokenDto";
 import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
+import type { FieldCategory } from "@contracts/generated/FieldCategory";
+import type { FieldClass } from "@contracts/generated/FieldClass";
+import type { FieldStatus } from "@contracts/generated/FieldStatus";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
+import type { HistoryChoice } from "@contracts/generated/HistoryChoice";
+import type { HistoryPointDto } from "@contracts/generated/HistoryPointDto";
+import type { HistoryRange } from "@contracts/generated/HistoryRange";
+import type { HistorySeriesDto } from "@contracts/generated/HistorySeriesDto";
 import type { HubKeyDto } from "@contracts/generated/HubKeyDto";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { RootResponse } from "@contracts/generated/RootResponse";
+import type { SharingDto } from "@contracts/generated/SharingDto";
+import type { SharingFieldChange } from "@contracts/generated/SharingFieldChange";
+import type { SharingFieldDto } from "@contracts/generated/SharingFieldDto";
+import type { TelemetryDto } from "@contracts/generated/TelemetryDto";
+import type { TelemetryFieldDto } from "@contracts/generated/TelemetryFieldDto";
+import type { TelemetryHistoryDto } from "@contracts/generated/TelemetryHistoryDto";
+import type { TelemetryValue } from "@contracts/generated/TelemetryValue";
 import type { TokenExpiry } from "@contracts/generated/TokenExpiry";
 import type { UpdateDeviceRequest } from "@contracts/generated/UpdateDeviceRequest";
+import type { UpdateSharingRequest } from "@contracts/generated/UpdateSharingRequest";
 import { z } from "zod";
 
 export type { CreatedEnrollmentTokenDto } from "@contracts/generated/CreatedEnrollmentTokenDto";
@@ -28,13 +43,28 @@ export type { DevicePlatform } from "@contracts/generated/DevicePlatform";
 export type { DeviceState } from "@contracts/generated/DeviceState";
 export type { EnrollmentTokenDto } from "@contracts/generated/EnrollmentTokenDto";
 export type { ErrorResponse } from "@contracts/generated/ErrorResponse";
+export type { FieldCategory } from "@contracts/generated/FieldCategory";
+export type { FieldClass } from "@contracts/generated/FieldClass";
+export type { FieldStatus } from "@contracts/generated/FieldStatus";
 export type { HealthResponse } from "@contracts/generated/HealthResponse";
+export type { HistoryChoice } from "@contracts/generated/HistoryChoice";
+export type { HistoryPointDto } from "@contracts/generated/HistoryPointDto";
+export type { HistoryRange } from "@contracts/generated/HistoryRange";
+export type { HistorySeriesDto } from "@contracts/generated/HistorySeriesDto";
 export type { HubKeyDto } from "@contracts/generated/HubKeyDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { RootResponse } from "@contracts/generated/RootResponse";
+export type { SharingDto } from "@contracts/generated/SharingDto";
+export type { SharingFieldChange } from "@contracts/generated/SharingFieldChange";
+export type { SharingFieldDto } from "@contracts/generated/SharingFieldDto";
+export type { TelemetryDto } from "@contracts/generated/TelemetryDto";
+export type { TelemetryFieldDto } from "@contracts/generated/TelemetryFieldDto";
+export type { TelemetryHistoryDto } from "@contracts/generated/TelemetryHistoryDto";
+export type { TelemetryValue } from "@contracts/generated/TelemetryValue";
 export type { TokenExpiry } from "@contracts/generated/TokenExpiry";
 export type { UpdateDeviceRequest } from "@contracts/generated/UpdateDeviceRequest";
+export type { UpdateSharingRequest } from "@contracts/generated/UpdateSharingRequest";
 
 export const REQUEST_ID_HEADER = "X-Request-Id";
 
@@ -135,6 +165,7 @@ export const deviceSchema = z.object({
   createdAt: z.iso.datetime({ offset: true }),
   updatedAt: z.iso.datetime({ offset: true }),
   lastSeenAt: z.iso.datetime({ offset: true }),
+  online: z.boolean(),
   approvedAt: z.iso.datetime({ offset: true }).nullable(),
   archivedAt: z.iso.datetime({ offset: true }).nullable(),
   details: deviceDetailsSchema.nullable(),
@@ -152,3 +183,108 @@ export const updateDeviceRequestSchema = z.strictObject({
   name: z.string().optional(),
   ownerId: z.uuid().optional(),
 }) satisfies z.ZodType<UpdateDeviceRequest>;
+
+export const fieldCategorySchema = z.enum([
+  "device",
+  "health",
+  "network",
+  "apps",
+  "containers",
+  "router",
+]) satisfies z.ZodType<FieldCategory>;
+
+export const fieldClassSchema = z.enum(["standard", "personal"]) satisfies z.ZodType<FieldClass>;
+
+export const fieldStatusSchema = z.enum([
+  "notSupported",
+  "deviceOff",
+  "ownerOff",
+  "shared",
+]) satisfies z.ZodType<FieldStatus>;
+
+export const historyChoiceSchema = z.enum([
+  "latest",
+  "7d",
+  "30d",
+  "90d",
+]) satisfies z.ZodType<HistoryChoice>;
+
+export const historyRangeSchema = z.enum([
+  "24h",
+  "7d",
+  "30d",
+  "90d",
+]) satisfies z.ZodType<HistoryRange>;
+
+export const telemetryValueSchema = z.union([
+  z.number(),
+  z.string(),
+  z.array(z.string()),
+  z.record(z.string(), z.number()),
+  z.array(z.record(z.string(), z.string())),
+]) satisfies z.ZodType<TelemetryValue>;
+
+export const telemetryFieldSchema = z.object({
+  id: z.string(),
+  category: fieldCategorySchema,
+  status: fieldStatusSchema,
+  history: historyChoiceSchema,
+  value: telemetryValueSchema.nullable(),
+  sampledAt: z.iso.datetime({ offset: true }).nullable(),
+  stale: z.boolean(),
+}) satisfies z.ZodType<TelemetryFieldDto>;
+
+export const telemetrySchema = z.object({
+  deviceId: z.uuid(),
+  online: z.boolean(),
+  lastSeenAt: z.iso.datetime({ offset: true }),
+  interval: z.number().int().positive(),
+  fields: z.array(telemetryFieldSchema),
+}) satisfies z.ZodType<TelemetryDto>;
+
+export const historyPointSchema = z.object({
+  time: z.iso.datetime({ offset: true }),
+  minimum: z.number(),
+  maximum: z.number(),
+  average: z.number(),
+}) satisfies z.ZodType<HistoryPointDto>;
+
+export const historySeriesSchema = z.object({
+  instance: z.string().nullable(),
+  points: z.array(historyPointSchema),
+}) satisfies z.ZodType<HistorySeriesDto>;
+
+export const telemetryHistorySchema = z.object({
+  field: z.string(),
+  range: historyRangeSchema,
+  series: z.array(historySeriesSchema),
+}) satisfies z.ZodType<TelemetryHistoryDto>;
+
+export const sharingFieldSchema = z.object({
+  id: z.string(),
+  category: fieldCategorySchema,
+  class: fieldClassSchema,
+  supported: z.boolean(),
+  allowedOnDevice: z.boolean(),
+  shared: z.boolean(),
+  keepsHistory: z.boolean(),
+  history: historyChoiceSchema,
+}) satisfies z.ZodType<SharingFieldDto>;
+
+export const sharingSchema = z.object({
+  deviceId: z.uuid(),
+  interval: z.number().int().positive(),
+  readOnly: z.boolean(),
+  editable: z.boolean(),
+  fields: z.array(sharingFieldSchema),
+}) satisfies z.ZodType<SharingDto>;
+
+export const sharingFieldChangeSchema = z.strictObject({
+  shared: z.boolean().optional(),
+  history: historyChoiceSchema.optional(),
+}) satisfies z.ZodType<SharingFieldChange>;
+
+export const updateSharingRequestSchema = z.strictObject({
+  interval: z.number().int().min(60).max(86400).optional(),
+  fields: z.record(z.string(), sharingFieldChangeSchema).optional(),
+}) satisfies z.ZodType<UpdateSharingRequest>;
