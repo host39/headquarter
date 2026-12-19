@@ -83,7 +83,7 @@ A homelab grows fast. Services end up scattered across ports, hosts, and bookmar
                                        channels
 ```
 
-The hub API is Rust (axum) on PostgreSQL, from the shared template. The agent language and the client stack are still open (see the issues).
+The hub API is Rust (axum) on PostgreSQL, from the shared template. The device agent is Rust too: one static binary per CPU architecture for servers and routers ([ADR-007](docs/adr/007-agent-language-and-footprint.md)). The client stack is still open (see the issues).
 
 ## Security Considerations
 
@@ -97,7 +97,7 @@ Headquarter will have control over the Docker socket, which is effectively root 
 
 ## Roadmap
 
-- [ ] Decide on the agent stack
+- [x] Decide on the agent stack
 - [ ] Design the hub and agent split (see [multi-node architecture](docs/multi-node-architecture.md))
 - [ ] Minimal agent: enrollment, heartbeat, system metrics
 - [ ] Admin view of all machines vs user view of available services

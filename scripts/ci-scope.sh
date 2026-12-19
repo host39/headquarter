@@ -14,22 +14,27 @@ classify() (
   trap 'rm -f -- "$paths"' EXIT
   git diff --no-renames --name-only -z "$2" HEAD -- > "$paths" || return 1
   [[ -s "$paths" ]] || return 1
-  rust=false ts=false markdown=false image=false
+  rust=false ts=false markdown=false image=false agent=false
   while IFS= read -r -d '' path; do
     case "$path" in
       *.md) markdown=true ;;
       apps/api/Dockerfile|.dockerignore|apps/api/src/bin/*|packages/database/migrations/*|packages/database/build.rs|\
       Cargo.lock|Cargo.toml|rust-toolchain.toml|.cargo/*|apps/api/Cargo.toml|apps/agent/Cargo.toml|packages/*/Cargo.toml)
         rust=true image=true
-        [[ "$path" != packages/contracts/* ]] || ts=true ;;
-      apps/agent/*|apps/api/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*|packages/protocol/*)
+        [[ "$path" != packages/contracts/* ]] || ts=true
+        case "$path" in
+          Cargo.lock|Cargo.toml|.cargo/*|apps/agent/Cargo.toml|packages/protocol/Cargo.toml) agent=true ;;
+        esac ;;
+      apps/agent/*|packages/protocol/*) rust=true agent=true ;;
+      apps/api/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*)
         rust=true ;;
+      scripts/agent-*) agent=true ;;
       rustfmt.toml) rust=true ;;
       packages/contracts/*) rust=true ts=true ;;
       *) return 1 ;;
     esac
   done < "$paths"
-  printf 'rust=%s\nts=%s\nmarkdown=%s\nimage=%s\n' "$rust" "$ts" "$markdown" "$image"
+  printf 'rust=%s\nts=%s\nmarkdown=%s\nimage=%s\nagent=%s\n' "$rust" "$ts" "$markdown" "$image" "$agent"
 )
 
-classify "${1-}" "${2-}" || printf 'rust=true\nweb=true\nmarkdown=true\nimage=true\n'
+classify "${1-}" "${2-}" || printf 'rust=true\nts=true\nmarkdown=true\nimage=true\nagent=true\n'

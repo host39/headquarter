@@ -99,3 +99,13 @@ opt-level = 3
 # Release builds drop their symbols, which makes the binaries markedly smaller.
 [profile.release]
 strip = true
+
+# Agent release binaries (ADR-007), built by `scripts/agent-build.sh` on the pinned nightly with a
+# size-optimized standard library. Never used for the hub.
+[profile.agent]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

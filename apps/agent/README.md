@@ -101,7 +101,43 @@ Measured on 2026-12-19 in a Linux container (gVisor) on x86_64 against the hub's
 | Binary, default release profile (glibc, stripped) | 4.4 MB, 1.24 MiB with `xz -9e` |
 | Binary, `opt-level = "z"`, LTO, one codegen unit, `panic = "abort"` (glibc, stripped) | 2.2 MB, 747 KiB with `xz -9e` |
 
-Not measured here: static musl builds with the size-optimized standard library and the router targets, which ADR-007 measured at about 1.8 MiB RSS for the spike; building and size-checking those is #29, and measuring on real routers (including boot entropy waits on MIPS) is #14. The context switch count under gVisor is a weak signal.
+Release binaries (below) on 2026-12-19, nightly-2026-12-18, default features:
+
+| Target | Stripped | `xz -9e` | Size budget |
+| --- | --- | --- | --- |
+| `x86_64-unknown-linux-musl` | 1891 KiB | 655 KiB | 2100 KiB |
+| `aarch64-unknown-linux-musl` | 1501 KiB | 605 KiB | 1650 KiB |
+| `armv7-unknown-linux-musleabihf` | 1179 KiB | 495 KiB | 1300 KiB |
+| `mipsel-unknown-linux-musl` | 1802 KiB | 567 KiB | 2000 KiB |
+| `mips-unknown-linux-musl` | 1801 KiB | 557 KiB | 2000 KiB |
+
+Not measured here: memory of the musl builds, and anything on real routers (including boot entropy waits on MIPS), which is #14. The context switch count under gVisor is a weak signal.
+
+## Release Builds
+
+Release binaries follow ADR-007 and ADR-012. `scripts/agent-build.sh <target>` builds one static musl binary with the `agent` Cargo profile (`opt-level = "z"`, LTO, one codegen unit, stripped) on the pinned nightly, a standard library built with `optimize_for_size`, immediate abort on panic, Zig as the linker through cargo-zigbuild, and the dependency list embedded by cargo-auditable. MIPS links as static non-PIE. Source, Cargo and toolchain paths are remapped, so two checkouts build the same bytes.
+
+| Script | Does |
+| --- | --- |
+| `scripts/agent-build.sh <target>` | Builds and prints the binary's path; installs the pinned nightly with `rust-src` when missing |
+| `scripts/agent-size.sh <target> <binary>` | Fails when the binary is over its target's budget |
+| `scripts/agent-smoke.sh <target> <binary>` | Enrolls against a stand-in TLS hub under qemu-user: the handshake with the pinned key must work, and a wrong pin must be refused |
+| `scripts/agent-release.sh <version> <binaries> <output>` | One tarball per ISA (binary and LICENSE), `release.json` with each file's SHA-256 and size, `SHA256SUMS` |
+| `scripts/agent-sign.sh <output>` | Signs `release.json` with minisign and checks the signature against `apps/agent/release.pub` |
+
+Locally they need rustup, `cargo install --locked cargo-zigbuild cargo-auditable`, Zig (`pip install ziglang` works), and for the smoke test `openssl`, `python3` and `qemu-user-static`.
+
+**Pull requests.** The `Agent <target>` jobs of the code quality workflow build, size-check and smoke-test every target when the agent, the protocol crate, the workspace manifests or these scripts change. A binary over its budget fails the pull request. Raise a budget in `scripts/agent-size.sh` only on purpose, in the pull request that needs it, and say why.
+
+**Releases.** Pushing a tag `v<version>` that matches the workspace version runs `.github/workflows/agent-release.yml`: every target is built twice in separate jobs and the release fails if the two builds differ; then a job in the `release` environment assembles, adds a CycloneDX SBOM, signs, attests build provenance and the SBOM, and publishes a GitHub Release with the tarballs, `release.json`, `release.json.minisig`, the SBOM and `SHA256SUMS`. Check a download with `minisign -Vm release.json -p release.pub`, `sha256sum -c SHA256SUMS` and `gh attestation verify <file> --repo host39/headquarter`.
+
+Before the first release the owner sets up the key (ADR-012 leaves the choice between this default and signing offline open):
+
+1. `minisign -G -W -p release.pub -s release.key` on a trusted machine (`-W` leaves the key unencrypted, so CI needs no password).
+2. Commit `release.pub` as `apps/agent/release.pub`; #31 embeds it in the agent.
+3. In the repository settings, create the `release` environment with required reviewers and tag rule `v*`, and add the text of `release.key` as its secret `AGENT_RELEASE_KEY`. Keep an offline copy of the key.
+
+The `.deb` and the OpenWrt `.apk` feed come with #13 and #14 and reuse these binaries.
 
 ## Tests
 

@@ -25,6 +25,7 @@ jobs:
       ts: ${{ steps.scope.outputs.ts }}
       markdown: ${{ steps.scope.outputs.markdown }}
       image: ${{ steps.scope.outputs.image }}
+      agent: ${{ steps.scope.outputs.agent }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -187,3 +188,62 @@ jobs:
         run: |
           docker build -f apps/api/Dockerfile -t headquarter-api:ci .
           docker run --rm --read-only --network host --env-file apps/api/.env.local headquarter-api:ci migrate
+
+  # The agent's release binaries (#29, ADR-007): every target on the pinned nightly, its size budget,
+  # and an enrollment over TLS under QEMU. Releases build the same way in agent-release.yml.
+  agent:
+    name: Agent ${{ matrix.target }}
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.agent == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-musl
+          - aarch64-unknown-linux-musl
+          - armv7-unknown-linux-musleabihf
+          - mipsel-unknown-linux-musl
+          - mips-unknown-linux-musl
+    env:
+      CARGO_TERM_COLOR: always
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Require a successful scope check
+        if: needs.scope.result != 'success'
+        run: exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-zigbuild and cargo-auditable
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-zigbuild@0.25.0,cargo-auditable@0.7.8
+
+      - name: Install Zig and QEMU
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet --require-hashes -r scripts/agent-zig.txt
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+          if [ "$TARGET" != x86_64-unknown-linux-musl ]; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q --no-install-recommends qemu-user-static
+          fi
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: agent-${{ matrix.target }}
+
+      - name: Build
+        run: echo "BINARY=$(bash scripts/agent-build.sh "$TARGET")" >> "$GITHUB_ENV"
+
+      - name: Check the size budget
+        run: bash scripts/agent-size.sh "$TARGET" "$BINARY"
+
+      - name: Enroll against a stand-in hub
+        run: bash scripts/agent-smoke.sh "$TARGET" "$BINARY"

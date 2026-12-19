@@ -1,0 +1,197 @@
+name: Agent release
+
+# A version tag builds every agent target twice in separate jobs, fails when the two builds
+# differ, signs the release manifest with the release key and publishes a GitHub Release with
+# checksums, an SBOM and build attestations (#29, ADR-007, ADR-012). Only the publish job sees
+# the key: it runs in the `release` environment, which the owner protects with required reviewers.
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-slim
+    timeout-minutes: 3
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      epoch: ${{ steps.version.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Match the tag to the workspace version
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "v$version" != "$TAG" ]; then
+            echo "Tag $TAG does not match the workspace version $version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.target }} (${{ matrix.copy }})
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        target:
+          - x86_64-unknown-linux-musl
+          - aarch64-unknown-linux-musl
+          - armv7-unknown-linux-musleabihf
+          - mipsel-unknown-linux-musl
+          - mips-unknown-linux-musl
+        copy: [first, second]
+    env:
+      CARGO_TERM_COLOR: always
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-zigbuild and cargo-auditable
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-zigbuild@0.25.0,cargo-auditable@0.7.8
+
+      - name: Install Zig and QEMU
+        env:
+          COPY: ${{ matrix.copy }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet --require-hashes -r scripts/agent-zig.txt
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+          if [ "$COPY" = first ] && [ "$TARGET" != x86_64-unknown-linux-musl ]; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q --no-install-recommends qemu-user-static
+          fi
+
+      # No Cargo cache: each copy builds from a clean tree, so the comparison means something.
+      - name: Build
+        run: |
+          binary=$(bash scripts/agent-build.sh "$TARGET")
+          mkdir -p "dist/$TARGET"
+          cp "$binary" "dist/$TARGET/headquarter-agent"
+
+      - name: Check the size budget
+        if: matrix.copy == 'first'
+        run: bash scripts/agent-size.sh "$TARGET" "dist/$TARGET/headquarter-agent"
+
+      - name: Enroll against a stand-in hub
+        if: matrix.copy == 'first'
+        run: bash scripts/agent-smoke.sh "$TARGET" "dist/$TARGET/headquarter-agent"
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-${{ matrix.copy }}-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Sign and publish
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      SOURCE_DATE_EPOCH: ${{ needs.version.outputs.epoch }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install cargo-cyclonedx
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-cyclonedx@0.5.10
+
+      - name: Install minisign
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends minisign
+
+      - name: Download the first builds
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: agent-first-*
+          path: first
+          merge-multiple: true
+
+      - name: Download the second builds
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: agent-second-*
+          path: second
+          merge-multiple: true
+
+      - name: Require reproducible binaries
+        run: |
+          for binary in first/*/headquarter-agent; do
+            cmp "$binary" "second/${binary#first/}" || {
+              echo "The two builds of ${binary#first/} differ" >&2
+              exit 1
+            }
+          done
+
+      - name: Assemble
+        run: bash scripts/agent-release.sh "$VERSION" first release
+
+      # One SBOM for the shipped dependency tree; the five targets share it.
+      - name: SBOM
+        run: |
+          cargo cyclonedx --manifest-path apps/agent/Cargo.toml --no-build-deps --spec-version 1.6 \
+            --format json --target x86_64-unknown-linux-musl --override-filename sbom
+          cp apps/agent/sbom.json "release/headquarter-agent-$VERSION.cdx.json"
+
+      - name: Sign
+        env:
+          AGENT_RELEASE_KEY: ${{ secrets.AGENT_RELEASE_KEY }}
+        run: bash scripts/agent-sign.sh release
+
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release/*.tar.gz
+            release/release.json
+
+      - name: Attest the SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*.tar.gz
+          sbom-path: release/headquarter-agent-${{ needs.version.outputs.version }}.cdx.json
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          prerelease=()
+          [[ "$VERSION" != *-* ]] || prerelease=(--prerelease)
+          gh release create "$TAG" release/* --verify-tag "${prerelease[@]}" \
+            --title "Headquarter agent $VERSION" --generate-notes
