@@ -27,7 +27,7 @@ rsauth = { git = "https://github.com/atb00ker/rsauth", rev = "bc19bc333160d3c285
 # External crates
 async-trait = "0.1.92"
 axum = "0.8.9"
-base64 = "0.22.1"
+base64 = "0.23.1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 # gzip request bodies in the device listener tests.
 flate2 = "1.1.11"
