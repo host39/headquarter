@@ -3,7 +3,7 @@
 # a phone (ADR-013): the control provider answers only the adb shell, the library loads, the
 # Keystore seal works, the collectors run, and enrollment reaches a stand-in hub on the host over
 # pinned TLS (it answers 418, so a working agent fails with `agent.hub.status 418`; with a wrong
-# pin it must report `agent.hub.pin-mismatch`).
+# pin rustls must refuse the hub's certificate, ApplicationVerificationFailure).
 #
 #   scripts/agent-android-smoke.sh <apk>
 #
@@ -65,7 +65,7 @@ output=$(control enroll --arg "10.0.2.2:$port" --extra "token:s:hq1.$id.$secret.
 [[ "$output" == *"agent.hub.status 418"* ]] ||
   fail "Enrollment did not reach the stand-in hub over TLS:" "$output $(cat hub.log)"
 output=$(control enroll --arg "10.0.2.2:$port" --extra "token:s:hq1.$id.$secret.$wrong")
-[[ "$output" == *"agent.hub.pin-mismatch"* && "$output" != *"agent.hub.status"* ]] ||
+[[ "$output" == *"ApplicationVerificationFailure"* && "$output" != *"agent.hub.status"* ]] ||
   fail "The agent did not refuse a hub whose key does not match the pin:" "$output"
 
 # The config now names the hub; the policy lists what the collectors read on this phone.
