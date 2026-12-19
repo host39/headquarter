@@ -81,6 +81,8 @@ impl Install {
     /// database lists it, otherwise the file this process runs from.
     pub fn detect(platform: Platform, root: &Path) -> Result<Self, String> {
         match platform {
+            // The app installs its own update through `PackageInstaller` (ADR-013).
+            Platform::Android => Err("Android updates go through the app".to_owned()),
             Platform::OpenWrt => {
                 let arch = crate::system::read_line(&root.join("etc/apk/arch"))
                     .ok_or("the OpenWrt package architecture is unknown")?;
@@ -120,6 +122,7 @@ impl Install {
             Package::Tarball => "tarball",
             Package::Deb => ".deb",
             Package::Apk => ".apk",
+            Package::Android => "Android app",
         };
         manifest
             .artifact(kind, arch)
@@ -430,7 +433,7 @@ impl Updater<'_> {
         check(artifact, &bytes)?;
         let (bytes, name) = match artifact.kind {
             Package::Tarball => (binary(&bytes)?, BINARY),
-            Package::Deb | Package::Apk => (bytes, artifact.file.as_str()),
+            Package::Deb | Package::Apk | Package::Android => (bytes, artifact.file.as_str()),
         };
         let copy = self.paths.work.join(format!("{}-{name}", manifest.version));
         write(&copy, &bytes, 0o600).map_err(|error| format!("the copy failed: {error}"))?;

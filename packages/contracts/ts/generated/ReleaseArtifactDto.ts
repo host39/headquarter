@@ -6,7 +6,7 @@ import type { ReleasePackage } from "./ReleasePackage";
  */
 export type ReleaseArtifactDto = { file: string, kind: ReleasePackage, isa: string, 
 /**
- * The Debian or OpenWrt package architecture; `null` for a tarball.
+ * The Debian or OpenWrt package architecture, or the Android ABI; `null` for a tarball.
  */
 arch: string | null, size: number, 
 /**

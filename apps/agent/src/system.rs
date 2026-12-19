@@ -7,9 +7,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use headquarter_protocol::Platform;
 use headquarter_protocol::limits::TEXT_BYTES;
 
-/// OpenWrt when `/etc/openwrt_release` exists, plain Linux otherwise.
+/// Android for an Android build; otherwise OpenWrt when `/etc/openwrt_release` exists, plain
+/// Linux when it does not.
 pub fn platform() -> Platform {
-    if Path::new("/etc/openwrt_release").exists() {
+    if cfg!(target_os = "android") {
+        Platform::Android
+    } else if Path::new("/etc/openwrt_release").exists() {
         Platform::OpenWrt
     } else {
         Platform::Linux

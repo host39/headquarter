@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, TimeDelta, Utc};
 use headquarter_protocol::limits::DEFAULT_INTERVAL;
 use headquarter_protocol::{
-    CapabilityId, DevicePolicy, FieldId, KeyHash, Platform, Policy, Refusal, Settings, State,
+    Background, CapabilityId, DevicePolicy, FieldId, KeyHash, Platform, Policy, Refusal, Settings,
+    State,
 };
 use uuid::Uuid;
 
@@ -67,6 +68,8 @@ pub struct Device {
     pub supported: BTreeSet<CapabilityId>,
     /// The agent's local policy: the ceiling of what it collects and runs (ADR-010).
     pub device_policy: DevicePolicy,
+    /// How Android limits the agent's background work, from Capabilities (ADR-013).
+    pub background: Option<Background>,
     /// What the owner shares and which capabilities are on (ADR-010). Starts at the catalog
     /// defaults.
     pub owner_policy: Policy,
@@ -158,6 +161,7 @@ impl Device {
 
     /// What the hub wants from the agent. `pins` are the hub keys the agent should accept.
     pub fn wire_settings(&self, pins: Vec<KeyHash>, wait: u32) -> Settings {
+        let wait = self.wait(wait);
         let mut policy = self.owner_policy.clone();
         if self.read_only {
             policy.capabilities.clear();
@@ -176,9 +180,20 @@ impl Device {
         self.history.get(&field).copied().unwrap_or(History::Latest)
     }
 
-    /// Online: a request within twice the long poll wait plus 15 seconds (ADR-008).
+    /// The long poll wait this device gets from the hub's `wait`: 0 on a platform that does not
+    /// long poll (ADR-013), where the agent polls once per report instead.
+    pub fn wait(&self, wait: u32) -> u32 {
+        if self.platform.long_polls() { wait } else { 0 }
+    }
+
+    /// Online: a request within twice the long poll wait plus 15 seconds (ADR-008). A device that
+    /// polls once per report (ADR-013) gets twice its report interval plus 15 seconds instead.
     pub fn online(&self, now: DateTime<Utc>, wait: u32) -> bool {
-        now - self.last_seen_at <= TimeDelta::seconds(2 * i64::from(wait) + 15)
+        let window = match self.wait(wait) {
+            0 => self.interval,
+            wait => wait,
+        };
+        now - self.last_seen_at <= TimeDelta::seconds(2 * i64::from(window) + 15)
     }
 
     /// Whether a value sampled at `at` is stale: older than twice the report interval (ADR-008).
@@ -492,6 +507,39 @@ mod tests {
                 .contains(&FieldId::Hosts)
         );
         assert!(shared.capabilities.is_empty());
+    }
+
+    #[test]
+    fn phones_get_platform_defaults() {
+        let phone = default_policy(Platform::Android, true);
+        assert!(phone.fields.contains(&FieldId::Lock) && phone.fields.contains(&FieldId::Battery));
+        assert!(!phone.fields.contains(&FieldId::Cpu) && !phone.fields.contains(&FieldId::Load));
+        assert!(
+            !default_policy(Platform::Linux, true)
+                .fields
+                .contains(&FieldId::Lock)
+        );
+    }
+
+    #[test]
+    fn phones_poll_once_per_report() {
+        let now = Utc::now();
+        let mut phone = Device {
+            interval: 900,
+            ..crate::testing::device(Platform::Android)
+        };
+        assert_eq!(phone.wire_settings(vec![], 45).wait, 0);
+        phone.last_seen_at = now - TimeDelta::seconds(1800);
+        assert!(phone.online(now, 45));
+        phone.last_seen_at = now - TimeDelta::seconds(1816);
+        assert!(!phone.online(now, 45));
+
+        let mut server = device(DeviceState::Active, None);
+        assert_eq!(server.wire_settings(vec![], 45).wait, 45);
+        server.last_seen_at = now - TimeDelta::seconds(105);
+        assert!(server.online(now, 45));
+        server.last_seen_at = now - TimeDelta::seconds(106);
+        assert!(!server.online(now, 45));
     }
 
     #[test]

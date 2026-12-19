@@ -29,7 +29,7 @@ CREATE TABLE devices (
   -- Ask Me Before Each Change, set by the owner: commands wait for the owner's approval.
   ask_before_change boolean NOT NULL,
   state         text        NOT NULL CHECK (state IN ('pending', 'active', 'rejected', 'revoked')),
-  platform      text        NOT NULL CHECK (platform IN ('linux', 'openwrt')),
+  platform      text        NOT NULL CHECK (platform IN ('linux', 'openwrt', 'android')),
   name          text        NOT NULL,
   hostname      text        NOT NULL,
   agent_version text        NOT NULL,
@@ -43,10 +43,13 @@ CREATE TABLE devices (
   supported     text[]      NOT NULL,
   -- The agent's local policy (the ceiling) and the owner policy, as protocol JSON (ADR-010).
   device_policy jsonb       NOT NULL,
+  -- How Android limits the agent's background work, as protocol JSON (ADR-013).
+  background    jsonb,
   owner_policy  jsonb       NOT NULL,
   -- Days of history kept per field id (7, 30 or 90); a field left out keeps its latest value only.
   field_history jsonb       NOT NULL,
   CHECK (replaces IS NULL OR state = 'pending'),
+  CHECK (background IS NULL OR platform = 'android'),
   CHECK (next_key_hash IS NULL OR rotation_requested_at IS NOT NULL),
   CHECK ((archived_at IS NOT NULL) = (state IN ('rejected', 'revoked')))
 );
@@ -71,7 +74,7 @@ CREATE TABLE enrollment_tokens (
   require_approval boolean     NOT NULL,
   -- The token's lookup handle (base64url); not secret.
   id               text        PRIMARY KEY,
-  platform         text        NOT NULL CHECK (platform IN ('linux', 'openwrt')),
+  platform         text        NOT NULL CHECK (platform IN ('linux', 'openwrt', 'android')),
   name             text        NOT NULL,
   -- SHA-256 of the token secret; the secret itself is never stored.
   secret_hash      bytea       NOT NULL CHECK (octet_length(secret_hash) = 32),

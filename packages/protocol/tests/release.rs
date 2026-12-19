@@ -27,7 +27,9 @@ fn manifest(version: &str) -> Vec<u8> {
             {"file": "headquarter-agent_0.2.0_amd64.deb", "kind": "deb", "isa": "x86_64",
              "arch": "amd64", "target": "x86_64-unknown-linux-musl", "sha256": "b".repeat(64), "size": 20},
             {"file": "headquarter-agent_0.2.0_mips_24kc.apk", "kind": "apk", "isa": "mips",
-             "arch": "mips_24kc", "target": "mips-unknown-linux-musl", "sha256": "c".repeat(64), "size": 30}
+             "arch": "mips_24kc", "target": "mips-unknown-linux-musl", "sha256": "c".repeat(64), "size": 30},
+            {"file": "headquarter-agent-0.2.0-arm64-v8a.apk", "kind": "android", "isa": "aarch64",
+             "arch": "arm64-v8a", "target": "aarch64-linux-android", "sha256": "d".repeat(64), "size": 40}
         ]
     }))
     .expect("json")
@@ -48,6 +50,13 @@ fn verifies_with_either_algorithm_and_only_with_a_trusted_key() {
             Some(10)
         );
         assert!(release.artifact(Package::Apk, "mipsel_24kc").is_none());
+        assert_eq!(
+            release
+                .artifact(Package::Android, "arm64-v8a")
+                .map(|a| a.size),
+            Some(40)
+        );
+        assert!(release.artifact(Package::Apk, "arm64-v8a").is_none());
 
         let mut tampered = bytes.clone();
         let at = tampered.len() - 5;

@@ -65,6 +65,23 @@ fn router_fields_and_writes_are_openwrt_only() {
 }
 
 #[test]
+fn phones_have_no_cpu_or_load_and_report_their_lock() {
+    let android = |field: FieldId| field.field().supports(Platform::Android);
+    assert!(!android(FieldId::Cpu) && !android(FieldId::Load));
+    assert!(android(FieldId::Memory) && android(FieldId::Battery) && android(FieldId::Apps));
+    assert!(!android(FieldId::Containers) && !android(FieldId::Leases));
+    assert!(android(FieldId::Lock));
+    assert!(!FieldId::Lock.field().supports(Platform::Linux));
+    assert_eq!(FieldId::Lock.field().class, Class::Standard);
+    assert!(!FieldId::Lock.field().history);
+    assert!(CapabilityId::AgentUpdate.supports(Platform::Android));
+    assert!(!CapabilityId::RoutesStatic.supports(Platform::Android));
+    assert!(!Platform::Android.long_polls());
+    assert!(Platform::Linux.long_polls() && Platform::OpenWrt.long_polls());
+    assert_eq!(Platform::parse("android"), Some(Platform::Android));
+}
+
+#[test]
 fn values_are_checked_against_the_catalog() {
     assert_eq!(Value::Number(100.0).check(FieldId::Cpu), Ok(()));
     assert_eq!(

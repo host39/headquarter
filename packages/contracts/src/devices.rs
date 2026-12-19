@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-/// The operating system family a device runs. Android follows in a later phase.
+/// The operating system family a device runs.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "lowercase")]
@@ -11,6 +11,31 @@ pub enum DevicePlatform {
     Linux,
     #[serde(rename = "openwrt")]
     OpenWrt,
+    Android,
+}
+
+/// Android's App Standby bucket, from least to most limited.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum StandbyBucket {
+    Exempted,
+    Active,
+    WorkingSet,
+    Frequent,
+    Rare,
+    /// About one report a day.
+    Restricted,
+}
+
+/// How Android limits the agent's background work. Unless battery use is Unrestricted
+/// (`exempt`), the bucket throttles how often the phone reports: "Limited by battery settings".
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundDto {
+    pub bucket: StandbyBucket,
+    pub exempt: bool,
 }
 
 /// `pending` waits for approval; `rejected` and `revoked` are archived.
@@ -101,6 +126,8 @@ pub struct DeviceDetailsDto {
     /// When the key was used from two addresses in turn: a copied or stolen key, or a device
     /// that moves between networks. The device keeps working; revoke it or rotate its key.
     pub key_conflict_at: Option<String>,
+    /// Android only, once the agent reported it; `null` elsewhere.
+    pub background: Option<BackgroundDto>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -119,7 +146,8 @@ pub struct DeviceDto {
     pub created_at: String,
     pub updated_at: String,
     pub last_seen_at: String,
-    /// A request within the last 105 seconds (twice the long poll wait plus 15 seconds).
+    /// A request within the last 105 seconds (twice the long poll wait plus 15 seconds); for a
+    /// phone, which polls once per report, within twice its report interval plus 15 seconds.
     pub online: bool,
     pub approved_at: Option<String>,
     /// When the device was rejected or revoked.
@@ -167,8 +195,13 @@ mod tests {
     #[test]
     fn uses_the_wire_ids() {
         assert_eq!(
-            serde_json::to_value([DevicePlatform::Linux, DevicePlatform::OpenWrt]).expect("json"),
-            json!(["linux", "openwrt"])
+            serde_json::to_value([
+                DevicePlatform::Linux,
+                DevicePlatform::OpenWrt,
+                DevicePlatform::Android
+            ])
+            .expect("json"),
+            json!(["linux", "openwrt", "android"])
         );
         assert_eq!(
             serde_json::to_value([TokenExpiry::Hour, TokenExpiry::Day, TokenExpiry::Week])

@@ -150,6 +150,7 @@ impl AgentService {
         if device.agent == message.agent
             && device.supported == message.supported
             && device.device_policy == message.policy
+            && device.background == message.background
         {
             return Ok(());
         }
@@ -169,6 +170,7 @@ impl AgentService {
             agent: message.agent,
             supported: message.supported,
             device_policy: message.policy,
+            background: message.background,
             ..device.changed(now)
         };
         if !self.devices.update(&device, &audits).await? {
@@ -620,6 +622,7 @@ mod tests {
             agent: agent.to_owned(),
             supported: BTreeSet::from([CapabilityId::HostsEntries]),
             policy,
+            background: None,
             sent: 0,
         };
         setup

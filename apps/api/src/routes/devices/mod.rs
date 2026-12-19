@@ -618,7 +618,7 @@ mod tests {
                 Method::POST,
                 "/api/v1/enrollment-tokens",
                 Some(&world.admin),
-                Some(json!({ "name": "NAS", "platform": "android" })),
+                Some(json!({ "name": "NAS", "platform": "windows" })),
             )
             .await;
         assert_eq!(unknown.status, StatusCode::BAD_REQUEST);

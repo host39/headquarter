@@ -23,7 +23,7 @@ pub struct ReleaseArtifactDto {
     pub file: String,
     pub kind: ReleasePackage,
     pub isa: String,
-    /// The Debian or OpenWrt package architecture; `null` for a tarball.
+    /// The Debian or OpenWrt package architecture, or the Android ABI; `null` for a tarball.
     pub arch: Option<String>,
     pub size: u64,
     /// The hub holds the file, so devices of this platform can update through it.
@@ -36,5 +36,8 @@ pub struct ReleaseArtifactDto {
 pub enum ReleasePackage {
     Tarball,
     Deb,
+    /// An OpenWrt package.
     Apk,
+    /// An Android app for one ABI.
+    Android,
 }

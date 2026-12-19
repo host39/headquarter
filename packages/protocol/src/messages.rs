@@ -136,6 +136,10 @@ pub struct Capabilities {
     #[serde(deserialize_with = "known_set")]
     pub supported: BTreeSet<CapabilityId>,
     pub policy: DevicePolicy,
+    /// How the system limits the agent's background work: Android only, where it decides how
+    /// often the agent runs at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Background>,
     pub sent: u64,
 }
 
@@ -144,7 +148,37 @@ impl Capabilities {
     pub fn validate(&self, platform: Platform) -> Result<(), Invalid> {
         version(&self.agent, "agent")?;
         supported(&self.supported, platform)?;
+        if self.background.is_some() && platform != Platform::Android {
+            return Err(Invalid::Background(platform));
+        }
         self.policy.validate(platform)
+    }
+}
+
+/// How Android limits the agent's background work ([ADR-013]). Operational data like the agent
+/// version: always shared, outside the catalog, so the portal can say "Limited by battery
+/// settings" instead of guessing why a phone reports rarely.
+///
+/// [ADR-013]: https://github.com/host39/headquarter/blob/main/docs/adr/013-android-agent-without-ui.md
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Background {
+    /// The App Standby bucket the system put the app in.
+    pub bucket: Bucket,
+    /// Whether battery use is Unrestricted (on the battery optimization exemption list), which
+    /// lifts the bucket's limits.
+    pub exempt: bool,
+}
+
+ids! {
+    /// Android's App Standby buckets, from least to most limited.
+    pub enum Bucket {
+        Exempted => "exempted",
+        Active => "active",
+        WorkingSet => "working_set",
+        Frequent => "frequent",
+        Rare => "rare",
+        /// Jobs about once a day: where an app nobody opens ends up after 8 days.
+        Restricted => "restricted",
     }
 }
 

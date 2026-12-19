@@ -299,3 +299,42 @@ jobs:
           else
             bash scripts/agent-openwrt-check.sh dist-openwrt/*_mips_24kc.apk
           fi
+
+  # The agent core for each Android ABI (#88, ADR-013): compiled with the NDK's clang and checked
+  # with Clippy. The library around it, its size budget and the APK come with #89 and #90.
+  agent-android:
+    name: Agent ${{ matrix.target }}
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.agent == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - aarch64-linux-android
+          - armv7-linux-androideabi
+          - x86_64-linux-android
+    env:
+      CARGO_TERM_COLOR: always
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Require a successful scope check
+        if: needs.scope.result != 'success'
+        run: exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust target
+        run: rustup target add "$TARGET"
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: agent-${{ matrix.target }}
+
+      - name: Check
+        run: bash scripts/agent-android-check.sh "$TARGET"

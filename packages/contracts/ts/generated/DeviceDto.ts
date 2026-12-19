@@ -13,7 +13,8 @@ ownerId: string | null, readOnly: boolean,
  */
 replaces: string | null, createdAt: string, updatedAt: string, lastSeenAt: string, 
 /**
- * A request within the last 105 seconds (twice the long poll wait plus 15 seconds).
+ * A request within the last 105 seconds (twice the long poll wait plus 15 seconds); for a
+ * phone, which polls once per report, within twice its report interval plus 15 seconds.
  */
 online: boolean, approvedAt: string | null, 
 /**

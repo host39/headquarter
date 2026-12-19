@@ -39,6 +39,7 @@ pub fn device(platform: Platform) -> Device {
         address: None,
         supported: BTreeSet::new(),
         device_policy: DevicePolicy::default(),
+        background: None,
         owner_policy: Policy::default(),
         ask: false,
         interval: DEFAULT_INTERVAL,

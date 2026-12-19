@@ -69,6 +69,18 @@ impl Modules {
         )
     )]
     pub fn builtin(config: &Config) -> Self {
+        // A build without modules, such as the Android core (ADR-013), adds nothing.
+        #[cfg_attr(
+            not(any(
+                feature = "device",
+                feature = "health",
+                feature = "network",
+                feature = "apps",
+                feature = "containers",
+                feature = "router"
+            )),
+            expect(unused_mut)
+        )]
         let mut modules = Self::default();
         #[cfg(feature = "device")]
         modules

@@ -34,8 +34,8 @@ pub use crate::command::{
 };
 pub use crate::error::Invalid;
 pub use crate::messages::{
-    Capabilities, Command, CommandResult, Download, Enroll, Enrolled, Outcome, Poll, PollAnswer,
-    Refusal, Report, Results, Rotate, Sample, Settings, State, VersionMismatch,
+    Background, Bucket, Capabilities, Command, CommandResult, Download, Enroll, Enrolled, Outcome,
+    Poll, PollAnswer, Refusal, Report, Results, Rotate, Sample, Settings, State, VersionMismatch,
 };
 pub use crate::policy::{DevicePolicy, Policy};
 pub use crate::release::{Artifact, Keys, Manifest, Package, ReleaseError, Version, newer};
