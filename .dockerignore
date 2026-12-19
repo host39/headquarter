@@ -1,0 +1,15 @@
+.git
+.github
+.claude
+.husky
+.vscode
+**/target
+**/node_modules
+**/dist
+**/.run
+**/.env
+**/.env.*
+**/*.env
+**/*.key
+**/*.pem
+docs

@@ -1,0 +1,30 @@
+[package]
+name = "headquarter-api"
+description = "axum HTTP server with OpenAPI routes and a migration command."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+axum = { workspace = true }
+headquarter-contracts = { workspace = true }
+headquarter-core = { workspace = true }
+headquarter-database = { workspace = true }
+headquarter-logger = { workspace = true }
+headquarter-middleware = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+utoipa = { workspace = true }
+utoipa-axum = { workspace = true }
+
+[dev-dependencies]
+base64 = { workspace = true }
+http-body-util = { workspace = true }
+sha2 = { workspace = true }
+tower = { workspace = true, features = ["util"] }
+
+[lints]
+workspace = true
