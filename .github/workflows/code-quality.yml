@@ -258,12 +258,26 @@ jobs:
           deb=$(bash scripts/agent-deb.sh "$version" "$TARGET" "$BINARY" dist)
           sudo bash scripts/agent-install-check.sh "$deb"
 
-      # mips_24kc runs in its OpenWrt root file system through QEMU registered with binfmt_misc.
+      # mips_24kc runs in its OpenWrt root file system through the runner's static qemu-mips,
+      # registered with binfmt_misc with the F flag so containers find it. (tonistiigi/binfmt,
+      # behind docker/setup-qemu-action, carries no 32-bit MIPS.)
       - name: Register QEMU for MIPS containers
         if: matrix.target == 'mips-unknown-linux-musl'
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        with:
-          platforms: mips
+        run: |
+          qemu=$(command -v qemu-mips-static || command -v qemu-mips)
+          file -L "$qemu" | grep -qE 'statically linked|static-pie linked' || { echo "$qemu is not static" >&2; exit 1; }
+          magic='\x7fELF\x01\x02\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x08'
+          mask='\xff\xff\xff\xff\xff\xff\xff\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff'
+          [ -e /proc/sys/fs/binfmt_misc/register ] ||
+            sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+          [ ! -e /proc/sys/fs/binfmt_misc/hq-mips ] ||
+            echo -1 | sudo tee /proc/sys/fs/binfmt_misc/hq-mips > /dev/null
+          for name in qemu-mips qemu-mips-static; do
+            [ ! -e "/proc/sys/fs/binfmt_misc/$name" ] ||
+              echo -1 | sudo tee "/proc/sys/fs/binfmt_misc/$name" > /dev/null
+          done
+          echo ":hq-mips:M::$magic:$mask:$(readlink -f "$qemu"):F" |
+            sudo tee /proc/sys/fs/binfmt_misc/register > /dev/null
 
       # The .apk in OpenWrt 25.12 (#14); on x86_64 also a real WireGuard interface's peers.
       - name: Install the OpenWrt package
