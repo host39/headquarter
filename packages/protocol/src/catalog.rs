@@ -141,6 +141,8 @@ ids! {
         Battery => "health.battery",
         Addresses => "net.addresses",
         Dns => "net.dns",
+        /// The ZTNET network component's status: the local Tailscale daemon (ADR-006).
+        Tailnet => "net.tailnet",
         Apps => "apps.host39",
         Containers => "containers.list",
         Hosts => "router.hosts",
@@ -194,6 +196,16 @@ impl FieldId {
                 ALL,
             ),
             Self::Dns => (Network, Standard, List, false, ALL),
+            // One row: `state` (`Running`, `Stopped`, `NeedsLogin`, `NeedsMachineAuth`,
+            // `Starting`), the node's DNS `name`, the client `version`, the `exit` node's address
+            // and its `exit_state` (`Online`, `Offline`), and `health` warnings.
+            Self::Tailnet => (
+                Network,
+                Standard,
+                Records(&["state", "name", "version", "exit", "exit_state", "health"]),
+                false,
+                UNIX,
+            ),
             Self::Apps => (Apps, Standard, Records(&["name", "version"]), false, ALL),
             Self::Containers => (
                 Containers,

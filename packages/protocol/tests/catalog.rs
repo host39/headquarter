@@ -53,6 +53,9 @@ fn personal_fields_start_shared_only_for_the_token_owner() {
     assert!(!Class::Personal.shared_by_default(false));
     assert_eq!(FieldId::Leases.field().class, Class::Personal);
     assert_eq!(FieldId::Dns.field().class, Class::Standard);
+    assert_eq!(FieldId::Tailnet.field().class, Class::Standard);
+    assert!(FieldId::Tailnet.field().supports(Platform::OpenWrt));
+    assert!(!FieldId::Tailnet.field().supports(Platform::Android));
 }
 
 #[test]

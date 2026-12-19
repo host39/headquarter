@@ -54,6 +54,7 @@ Each `FieldId` has a category, a class, a kind with its unit, whether the hub ma
 | `health.temperature` | Celsius per sensor | Standard | Yes | Linux, OpenWrt, Android |
 | `net.addresses` | Records: interface, address, kind | Standard | No | Linux, OpenWrt, Android |
 | `net.dns` | List | Standard | No | Linux, OpenWrt, Android |
+| `net.tailnet` | Records: state, name, version, exit, exit_state, health (one row) | Standard | No | Linux, OpenWrt |
 | `apps.host39` | Records: name, version | Standard | No | Linux, OpenWrt, Android |
 | `containers.list` | Records: engine, name, image, state, restarts, app | Personal | No | Linux |
 | `router.hosts` | Records: name, address | Personal | No | OpenWrt |

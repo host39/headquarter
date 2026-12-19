@@ -24,6 +24,8 @@ pub mod logread;
 pub mod network;
 #[cfg(feature = "router")]
 pub mod router;
+#[cfg(feature = "network")]
+pub mod tailnet;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -151,6 +153,10 @@ impl Modules {
                 "/",
                 crate::netlink::addresses,
             )));
+        #[cfg(feature = "network")]
+        modules
+            .collectors
+            .push(Box::new(crate::modules::tailnet::Tailnet::new("/")));
         #[cfg(feature = "apps")]
         modules
             .collectors
