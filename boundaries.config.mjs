@@ -121,5 +121,25 @@ export default {
         "utoipa",
       ],
     },
+    {
+      name: "mcp-api-client",
+      severity: "error",
+      comment:
+        "apps/mcp is a client of the API like any other (docs/mcp.md): no workspace crate, no server, database or OpenAPI crate",
+      from: "headquarter-mcp",
+      to: [
+        "headquarter-api",
+        "headquarter-contracts",
+        "headquarter-core",
+        "headquarter-database",
+        "headquarter-logger",
+        "headquarter-middleware",
+        "headquarter-protocol",
+        "axum",
+        "sqlx",
+        "tower-http",
+        "utoipa",
+      ],
+    },
   ],
 };

@@ -54,6 +54,13 @@ expect push "$(git rev-parse HEAD^)" 'true false false false true'
 touch apps/agent/Cargo.toml
 commit
 expect push "$(git rev-parse HEAD^)" 'true false false true true'
+mkdir -p apps/mcp/src
+touch apps/mcp/src/main.rs
+commit
+expect push "$(git rev-parse HEAD^)" 'true false false false false'
+touch apps/mcp/Cargo.toml
+commit
+expect push "$(git rev-parse HEAD^)" 'true false false true false'
 mkdir -p deploy
 touch deploy/compose.yaml
 commit
