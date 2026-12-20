@@ -25,6 +25,6 @@ host39/ztnet#22 asked for a way for an administrator to tell private network tra
 
 - Headquarter cannot answer which traffic left through an exit. Routing is checked by its configuration and state only.
 
-### Open Item
+### Other Programs' Logs
 
-- Log sources (`logs.journal`, `logs.logread`, admin-added paths) collect whole lines from other programs once the owner shares them. Some of those lines can describe single connections, for example `tailscaled` connection messages in the journal or fw4 rules with logging turned on in `logread`. The agent does not filter them today. Whether to drop such lines on the device, or to rely on the owner's consent and level settings, is an owner decision.
+- The rule is that Headquarter never builds or turns on traffic logging itself. Log sources (`logs.journal`, `logs.logread`, admin-added paths) keep collecting whole lines from other programs once the owner shares them, even when a program such as `tailscaled`, or fw4 with logging turned on, writes a line about a connection. The owner confirmed on 2026-12-20 that the agent does not filter those lines.
