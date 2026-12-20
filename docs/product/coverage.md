@@ -133,5 +133,6 @@ These stay open until their issues settle them. They are listed so they are not 
 ## Scope Notes
 
 - Client rows (R03, R35, R46 to R57, R61 to R62, R64 where they describe screens) are later-phase work. This phase builds the API server and device agents.
+- No network traffic logs (owner decision, 2026-12-20, [ADR-014](../adr/014-no-traffic-logs.md)) is a permanent exclusion too: no per-connection, flow or traffic logs from any router or device, so host39/ztnet#22 was closed as not planned.
 - R10 (no call logs) is a permanent exclusion, not a feature. It is enforced through the field catalog in #25 and the consent model in #21.
 - The copy of [idea.md](idea.md) and [requirements.md](requirements.md) matches the text in #4. The only difference is the top-level `#` heading, which the repository files add. requirements.md also keeps the UI design review section added in PR 47, which the issue text does not have.

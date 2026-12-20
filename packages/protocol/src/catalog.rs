@@ -1,10 +1,10 @@
 //! The field catalog and the write capabilities of the first release ([ADR-010]).
 //!
 //! A value can travel only under a [`FieldId`], so anything without an id here (call logs,
-//! contacts, browsing history, location) cannot be sent. Log sources are fields too (`logs.*`):
-//! their lines travel in [`Logs`](crate::Logs) messages, never in reports. Log files an
-//! administrator adds have no field id; each path is its own switch in the policies
-//! ([`Policy::paths`](crate::Policy), [`DevicePolicy::paths`](crate::DevicePolicy)).
+//! contacts, browsing history, network traffic logs, location) cannot be sent. Log sources are
+//! fields too (`logs.*`): their lines travel in [`Logs`](crate::Logs) messages, never in
+//! reports. Log files an administrator adds have no field id; each path is its own switch in
+//! the policies ([`Policy::paths`](crate::Policy), [`DevicePolicy::paths`](crate::DevicePolicy)).
 //!
 //! [ADR-010]: https://github.com/host39/headquarter/blob/main/docs/adr/010-consent-and-permission-model.md
 
