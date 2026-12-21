@@ -210,7 +210,7 @@ pub struct SharingLogPathDto {
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct SharingCapabilityDto {
-    /// `agent.update`, `dns.servers`, `hosts.entries` or `routes.static`.
+    /// `agent.update`, `dns.servers`, `hosts.entries`, `routes.static` or `tailnet.refresh`.
     pub id: String,
     /// The device's platform and agent have it; otherwise shown as Not Supported.
     pub supported: bool,

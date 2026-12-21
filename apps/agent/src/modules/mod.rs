@@ -20,6 +20,8 @@ pub mod health;
 pub mod journal;
 #[cfg(feature = "logs")]
 pub mod logread;
+#[cfg(feature = "router")]
+pub mod names;
 #[cfg(feature = "network")]
 pub mod network;
 #[cfg(feature = "router")]
@@ -200,6 +202,10 @@ impl Modules {
         #[cfg(feature = "router")]
         for changes in crate::modules::changes::Changes::builtin() {
             modules.actuators.push(Box::new(changes));
+        }
+        #[cfg(feature = "router")]
+        if let Some(names) = crate::modules::names::Names::builtin() {
+            modules.actuators.push(Box::new(names));
         }
         modules
     }

@@ -91,11 +91,12 @@ pub struct Call {
 }
 
 /// Capabilities `send_command` can use (the protocol's write capabilities, ADR-010).
-const CAPABILITIES: [&str; 4] = [
+const CAPABILITIES: [&str; 5] = [
     "agent.update",
     "dns.servers",
     "hosts.entries",
     "routes.static",
+    "tailnet.refresh",
 ];
 /// Levels of `app_logs`.
 const LEVELS: [&str; 4] = ["debug", "info", "warning", "error"];
@@ -302,7 +303,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "send_command",
-            description: "Administrators: sends one change to 1 to 50 active devices. Ask the person to confirm first. Each device answers on its own: queued, awaitingOwner when its owner approves each change, or refused with the reason when the device does not allow it. Arguments per capability: agent.update { version }; dns.servers { servers: [addresses] } (empty goes back to the uplink's servers); hosts.entries { op: put, name, address } or { op: remove, name }; routes.static { op: put, target: CIDR, gateway, interface? } or { op: remove, target }.",
+            description: "Administrators: sends one change to 1 to 50 active devices. Ask the person to confirm first. Each device answers on its own: queued, awaitingOwner when its owner approves each change, or refused with the reason when the device does not allow it. Arguments per capability: agent.update { version }; dns.servers { servers: [addresses] } (empty goes back to the uplink's servers); hosts.entries { op: put, name, address } or { op: remove, name }; routes.static { op: put, target: CIDR, gateway, interface? } or { op: remove, target }; tailnet.refresh {} (a router with ZTNET reads the tailnet's device names now).",
             schema: object(
                 vec![
                     (
@@ -559,7 +560,7 @@ fn command(arguments: &Value) -> McpResult<Value> {
         .ok_or_else(|| {
             invalid(
                 "capability",
-                "agent.update, dns.servers, hosts.entries or routes.static",
+                "agent.update, dns.servers, hosts.entries, routes.static or tailnet.refresh",
             )
         })?;
     let parameters = arguments

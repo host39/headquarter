@@ -308,7 +308,10 @@ impl Actuator for Changes {
             Action::DnsServers(dns) => self.dns(dns),
             Action::HostsEntries(change) => self.hosts(change),
             Action::RoutesStatic(change) => self.routes(change),
-            Action::AgentUpdate(_) => Err("this module does not update the agent".to_owned()),
+            Action::AgentUpdate(_) | Action::TailnetRefresh(_) => Err(format!(
+                "this module does not carry out {}",
+                action.capability()
+            )),
         };
         match &result {
             Ok(()) => tracing::info!(capability = %self.capability, "agent.change.applied"),

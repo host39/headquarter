@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 
 use headquarter_protocol::{
     Action, CapabilityId, DevicePolicy, Enroll, HostChange, Invalid, KeyHash, Network, Platform,
-    Policy, RouteChange, Secret, Settings, TokenId, Update,
+    Policy, Refresh, RouteChange, Secret, Settings, TokenId, Update,
 };
+use serde_json::json;
 
 fn address(text: &str) -> std::net::IpAddr {
     text.parse().expect("address")
@@ -142,4 +143,15 @@ fn enroll_checks_its_platform() {
         ..enroll
     };
     assert_eq!(nameless.validate(), Err(Invalid::Text("hostname")));
+}
+
+#[test]
+fn a_tailnet_refresh_takes_only_an_empty_object() {
+    assert_eq!(
+        Action::parse(CapabilityId::TailnetRefresh, json!({})).expect("empty"),
+        Action::TailnetRefresh(Refresh {})
+    );
+    assert!(Action::parse(CapabilityId::TailnetRefresh, json!({ "now": true })).is_err());
+    assert!(!CapabilityId::TailnetRefresh.supports(Platform::Linux));
+    assert!(CapabilityId::TailnetRefresh.supports(Platform::OpenWrt));
 }

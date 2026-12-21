@@ -24,7 +24,7 @@ Results carry the API's data as `structuredContent` and the same JSON as text. A
 | `list_commands`, `get_command` | Everyone | Changes sent to a device and where they are |
 | `list_activity` | Everyone | The Activity log, filtered by device, account, action, and time |
 | `app_logs` | Administrators | Recent lines of the containers an app runs in, by app key, with time range, minimum level, search and limit; also on a read-only connection |
-| `send_command` | Administrators | One change (`agent.update`, `dns.servers`, `hosts.entries`, `routes.static`) to 1 to 50 devices |
+| `send_command` | Administrators | One change (`agent.update`, `dns.servers`, `hosts.entries`, `routes.static`, `tailnet.refresh`) to 1 to 50 devices |
 | `approve_command` | The device's owner | Approves a change that waits for them (Ask Me) |
 | `decline_command` | The device's owner | Declines it |
 
