@@ -116,9 +116,9 @@ STUB
   [ "$(uci get network.@route[0].target) $(uci get network.@route[0].gateway) $(uci get network.@route[0].interface)" = \
     "10.10.0.0/16 192.168.1.5 lan" ] || fail "route not in /etc/config/network"
   grep -qx "ubus call network reload" /tmp/calls || fail "network not reloaded"
-  # tailnet.refresh runs ZTNET's command, and only where ZTNET is installed.
+  # tailnet.refresh runs the ztnet command, and only where ZTNET is installed.
   uci add_list headquarter-agent.agent.capability=tailnet.refresh && uci commit headquarter-agent
-  apply tailnet.refresh "{}" | grep -q unsupported || fail "tailnet.refresh ran without ZTNET"
+  apply tailnet.refresh "{}" | grep -q refused || fail "tailnet.refresh ran without ZTNET"
   printf "#!/bin/sh\necho \"ztnet \$*\" >> /tmp/calls\n" > /usr/sbin/ztnet && chmod +x /usr/sbin/ztnet
   apply tailnet.refresh "{}" | grep -qx "{\"outcome\":\"applied\"}" || fail "tailnet.refresh not applied"
   grep -qx "ztnet refresh" /tmp/calls || fail "ztnet refresh not run"
