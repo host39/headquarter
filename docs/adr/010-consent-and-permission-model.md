@@ -95,6 +95,7 @@ Each capability in the catalog has an id, the platforms that support it, an argu
 | `dns.servers` | OpenWrt | Upstream DNS servers (#30) |
 | `hosts.entries` | OpenWrt | Add, change, remove host entries (#30) |
 | `routes.static` | OpenWrt | Add, change, remove static routes (#30) |
+| `tailnet.refresh` | OpenWrt | Read the tailnet's device names for the LAN now, on a router with ZTNET (`ztnet refresh`, ZTNET #28) |
 
 Update host39 Apps and container actions (#37) appear in the design but are left out of the first release; each gets its id when its issue is built. Linux DNS changes are not planned.
 

@@ -2,8 +2,9 @@
 # Installs an agent OpenWrt package in an OpenWrt 25.12 root file system (Docker) and
 # checks what a router would see (#14): the files and their modes, the service enabled but not
 # started before enrollment, the agent reading the UCI config and reporting the router fields,
-# the host entry, DNS and route changes through the real uci (#30), an upgrade that keeps a
-# changed config, and a removal that keeps the config and identity.
+# the host entry, DNS and route changes through the real uci (#30), tailnet.refresh through a
+# stand-in ZTNET command, an upgrade that keeps a changed config, and a removal that keeps the
+# config and identity.
 # Prints the installed size and the agent's peak memory while sampling. When run as root on a
 # kernel with WireGuard and `wg` installed, it also reads the peers of a throwaway WireGuard
 # interface over generic netlink, from the OpenWrt container on the host's network.
@@ -115,6 +116,13 @@ STUB
   [ "$(uci get network.@route[0].target) $(uci get network.@route[0].gateway) $(uci get network.@route[0].interface)" = \
     "10.10.0.0/16 192.168.1.5 lan" ] || fail "route not in /etc/config/network"
   grep -qx "ubus call network reload" /tmp/calls || fail "network not reloaded"
+  # tailnet.refresh runs ZTNET's command, and only where ZTNET is installed.
+  uci add_list headquarter-agent.agent.capability=tailnet.refresh && uci commit headquarter-agent
+  apply tailnet.refresh "{}" | grep -q unsupported || fail "tailnet.refresh ran without ZTNET"
+  printf "#!/bin/sh\necho \"ztnet \$*\" >> /tmp/calls\n" > /usr/sbin/ztnet && chmod +x /usr/sbin/ztnet
+  apply tailnet.refresh "{}" | grep -qx "{\"outcome\":\"applied\"}" || fail "tailnet.refresh not applied"
+  grep -qx "ztnet refresh" /tmp/calls || fail "ztnet refresh not run"
+  rm /usr/sbin/ztnet
   # Edits someone else staged are never committed along; a Read Only device runs nothing.
   uci set dhcp.@dnsmasq[0].domain=staged
   apply hosts.entries "$(echo "$host" | sed s/40/41/)" | grep -q "uncommitted uci changes" ||

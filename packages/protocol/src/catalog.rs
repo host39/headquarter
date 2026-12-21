@@ -277,6 +277,9 @@ ids! {
         HostsEntries => "hosts.entries",
         /// Add, change or remove one static route.
         RoutesStatic => "routes.static",
+        /// Read the tailnet's device names for the LAN now, on a router with ZTNET's network
+        /// component (`ztnet refresh`), instead of at its next interval.
+        TailnetRefresh => "tailnet.refresh",
     }
 }
 
@@ -285,7 +288,9 @@ impl CapabilityId {
     pub const fn platforms(self) -> &'static [Platform] {
         match self {
             Self::AgentUpdate => ALL,
-            Self::DnsServers | Self::HostsEntries | Self::RoutesStatic => OPENWRT,
+            Self::DnsServers | Self::HostsEntries | Self::RoutesStatic | Self::TailnetRefresh => {
+                OPENWRT
+            }
         }
     }
 

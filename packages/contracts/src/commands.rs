@@ -30,7 +30,7 @@ pub enum CommandState {
 pub struct CreateCommandRequest {
     /// 1 to 50 active devices.
     pub device_ids: Vec<String>,
-    /// `agent.update`, `dns.servers`, `hosts.entries` or `routes.static`.
+    /// `agent.update`, `dns.servers`, `hosts.entries`, `routes.static` or `tailnet.refresh`.
     pub capability: String,
     /// The capability's arguments, for example `{ "op": "put", "name": "nas", "address":
     /// "192.168.1.20" }` for `hosts.entries`.

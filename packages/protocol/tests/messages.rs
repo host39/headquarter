@@ -6,9 +6,9 @@ use std::fmt::Debug;
 use headquarter_protocol::limits::MAX_RESULTS;
 use headquarter_protocol::{
     Action, Capabilities, CapabilityId, Command, CommandResult, DevicePolicy, DnsServers, Enroll,
-    Enrolled, FieldId, HostChange, Invalid, KeyHash, Outcome, Policy, Poll, PollAnswer, Refusal,
-    Report, Results, Rotate, RouteChange, Sample, Secret, Settings, State, TokenId, Update, Value,
-    VersionMismatch,
+    Enrolled, FieldId, HostChange, Invalid, KeyHash, Outcome, Policy, Poll, PollAnswer, Refresh,
+    Refusal, Report, Results, Rotate, RouteChange, Sample, Secret, Settings, State, TokenId,
+    Update, Value, VersionMismatch,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -260,6 +260,7 @@ fn every_action_round_trips_through_a_command() {
         Action::RoutesStatic(RouteChange::Remove {
             target: "10.8.0.0/24".parse().expect("network"),
         }),
+        Action::TailnetRefresh(Refresh {}),
     ];
     for action in actions {
         let command = round_trip(&Command::new(Uuid::from_u128(3), &action));

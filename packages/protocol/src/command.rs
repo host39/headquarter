@@ -19,6 +19,7 @@ pub enum Action {
     DnsServers(DnsServers),
     HostsEntries(HostChange),
     RoutesStatic(RouteChange),
+    TailnetRefresh(Refresh),
 }
 
 /// Arguments of `agent.update`. The agent installs the release only when the signed manifest it
@@ -68,6 +69,11 @@ pub enum RouteChange {
     },
 }
 
+/// Arguments of `tailnet.refresh`: none, an empty object.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Refresh {}
+
 /// An IP network in CIDR notation (`192.168.10.0/24`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Network {
@@ -83,6 +89,7 @@ impl Action {
             Self::DnsServers(_) => CapabilityId::DnsServers,
             Self::HostsEntries(_) => CapabilityId::HostsEntries,
             Self::RoutesStatic(_) => CapabilityId::RoutesStatic,
+            Self::TailnetRefresh(_) => CapabilityId::TailnetRefresh,
         }
     }
 
@@ -93,6 +100,7 @@ impl Action {
             Self::DnsServers(dns) => serde_json::to_value(dns),
             Self::HostsEntries(change) => serde_json::to_value(change),
             Self::RoutesStatic(change) => serde_json::to_value(change),
+            Self::TailnetRefresh(refresh) => serde_json::to_value(refresh),
         };
         // These types only hold strings, numbers and addresses, which always serialize.
         arguments.expect("command arguments serialize to JSON")
@@ -108,6 +116,9 @@ impl Action {
             CapabilityId::DnsServers => Self::DnsServers(serde_json::from_value(arguments)?),
             CapabilityId::HostsEntries => Self::HostsEntries(serde_json::from_value(arguments)?),
             CapabilityId::RoutesStatic => Self::RoutesStatic(serde_json::from_value(arguments)?),
+            CapabilityId::TailnetRefresh => {
+                Self::TailnetRefresh(serde_json::from_value(arguments)?)
+            }
         };
         action.validate()?;
         Ok(action)
@@ -134,7 +145,7 @@ impl Action {
                 }
                 interface.as_deref().map_or(Ok(()), interface_name)
             }
-            Self::RoutesStatic(RouteChange::Remove { .. }) => Ok(()),
+            Self::RoutesStatic(RouteChange::Remove { .. }) | Self::TailnetRefresh(_) => Ok(()),
         }
     }
 }

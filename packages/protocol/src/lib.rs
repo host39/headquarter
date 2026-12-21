@@ -32,7 +32,7 @@ pub mod value;
 
 pub use crate::catalog::{CapabilityId, Category, Class, Field, FieldId, Kind, Platform, Unit};
 pub use crate::command::{
-    Action, ArgumentError, DnsServers, HostChange, Network, RouteChange, Update,
+    Action, ArgumentError, DnsServers, HostChange, Network, Refresh, RouteChange, Update,
 };
 pub use crate::error::Invalid;
 pub use crate::logs::{Level, Line, Logs, Source};

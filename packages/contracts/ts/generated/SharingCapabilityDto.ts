@@ -5,7 +5,7 @@
  */
 export type SharingCapabilityDto = { 
 /**
- * `agent.update`, `dns.servers`, `hosts.entries` or `routes.static`.
+ * `agent.update`, `dns.servers`, `hosts.entries`, `routes.static` or `tailnet.refresh`.
  */
 id: string, 
 /**
