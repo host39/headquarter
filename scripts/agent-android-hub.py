@@ -41,11 +41,13 @@ href="headquarter://this-phone?places=%2F%2C%2Fdevices">This Phone</a>"""
 
 
 class Handler(BaseHTTPRequestHandler):
+    # The agent keeps its connection for a whole cycle.
+    protocol_version = "HTTP/1.1"
+
     def answer(self, status, kind, body):
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
