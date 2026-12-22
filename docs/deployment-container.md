@@ -142,6 +142,14 @@ docker compose run --rm --no-deps -e DB_USER=<owner> -e DB_PASSWORD=<password> a
 
 Grant the runtime account `SELECT` on `_sqlx_migrations` and `auth._sqlx_migrations` alongside its application permissions. Without auto-migration, startup requires an exact match between the recorded migrations and the embedded versions and checksums, and stops before it listens on missing history, a mismatch or a database failure. `DB_READONLY_USER` and `DB_READONLY_PASSWORD` on the `migrate` command also manage the readonly role.
 
+Before 1.0, RSAuth edits its one baseline migration in place. After an update that changes it, the server refuses to start ("Auth schema does not match this version of rsauth") and there is no upgrade path: recreate the database, create the first administrator again and enroll every device again. Locally, `pnpm db:reset` does the same.
+
+```bash
+docker compose stop api
+docker compose exec -T postgres sh -c 'dropdb -U headquarter headquarter && createdb -U headquarter headquarter'
+docker compose up -d
+```
+
 ## Backups
 
 A hub has three things to back up, each on its own: the database, the device listener key and `deploy/.env`. Keep the copies off the hub.

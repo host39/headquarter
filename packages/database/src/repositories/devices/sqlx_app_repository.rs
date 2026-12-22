@@ -99,7 +99,7 @@ mod tests {
     use crate::{DbConfig, Env, create_pool};
 
     #[tokio::test]
-    #[ignore = "requires Postgres: run `make test-db`"]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
     async fn keeps_levels_audits_and_pins() -> Result<(), BoxError> {
         let pool = create_pool(&DbConfig::parse(&Env::load())?);
         let account = Uuid::now_v7();

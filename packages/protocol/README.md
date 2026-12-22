@@ -2,7 +2,7 @@
 
 `headquarter-protocol` is the wire protocol between the Headquarter agent and the hub. Both sides compile against the same types, so a message the agent writes is a message the hub reads. It follows [ADR-008](../../docs/adr/008-agent-transport-and-wire-protocol.md) (transport and messages), [ADR-009](../../docs/adr/009-device-enrollment-identity-and-trust.md) (tokens and keys) and [ADR-010](../../docs/adr/010-consent-and-permission-model.md) (catalog and policy).
 
-The crate does no IO and reads no clock or random generator: callers pass times and random bytes in. Its dependencies are serde, serde_json, base64, uuid, thiserror and minisign-verify (release signatures, pure Rust), and it builds for the hub and for every agent target of [ADR-007](../../docs/adr/007-agent-language-and-footprint.md), MIPS musl included (`make boundaries` keeps runtime, HTTP, TLS and database crates out). It has no Cargo features: the agent's size comes from its own capability modules (#27), and LTO drops whatever part of the catalog an agent never uses.
+The crate does no IO and reads no clock or random generator: callers pass times and random bytes in. Its dependencies are serde, serde_json, base64, uuid, thiserror and minisign-verify (release signatures, pure Rust), and it builds for the hub and for every agent target of [ADR-007](../../docs/adr/007-agent-language-and-footprint.md), MIPS musl included (`pnpm boundaries` keeps runtime, HTTP, TLS and database crates out). It has no Cargo features: the agent's size comes from its own capability modules (#27), and LTO drops whatever part of the catalog an agent never uses.
 
 ## Routes and Messages
 

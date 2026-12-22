@@ -70,7 +70,7 @@ Put helpers under `apps/api/tests/bruno/lib/` and require them from the collecti
 ## Running
 
 ```bash
-make test-bruno
+bash scripts/test-bruno.sh
 ```
 
 `scripts/test-bruno.sh` reuses a listening API or starts one with `apps/api/.env.local` and stops it afterwards. Verify the target and database are isolated before running. Startup can apply migrations. For readiness failures check PostgreSQL connectivity and migration history, then rerun the affected requests.

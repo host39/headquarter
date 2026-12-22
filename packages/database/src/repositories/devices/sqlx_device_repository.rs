@@ -1028,7 +1028,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires Postgres: run `make test-db`"]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
     async fn runs_commands_and_lists_activity() -> Result<(), BoxError> {
         let setup = setup().await?;
         let owner = account(&setup.pool).await?;
@@ -1151,7 +1151,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires Postgres: run `make test-db`"]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
     async fn enrolls_and_administers_a_device() -> Result<(), BoxError> {
         let setup = setup().await?;
         let owner = account(&setup.pool).await?;
@@ -1235,7 +1235,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires Postgres: run `make test-db`"]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
     async fn a_token_enrolls_once_under_concurrency() -> Result<(), BoxError> {
         let setup = setup().await?;
         let token = setup.token(None, false).await?;
@@ -1259,7 +1259,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires Postgres: run `make test-db`"]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
     async fn a_stale_write_is_refused() -> Result<(), BoxError> {
         let setup = setup().await?;
         let token = setup.token(None, true).await?;
@@ -1283,7 +1283,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires Postgres: run `make test-db`"]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
     async fn a_phone_keeps_its_background_limits() -> Result<(), BoxError> {
         let setup = setup().await?;
         let input = NewToken {
@@ -1313,7 +1313,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires Postgres: run `make test-db`"]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
     async fn a_replacement_keeps_the_record_and_retires_the_old_key() -> Result<(), BoxError> {
         let setup = setup().await?;
         let token = setup.token(None, false).await?;
@@ -1338,7 +1338,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires Postgres: run `make test-db`"]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
     async fn a_deleted_owner_leaves_the_device_without_one() -> Result<(), BoxError> {
         let setup = setup().await?;
         let owner = account(&setup.pool).await?;
@@ -1355,7 +1355,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires Postgres: run `make test-db`"]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
     async fn agent_requests_and_key_rotation() -> Result<(), BoxError> {
         let setup = setup().await?;
         let token = setup.token(None, false).await?;

@@ -49,7 +49,7 @@ The database package owns schema changes, seed data and optional reporting grant
 
 ### Neutral
 
-- Tests that need Postgres are marked `#[ignore]` and run with `make test-db`.
+- Tests that need Postgres are marked `#[ignore]` and run with the [Postgres test command](../../CLAUDE.md#local-checks).
 
 ## Alternatives Considered
 

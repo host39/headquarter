@@ -2,7 +2,7 @@
 
 Issue #9. An AI client such as Claude Code, Claude Desktop or [Copilot](https://github.com/host39/copilot) can read Headquarter's central data and send the changes the permission model allows ([ADR-010](./adr/010-consent-and-permission-model.md)) through MCP. Headquarter never needs it: devices, monitoring and settings work the same without any AI service.
 
-`headquarter-mcp` (`apps/mcp`) is an app of its own and a client of the API like any other. It signs in with the person's own account and runs every tool as one API request with that session, so the API decides what each tool returns and refuses what the account may not do. It never reads the database or links the hub's crates (`make boundaries`), and nothing on the hub depends on it, so a hub on old or low-power hardware carries none of it.
+`headquarter-mcp` (`apps/mcp`) is an app of its own and a client of the API like any other. It signs in with the person's own account and runs every tool as one API request with that session, so the API decides what each tool returns and refuses what the account may not do. It never reads the database or links the hub's crates (`pnpm boundaries`), and nothing on the hub depends on it, so a hub on old or low-power hardware carries none of it.
 
 | Transport | Where it runs | For |
 | --- | --- | --- |

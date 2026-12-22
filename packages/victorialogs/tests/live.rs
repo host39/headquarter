@@ -1,6 +1,6 @@
 //! Against a running VictoriaLogs started with `-delete.enable`, named by `VICTORIALOGS_TEST_URL`
 //! (for example `http://127.0.0.1:9428`). Ignored by default, and passes without checking anything
-//! when the variable is unset, so `make test-db` runs without VictoriaLogs:
+//! when the variable is unset, so the database tests run without VictoriaLogs:
 //! `VICTORIALOGS_TEST_URL=http://127.0.0.1:9428 cargo test -p headquarter-victorialogs --
 //! --ignored`. Each run uses a new device id, so runs do not meet.
 

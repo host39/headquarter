@@ -12,7 +12,7 @@ name = "headquarter-agent"
 path = "src/main.rs"
 
 # Built for servers and routers alike, MIPS musl included (ADR-007): one blocking thread, no async
-# runtime, no HTTP client crate. `make boundaries` keeps runtimes, HTTP and database crates out.
+# runtime, no HTTP client crate. `pnpm boundaries` keeps runtimes, HTTP and database crates out.
 [dependencies]
 aws-lc-rs = { workspace = true }
 flate2 = { workspace = true }

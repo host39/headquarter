@@ -84,7 +84,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires Postgres: run `make test-db`"]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
     async fn stores_log_paths_and_records_deletions() -> Result<(), BoxError> {
         let pool = create_pool(&DbConfig::parse(&Env::load())?);
         let admin_id = Uuid::now_v7();

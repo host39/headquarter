@@ -27,7 +27,7 @@ Dependencies point inward: adapters depend on the domain, never the reverse. See
 | `packages/logger` (`headquarter-logger`) | tracing subscriber setup | database, `sqlx` |
 | `apps/api` (`headquarter-api`) | Composition root, OpenAPI routes, entrypoints | (may use every crate above) |
 
-`boundaries.config.mjs` encodes these rules; `make boundaries` checks them against `cargo metadata`. Read each rule's `comment` when unsure.
+`boundaries.config.mjs` encodes these rules; `pnpm boundaries` checks them against `cargo metadata`. Read each rule's `comment` when unsure.
 
 ## Logging Port
 
@@ -52,5 +52,5 @@ Infrastructure failures use `DomainError::internal("<dotted.key>", error)` and b
 ## Verification
 
 ```bash
-make boundaries
+pnpm boundaries
 ```
