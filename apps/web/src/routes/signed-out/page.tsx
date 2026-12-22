@@ -39,6 +39,7 @@ export const SignedOutPage: FC = () => {
     <>
       <PageTitle />
       <PublicApps apps={apps.data ?? []} />
+      {!apps.data && <Loaded of={apps}>{null}</Loaded>}
     </>
   );
 };

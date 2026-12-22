@@ -33,12 +33,18 @@ export function describe(error: unknown): string {
   return error instanceof Error ? error.message : "Something went wrong.";
 }
 
+/** What a proxy means when the server behind it is down or still starting. */
+const NO_ANSWER = [502, 503, 504];
+
+const withoutAnswer = (status: number) =>
+  NO_ANSWER.includes(status)
+    ? "The server is not answering. Try again in a moment."
+    : `Request failed with status ${status}`;
+
 async function readError(response: Response): Promise<ApiError> {
   const requestId = response.headers.get(REQUEST_ID_HEADER) ?? undefined;
   const parsed = errorResponseSchema.safeParse(await response.json().catch(() => undefined));
-  const message = parsed.success
-    ? parsed.data.error
-    : `Request failed with status ${response.status}`;
+  const message = parsed.success ? parsed.data.error : withoutAnswer(response.status);
   return new ApiError(message, response.status, parsed.data?.code, requestId);
 }
 
