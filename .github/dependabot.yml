@@ -20,6 +20,12 @@ updates:
       rust-dependencies:
         patterns:
           - "*"
+    # RSAuth sets the jiff line; both must be on the same one for timestamps to cross.
+    ignore:
+      - dependency-name: jiff
+        update-types: ["version-update:semver-major"]
+      - dependency-name: jiff-sqlx
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
