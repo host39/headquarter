@@ -59,6 +59,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         allow_localhost: config.environment.is_local(),
         allowed_origins: config.cors_allowed_origins.clone(),
     };
+    let web_dir = config.web_dir.clone();
     let state = AppState {
         config: Arc::new(config),
         db,
@@ -75,10 +76,17 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
 
     let (router, openapi) = routes::router(&auth).split_for_parts();
 
+    let router = router.merge(routes::docs::router(openapi));
+    let router = match web_dir {
+        Some(dir) => {
+            let files = routes::web::files(&dir);
+            router.fallback(move |request| routes::web::serve(files.clone(), request))
+        }
+        None => router.fallback(not_found),
+    };
+
     // `layer` wraps everything added before it, so the last layer is the outermost.
     router
-        .merge(routes::docs::router(openapi))
-        .fallback(not_found)
         .layer(from_fn(request_logger))
         .layer(from_fn(request_id))
         .layer(from_fn(security_headers))

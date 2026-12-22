@@ -17,8 +17,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use headquarter_core::{
-    APP_FIELD, DomainError, DomainResult, LogFilter, LogKey, LogQuery, LogSelector, LogStore,
-    StoredLine, parse_rfc3339,
+    APP_FIELD, DomainError, DomainResult, LogCounts, LogFilter, LogKey, LogQuery, LogSelector,
+    LogStore, LogTarget, StoredLine, parse_rfc3339,
 };
 use headquarter_protocol::{Level, Source};
 use http_body_util::{BodyExt, Full, Limited};
@@ -190,6 +190,28 @@ impl LogStore for VictoriaLogs {
         Ok(lines)
     }
 
+    async fn volume(
+        &self,
+        query: &LogQuery,
+        step: u32,
+    ) -> DomainResult<BTreeMap<Timestamp, LogCounts>> {
+        let counts = format!(
+            "{} | stats by (_time:{step}s, level) count() as lines",
+            search(query)
+        );
+        let mut volume: BTreeMap<Timestamp, LogCounts> = BTreeMap::new();
+        for row in self.select(&counts, None).await? {
+            let text = |key: &str| row.get(key).and_then(serde_json::Value::as_str);
+            if let Some(time) = text("_time").and_then(parse_rfc3339)
+                && let Some(level) = text("level").and_then(Level::parse)
+                && let Some(lines) = text("lines").and_then(|lines| lines.parse().ok())
+            {
+                volume.entry(time).or_default().add(level, lines);
+            }
+        }
+        Ok(volume)
+    }
+
     async fn delete(&self, filter: &LogFilter) -> DomainResult<String> {
         const KEY: &str = "victorialogs.delete.failed";
         let path = format!(
@@ -299,11 +321,15 @@ fn line(row: serde_json::Value) -> Option<StoredLine> {
 /// The LogsQL of a read.
 fn search(query: &LogQuery) -> String {
     let mut parts = vec![
-        format!("{{device={}}}", quote(&query.device.to_string())),
         format!("_time:[{}, {})", time(query.from), time(query.to)),
         format!(
             "({})",
-            query.keys.iter().map(key).collect::<Vec<_>>().join(" OR ")
+            query
+                .targets
+                .iter()
+                .map(target)
+                .collect::<Vec<_>>()
+                .join(" OR ")
         ),
     ];
     if query.minimum > Level::Debug {
@@ -329,6 +355,14 @@ fn search(query: &LogQuery) -> String {
         parts.push(format!("({})", either.join(" OR ")));
     }
     parts.join(" ")
+}
+
+fn target(target: &LogTarget) -> String {
+    format!(
+        "({{device={}}} ({}))",
+        quote(&target.device.to_string()),
+        target.keys.iter().map(key).collect::<Vec<_>>().join(" OR ")
+    )
 }
 
 /// The LogsQL filter of a deletion.
@@ -485,11 +519,13 @@ mod tests {
     fn builds_reads() {
         let from = Timestamp::constant(1_797_552_000, 0);
         let query = LogQuery {
-            device: device(),
-            keys: vec![
-                LogKey::Source(Source::Journal),
-                LogKey::Path("/var/log/nginx/*.log".to_owned()),
-            ],
+            targets: vec![LogTarget {
+                device: device(),
+                keys: vec![
+                    LogKey::Source(Source::Journal),
+                    LogKey::Path("/var/log/nginx/*.log".to_owned()),
+                ],
+            }],
             from,
             to: from + jiff::SignedDuration::from_hours(24),
             minimum: Level::Warning,
@@ -499,10 +535,14 @@ mod tests {
         };
         assert_eq!(
             search(&query),
-            r#"{device="01900000-0000-7000-8000-000000000001"} _time:[2026-12-18T00:00:00Z, 2026-12-19T00:00:00Z) (source:="journal" OR path:="/var/log/nginx/*.log") level:in("warning", "error") i("failed password")"#
+            r#"_time:[2026-12-18T00:00:00Z, 2026-12-19T00:00:00Z) (({device="01900000-0000-7000-8000-000000000001"} (source:="journal" OR path:="/var/log/nginx/*.log"))) level:in("warning", "error") i("failed password")"#
         );
-        let app = LogQuery {
+        let docker = LogTarget {
+            device: device(),
             keys: vec![LogKey::Source(Source::Docker)],
+        };
+        let app = LogQuery {
+            targets: vec![docker.clone(), docker],
             minimum: Level::Debug,
             search: None,
             app: Some(AppLines {
@@ -516,7 +556,7 @@ mod tests {
         };
         assert_eq!(
             search(&app),
-            r#"{device="01900000-0000-7000-8000-000000000001"} _time:[2026-12-18T00:00:00Z, 2026-12-19T00:00:00Z) (source:="docker") (app:="jellyfin" OR (source:="docker" name:="media"))"#
+            r#"_time:[2026-12-18T00:00:00Z, 2026-12-19T00:00:00Z) (({device="01900000-0000-7000-8000-000000000001"} (source:="docker")) OR ({device="01900000-0000-7000-8000-000000000001"} (source:="docker"))) (app:="jellyfin" OR (source:="docker" name:="media"))"#
         );
     }
 

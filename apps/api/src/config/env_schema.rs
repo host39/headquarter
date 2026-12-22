@@ -1,6 +1,6 @@
 //! API configuration parsed from environment variables. See `docs/env.md`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use headquarter_core::{Environment, LogLevel, MAX_LOG_DAYS};
 use headquarter_database::{DbConfig, Env, EnvError, EnvParser};
@@ -28,6 +28,8 @@ pub struct AppConfig {
     /// The apps file (#39), such as `/etc/headquarter/apps.yaml`; without one the hub lists no
     /// apps.
     pub apps_file: Option<PathBuf>,
+    /// The built web app, which the server then serves; it holds `index.html`.
+    pub web_dir: Option<PathBuf>,
     pub db: DbConfig,
 }
 
@@ -94,7 +96,11 @@ impl AppConfig {
             .optional("APPS_FILE")
             .filter(|path| !path.trim().is_empty())
             .map(PathBuf::from);
+        let web_dir = parser.optional("WEB_DIR").map(PathBuf::from);
 
+        if web_dir.as_deref().is_some_and(|dir| !is_bundle(dir)) {
+            parser.reject("WEB_DIR");
+        }
         if !(1..=MAX_LOG_DAYS).contains(&logs_days) {
             parser.reject("LOGS_RETENTION_DAYS");
         }
@@ -129,9 +135,14 @@ impl AppConfig {
                 cap: logs_cap.saturating_mul(MIB),
             },
             apps_file,
+            web_dir,
             db: DbConfig::parse(env)?,
         })
     }
+}
+
+fn is_bundle(dir: &Path) -> bool {
+    dir.join("index.html").is_file()
 }
 
 fn comma_list(value: &str) -> Vec<String> {
@@ -195,6 +206,21 @@ mod tests {
             config.apps_file,
             Some(PathBuf::from("/etc/headquarter/apps.yaml"))
         );
+    }
+
+    #[test]
+    fn web_dir_must_hold_the_web_app() {
+        let dir = std::env::temp_dir().join(format!("headquarter-web-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.to_str().expect("utf-8 path");
+        let vars = env(&[("ENVIRONMENT", "local"), ("WEB_DIR", path)]);
+        let error = AppConfig::parse(&vars).expect_err("no index.html");
+        assert_eq!(error.fields, ["WEB_DIR"]);
+
+        std::fs::write(dir.join("index.html"), "<!doctype html>").expect("index");
+        let config = AppConfig::parse(&vars).expect("valid");
+        assert_eq!(config.web_dir.as_deref(), Some(dir.as_path()));
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]

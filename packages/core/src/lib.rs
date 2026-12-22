@@ -27,9 +27,9 @@ pub use crate::domains::devices::{
     EnrollmentToken, Expiry, Forget, History, HubKey, LogKey, LogSettings, MAX_LOG_DAYS, NewToken,
 };
 pub use crate::domains::logs::{
-    APP_FIELD, AppLines, AppRetention, AppTags, Deletion, DeviceLogs, LogConfig, LogFilter,
-    LogMatch, LogQuery, LogRepository, LogRequest, LogSelector, LogService, LogStatus, LogStore,
-    LogsIngested, StoredLine,
+    APP_FIELD, AppLines, AppRetention, AppTags, Deletion, DeviceLogs, HubLogRequest, HubLogs,
+    LogConfig, LogCounts, LogFilter, LogMatch, LogQuery, LogRepository, LogRequest, LogSelector,
+    LogService, LogStatus, LogStore, LogTarget, LogsIngested, StoredLine,
 };
 pub use crate::domains::releases::{KEEP, Release, ReleaseRepository, ReleaseService};
 pub use crate::domains::telemetry::{

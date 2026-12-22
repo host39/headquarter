@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use headquarter_core::{
-    AppLines, LogFilter, LogKey, LogMatch, LogQuery, LogSelector, LogStore, StoredLine,
+    AppLines, LogCounts, LogFilter, LogKey, LogMatch, LogQuery, LogSelector, LogStore, LogTarget,
+    StoredLine,
 };
 use headquarter_protocol::{Level, Source};
 use headquarter_victorialogs::VictoriaLogs;
@@ -35,8 +36,7 @@ fn line(device: Uuid, minutes: i64, level: Level, source: Source, message: &str)
 
 fn query(device: Uuid, keys: Vec<LogKey>) -> LogQuery {
     LogQuery {
-        device,
-        keys,
+        targets: vec![LogTarget { device, keys }],
         from: Timestamp::now() - SignedDuration::from_hours(1),
         to: Timestamp::now() + SignedDuration::from_mins(1),
         minimum: Level::Debug,
@@ -92,6 +92,23 @@ async fn stores_queries_and_deletes() {
     assert_eq!(all[0].message, "restarting", "newest first");
     assert_eq!(all[2].extra["pid"], "42");
     assert_eq!(all[2].level, Level::Info);
+
+    let volume = store
+        .volume(
+            &query(device, vec![journal.clone(), docker.clone()]),
+            86_400,
+        )
+        .await
+        .expect("volume");
+    let lines = |count: fn(&LogCounts) -> u64| volume.values().map(count).sum::<u64>();
+    assert_eq!(
+        (
+            lines(|day| day.info),
+            lines(|day| day.warning),
+            lines(|day| day.error)
+        ),
+        (1, 1, 1)
+    );
 
     let errors = store
         .query(&LogQuery {

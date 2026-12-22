@@ -1,13 +1,13 @@
 //! Ports of the logs domain: the log store (VictoriaLogs) and the deletions the hub records in its
 //! database until the store finishes them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use crate::domains::logs::entities::{Deletion, LogFilter, LogQuery, StoredLine};
+use crate::domains::logs::entities::{Deletion, LogCounts, LogFilter, LogQuery, StoredLine};
 use crate::shared::errors::DomainResult;
 
 #[async_trait]
@@ -15,6 +15,13 @@ pub trait LogStore: Send + Sync {
     async fn insert(&self, lines: &[StoredLine]) -> DomainResult<()>;
     /// The newest matching lines, up to the query's limit, newest first.
     async fn query(&self, query: &LogQuery) -> DomainResult<Vec<StoredLine>>;
+    /// How many lines match over time, whatever the query's limit: by the start of each step of
+    /// `step` seconds, counted from the Unix epoch.
+    async fn volume(
+        &self,
+        query: &LogQuery,
+        step: u32,
+    ) -> DomainResult<BTreeMap<Timestamp, LogCounts>>;
     /// Starts deleting the matching lines; returns the store's task id.
     async fn delete(&self, filter: &LogFilter) -> DomainResult<String>;
     /// Ids of the deletion tasks still running.

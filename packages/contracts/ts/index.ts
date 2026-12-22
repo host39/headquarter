@@ -40,16 +40,17 @@ import type { HistoryPointDto } from "@contracts/generated/HistoryPointDto";
 import type { HistoryRange } from "@contracts/generated/HistoryRange";
 import type { HistorySeriesDto } from "@contracts/generated/HistorySeriesDto";
 import type { HubKeyDto } from "@contracts/generated/HubKeyDto";
+import type { HubLogsDto } from "@contracts/generated/HubLogsDto";
 import type { LogLevel } from "@contracts/generated/LogLevel";
 import type { LogLineDto } from "@contracts/generated/LogLineDto";
 import type { LogSettingsDto } from "@contracts/generated/LogSettingsDto";
 import type { LogStorageDto } from "@contracts/generated/LogStorageDto";
 import type { LogsStatus } from "@contracts/generated/LogsStatus";
+import type { LogVolumeDto } from "@contracts/generated/LogVolumeDto";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { ReleaseArtifactDto } from "@contracts/generated/ReleaseArtifactDto";
 import type { ReleaseDto } from "@contracts/generated/ReleaseDto";
 import type { ReleasePackage } from "@contracts/generated/ReleasePackage";
-import type { RootResponse } from "@contracts/generated/RootResponse";
 import type { SharingCapabilityDto } from "@contracts/generated/SharingCapabilityDto";
 import type { SharingDto } from "@contracts/generated/SharingDto";
 import type { SharingFieldChange } from "@contracts/generated/SharingFieldChange";
@@ -105,17 +106,18 @@ export type { HistoryPointDto } from "@contracts/generated/HistoryPointDto";
 export type { HistoryRange } from "@contracts/generated/HistoryRange";
 export type { HistorySeriesDto } from "@contracts/generated/HistorySeriesDto";
 export type { HubKeyDto } from "@contracts/generated/HubKeyDto";
+export type { HubLogsDto } from "@contracts/generated/HubLogsDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
 export type { LogLevel } from "@contracts/generated/LogLevel";
 export type { LogLineDto } from "@contracts/generated/LogLineDto";
 export type { LogSettingsDto } from "@contracts/generated/LogSettingsDto";
 export type { LogStorageDto } from "@contracts/generated/LogStorageDto";
 export type { LogsStatus } from "@contracts/generated/LogsStatus";
+export type { LogVolumeDto } from "@contracts/generated/LogVolumeDto";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { ReleaseArtifactDto } from "@contracts/generated/ReleaseArtifactDto";
 export type { ReleaseDto } from "@contracts/generated/ReleaseDto";
 export type { ReleasePackage } from "@contracts/generated/ReleasePackage";
-export type { RootResponse } from "@contracts/generated/RootResponse";
 export type { SharingCapabilityDto } from "@contracts/generated/SharingCapabilityDto";
 export type { SharingDto } from "@contracts/generated/SharingDto";
 export type { SharingFieldChange } from "@contracts/generated/SharingFieldChange";
@@ -132,11 +134,6 @@ export type { UpdateDeviceRequest } from "@contracts/generated/UpdateDeviceReque
 export type { UpdateSharingRequest } from "@contracts/generated/UpdateSharingRequest";
 
 export const REQUEST_ID_HEADER = "X-Request-Id";
-
-export const rootResponseSchema = z.object({
-  status: z.string(),
-  environment: z.string(),
-}) satisfies z.ZodType<RootResponse>;
 
 export const healthResponseSchema = z.object({
   status: z.string(),
@@ -464,6 +461,22 @@ export const deviceLogsSchema = z.object({
   status: logsStatusSchema,
   lines: z.array(logLineSchema),
 }) satisfies z.ZodType<DeviceLogsDto>;
+
+export const logVolumeSchema = z.object({
+  time: z.iso.datetime({ offset: true }),
+  debug: z.number().int().nonnegative(),
+  info: z.number().int().nonnegative(),
+  warning: z.number().int().nonnegative(),
+  error: z.number().int().nonnegative(),
+}) satisfies z.ZodType<LogVolumeDto>;
+
+export const hubLogsSchema = z.object({
+  status: logsStatusSchema,
+  lines: z.array(logLineSchema),
+  total: z.number().int().nonnegative(),
+  step: z.number().int().positive(),
+  volume: z.array(logVolumeSchema),
+}) satisfies z.ZodType<HubLogsDto>;
 
 export const appLogsResponseSchema = z.object({
   appKey: z.string(),
