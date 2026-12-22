@@ -356,7 +356,7 @@ jobs:
           retention-days: 3
 
   # The Android app around the libraries (#89, ADR-013): Android lint, one APK per ABI, and the x86_64
-  # APK on an emulator, enrolled through adb against a stand-in hub.
+  # APK on an emulator, enrolled through adb and its screens against a stand-in hub.
   agent-android-app:
     name: Agent Android app
     needs: [scope, agent-android]
@@ -401,8 +401,19 @@ jobs:
         run: bash scripts/agent-android-emulator.sh
 
       - name: Enroll on the emulator
-        timeout-minutes: 10
-        run: bash scripts/agent-android-smoke.sh apps/agent-android/app/build/outputs/apk/release/app-x86_64-release.apk
+        timeout-minutes: 15
+        run: |
+          bash scripts/agent-android-smoke.sh \
+            apps/agent-android/app/build/outputs/apk/release/app-x86_64-release.apk "$RUNNER_TEMP/screens"
+
+      - name: Upload the pictures of the screens
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-android-screens
+          path: ${{ runner.temp }}/screens/*.png
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload the APKs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

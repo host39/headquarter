@@ -196,11 +196,17 @@ impl Device {
         if self.platform.long_polls() { wait } else { 0 }
     }
 
+    /// Seconds between the device's reports: the longer of what the owner set and what the device
+    /// itself accepts.
+    pub fn report_interval(&self) -> u32 {
+        self.interval.max(self.device_policy.interval.unwrap_or(0))
+    }
+
     /// Online: a request within twice the long poll wait plus 15 seconds (ADR-008). A device that
     /// polls once per report (ADR-013) gets twice its report interval plus 15 seconds instead.
     pub fn online(&self, now: Timestamp, wait: u32) -> bool {
         let window = match self.wait(wait) {
-            0 => self.interval,
+            0 => self.report_interval(),
             wait => wait,
         };
         now.duration_since(self.last_seen_at)
@@ -209,7 +215,7 @@ impl Device {
 
     /// Whether a value sampled at `at` is stale: older than twice the report interval (ADR-008).
     pub fn stale(&self, at: Timestamp, now: Timestamp) -> bool {
-        now.duration_since(at) > SignedDuration::from_secs(2 * i64::from(self.interval))
+        now.duration_since(at) > SignedDuration::from_secs(2 * i64::from(self.report_interval()))
     }
 
     /// Whether `caller` owns the device. Only the owner edits what it shares (ADR-010).
@@ -570,6 +576,11 @@ mod tests {
         assert!(phone.online(now, 45));
         phone.last_seen_at = now - SignedDuration::from_secs(1816);
         assert!(!phone.online(now, 45));
+        phone.device_policy.interval = Some(3600);
+        assert!(
+            phone.online(now, 45),
+            "the phone reports hourly by its own choice"
+        );
 
         let mut server = device(DeviceState::Active, None);
         assert_eq!(server.wire_settings(vec![], 45, true).wait, 45);

@@ -3,11 +3,13 @@
 # a phone (ADR-013): the control provider answers only the adb shell, the library loads, the
 # Keystore seal works, the collectors run, and enrollment reaches a stand-in hub on the host over
 # pinned TLS (it answers 418, so a working agent fails with `agent.hub.status 418`; with a wrong
-# pin rustls must refuse the hub's certificate, ApplicationVerificationFailure).
+# pin rustls must refuse the hub's certificate, ApplicationVerificationFailure). Then it uses the
+# app's screens (ADR-015) against a second stand-in hub that takes the phone, and saves a picture
+# of each.
 #
-#   scripts/agent-android-smoke.sh <apk>
+#   scripts/agent-android-smoke.sh <apk> [folder for the pictures]
 #
-# Needs adb with one emulator attached, openssl and python3.
+# Needs adb with one emulator attached whose image allows `adb root`, openssl and python3.
 set -euo pipefail
 [[ -z "${ANDROID_HOME-}" ]] || export PATH="$ANDROID_HOME/platform-tools:$PATH"
 
@@ -19,9 +21,11 @@ apk=$(realpath "${1-}")
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work=$(mktemp -d)
-hub=
+pictures=$(realpath -m "${2-$work/pictures}")
+mkdir -p "$pictures"
+hubs=()
 cleanup() {
-  [[ -z "$hub" ]] || kill "$hub" 2>/dev/null || true
+  [[ ${#hubs[@]} -eq 0 ]] || kill "${hubs[@]}" 2>/dev/null || true
   rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -40,8 +44,49 @@ control() {
 fail() {
   printf '%s\n%s\n' "$1" "$2" >&2
   adb logcat -d -s Headquarter AndroidRuntime >&2 || true
+  picture failed || true
   exit 1
 }
+
+picture() { timeout 60 adb exec-out screencap -p > "$pictures/$1.png"; }
+
+# The middle of what the screen shows as text or as a control's description, the last one when
+# several match.
+find_text() {
+  timeout 60 adb shell uiautomator dump /data/local/tmp/ui.xml > /dev/null 2>&1 || return 1
+  timeout 30 adb exec-out cat /data/local/tmp/ui.xml > ui.xml
+  python3 -I - "$1" <<'PYTHON'
+import re, sys
+import xml.etree.ElementTree as ET
+
+found = [
+    node.get("bounds")
+    for node in ET.parse("ui.xml").iter("node")
+    if sys.argv[1] in (node.get("text"), node.get("content-desc"))
+]
+if not found:
+    sys.exit(1)
+left, top, right, bottom = map(int, re.findall(r"\d+", found[-1]))
+print((left + right) // 2, (top + bottom) // 2)
+PYTHON
+}
+
+expect() {
+  for _ in $(seq 15); do
+    find_text "$1" > spot && return
+    sleep 1
+  done
+  fail "The screen does not show \"$1\":" "$(cat ui.xml) $(cat ./*.log)"
+}
+
+tap() {
+  local x y
+  expect "$1"
+  read -r x y < spot
+  adb shell input tap "$x" "$y"
+}
+
+open_app() { timeout 60 adb shell am start -W -n com.host39.headquarter/.Main "$@" > /dev/null; }
 
 timeout 300 adb install -r "$apk"
 
@@ -58,11 +103,14 @@ secret=$(head -c 16 /dev/urandom | encode)
 
 port=$((20000 + RANDOM % 20000))
 python3 -I "$ROOT/scripts/agent-smoke-hub.py" "$port" hub.crt hub.key 2>hub.log &
-hub=$!
-for _ in $(seq 50); do
-  (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break
-  sleep 0.1
-done
+hubs+=($!)
+listening() {
+  for _ in $(seq 50); do
+    (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && return
+    sleep 0.1
+  done
+}
+listening "$port"
 
 # The emulator reaches the host's loopback at 10.0.2.2.
 output=$(control enroll --arg "10.0.2.2:$port" --extra "token:s:hq1.$id.$secret.$pin")
@@ -89,4 +137,80 @@ output=$(control lights)
 adb shell dumpsys package com.host39.headquarter | grep -q 'ALLOW_BACKUP' &&
   fail "The app allows backups:" "$(adb shell dumpsys package com.host39.headquarter | grep flags)"
 
-echo "The agent APK enrolled through adb against the stand-in hub and refused a wrong pin"
+# The portal has a certificate from an authority of the owner's own.
+openssl req -new -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt -subj "/CN=Lab CA" \
+  -days 30 2>/dev/null
+openssl req -new -newkey rsa:2048 -nodes -keyout portal.key -out portal.csr -subj /CN=10.0.2.2 2>/dev/null
+openssl x509 -req -in portal.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 30 -out portal.crt \
+  -extfile <(echo "subjectAltName=IP:10.0.2.2") 2>/dev/null
+accepting=$((port + 1))
+portal=$((port + 2))
+python3 -I "$ROOT/scripts/agent-android-hub.py" "$accepting" hub.crt hub.key "$pin" \
+  "$portal" portal.crt portal.key 2>screens.log &
+hubs+=($!)
+listening "$accepting"
+listening "$portal"
+
+control policy-set --arg '{"fields":null,"read_only":null}' > /dev/null
+adb shell wm size 1080x2340
+adb shell wm density 420
+adb shell settings put global device_name Pixel
+
+# The code's link fills the form in; nothing happens before the button is pressed.
+open_app -a android.intent.action.VIEW \
+  -d "'headquarter://enroll?hub=10.0.2.2:$accepting&portal=https://10.0.2.2:$portal&token=hq1.$id.$secret.$pin'"
+expect "10.0.2.2:$accepting"
+expect "hq1.$id.$secret.$pin"
+picture enroll
+grep -q enroll screens.log && fail "The link enrolled the phone by itself:" "$(cat screens.log)"
+tap "Enroll This Phone"
+expect "Connected"
+picture this-phone
+output=$(control policy-get)
+[[ "$output" == *'"read_only":true'* ]] || fail "Read Only was not kept:" "$output"
+
+tap "60 Min"
+adb shell input swipe 540 1800 540 1000 500
+tap "DNS Servers"
+sleep 2
+output=$(control policy-get)
+[[ "$output" == *'"interval":3600'* && "$output" == *'"fields":['* ]] ||
+  fail "The switches did not change the policy:" "$output"
+[[ "$(sed 's/.*"fields":\[\([^]]*\)\].*/\1/' <<< "$output")" != *net.dns* ]] ||
+  fail "DNS Servers is still shared:" "$output"
+
+# The phone does not trust the authority until the owner installs it.
+tap "Devices"
+expect "Headquarter Did Not Open"
+picture portal-untrusted
+adb root > /dev/null
+adb wait-for-device
+trusted=/data/misc/user/0/cacerts-added
+adb push ca.crt "/data/local/tmp/ca.crt" > /dev/null
+adb shell "mkdir -p $trusted && cp /data/local/tmp/ca.crt $trusted/$(openssl x509 -in ca.crt -noout -subject_hash_old).0 &&
+  chown -R system:system $trusted && chmod 755 $trusted && chmod 644 $trusted/* && restorecon -R $trusted"
+adb shell am force-stop com.host39.headquarter
+open_app
+tap "Devices"
+for _ in $(seq 20); do
+  grep -q "GET /devices 200 .*HeadquarterAndroid" screens.log && break
+  sleep 1
+done
+grep -q "GET /devices 200 .*HeadquarterAndroid" screens.log ||
+  fail "The portal did not open:" "$(cat screens.log)"
+sleep 3
+# The page's link back brings the places of this person's role.
+adb shell input tap 540 1200
+expect "Connected"
+expect "Devices"
+find_text "Apps" > /dev/null && fail "The bar ignores the portal's places:" "$(cat ui.xml)"
+
+adb shell cmd uimode night yes > /dev/null
+expect "Connected"
+picture this-phone-dark
+touch removed
+tap "Report Now"
+expect "Enroll Again"
+picture removed
+
+echo "The agent APK enrolled through adb and through its screens, and refused a wrong pin"

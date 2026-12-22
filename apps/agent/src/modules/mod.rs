@@ -327,6 +327,7 @@ impl Modules {
             unavailable,
             capabilities,
             paths,
+            interval: config.interval,
         }
     }
 }

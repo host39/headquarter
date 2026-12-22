@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (recommended default from the #85 research; the owner may still change it). The points marked **Awaiting the owner** below are listed again in [Open Choices for the Owner](#open-choices-for-the-owner).
+Accepted (recommended default from the #85 research; the owner may still change it). The points marked **Awaiting the owner** below are listed again in [Open Choices for the Owner](#open-choices-for-the-owner). [ADR-015](./015-android-app-screens.md) puts the screens on top and settles choice 5 with one app.
 
 ## Context
 

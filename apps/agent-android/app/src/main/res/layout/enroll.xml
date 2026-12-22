@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="40dp"
+        android:paddingBottom="24dp">
+
+        <ImageView
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_gravity="center_horizontal"
+            android:importantForAccessibility="no"
+            android:src="@drawable/logo" />
+
+        <TextView
+            style="@style/Text.Heading"
+            android:layout_marginTop="16dp"
+            android:gravity="center"
+            android:text="@string/enroll_title" />
+
+        <TextView
+            android:id="@+id/intro"
+            style="@style/Text.Note"
+            android:layout_marginTop="4dp"
+            android:gravity="center" />
+
+        <TextView
+            style="@style/Text.Label"
+            android:labelFor="@id/hub"
+            android:text="@string/hub_address" />
+
+        <EditText
+            android:id="@+id/hub"
+            style="@style/Input"
+            android:hint="@string/hub_hint"
+            android:importantForAutofill="no"
+            android:inputType="textUri" />
+
+        <TextView
+            style="@style/Text.Label"
+            android:labelFor="@id/token"
+            android:text="@string/token" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/token"
+                style="@style/Input"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:hint="@string/token_hint"
+                android:importantForAutofill="no"
+                android:inputType="textVisiblePassword" />
+
+            <ImageButton
+                android:id="@+id/scan"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/button"
+                android:contentDescription="@string/scan"
+                android:src="@drawable/scan" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/choices"
+            style="@style/Card"
+            android:divider="@drawable/divider"
+            android:showDividers="middle" />
+
+        <TextView
+            android:id="@+id/problem"
+            style="@style/Text.Problem"
+            android:accessibilityLiveRegion="polite" />
+
+        <Button
+            android:id="@+id/enroll"
+            style="@style/Button.Primary"
+            android:layout_marginTop="16dp"
+            android:text="@string/enroll" />
+    </LinearLayout>
+</ScrollView>

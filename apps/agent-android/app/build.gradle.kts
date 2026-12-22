@@ -1,5 +1,5 @@
-// The agent's Android shell (ADR-013): platform APIs only (no AndroidX, no Google services), no
-// activity. The Rust library comes from `scripts/agent-android.sh`, which leaves one
+// The agent's Android shell (ADR-013, ADR-015): platform APIs only (no AndroidX, no Google
+// services). The Rust library comes from `scripts/agent-android.sh`, which leaves one
 // `libheadquarter.so` per ABI in `build/jniLibs`.
 plugins {
     id("com.android.application")
@@ -51,8 +51,7 @@ android {
     lint {
         warningsAsErrors = true
         abortOnError = true
-        // The app has no screens, so it has nothing to translate or lay out, and it targets the
-        // newest API level the pinned plugin knows.
+        // It targets the newest API level the pinned plugin knows.
         disable += setOf("OldTargetApi", "GradleDependency", "AndroidGradlePluginVersion")
     }
 }

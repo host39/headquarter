@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <WebView
+        android:id="@+id/web"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <ScrollView
+        android:id="@+id/failed"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/canvas"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                style="@style/Text.Heading"
+                android:text="@string/portal_title" />
+
+            <TextView
+                style="@style/Text.Note"
+                android:layout_marginTop="4dp"
+                android:text="@string/portal_note" />
+
+            <TextView
+                android:id="@+id/problem"
+                style="@style/Text.Problem"
+                android:accessibilityLiveRegion="polite" />
+
+            <TextView
+                style="@style/Text.Label"
+                android:labelFor="@id/address"
+                android:text="@string/portal_address" />
+
+            <EditText
+                android:id="@+id/address"
+                style="@style/Input"
+                android:hint="@string/portal_hint"
+                android:importantForAutofill="no"
+                android:inputType="textUri" />
+
+            <Button
+                android:id="@+id/open"
+                style="@style/Button.Primary"
+                android:layout_marginTop="16dp"
+                android:text="@string/portal_open" />
+        </LinearLayout>
+    </ScrollView>
+</FrameLayout>

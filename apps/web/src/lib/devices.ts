@@ -8,6 +8,10 @@ export const PLATFORMS: Record<DevicePlatform, string> = {
   android: "Android",
 };
 
+/** How the Android app gets onto a phone. */
+export const PHONE_GUIDE =
+  "https://github.com/host39/headquarter/blob/main/apps/agent-android/README.md#enroll-a-phone";
+
 export type DeviceKind = "server" | "pi" | "laptop" | "router" | "phone";
 
 /** What a device is, from its platform and what it reports. */

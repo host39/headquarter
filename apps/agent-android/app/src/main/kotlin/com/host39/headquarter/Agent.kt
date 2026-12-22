@@ -24,10 +24,21 @@ internal class Agent(private val context: Context) {
     fun cycle(): JSONObject {
         val answer = call("cycle")
         val ok = answer.optJSONObject("ok")
+        LastRun.save(context, answer)
         when {
             ok != null -> ReportJob.schedule(context, ok.getLong("interval"))
             answer.optString("error") == NOT_ENROLLED -> ReportJob.cancel(context)
             else -> Log.w(TAG, "agent.android.cycle.failed ${answer.optString("error")}")
+        }
+        return answer
+    }
+
+    /** Changes keys of the device policy and moves the job to the interval that then counts. */
+    fun setPolicy(change: JSONObject): JSONObject {
+        val answer = call("policy-set") { put("policy", change) }
+        val accepted = answer.optJSONObject("ok")?.optLong("interval") ?: return answer
+        call("status").optJSONObject("ok")?.optLong("interval")?.let { asked ->
+            ReportJob.schedule(context, maxOf(asked, accepted))
         }
         return answer
     }

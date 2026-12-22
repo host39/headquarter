@@ -24,3 +24,4 @@ To add a new ADR:
 - [012 - Agent Packaging, Signing, and Updates](./012-agent-packaging-signing-and-updates.md)
 - [013 - The Android Agent Without a UI](./013-android-agent-without-ui.md)
 - [014 - No Network Traffic Logs](./014-no-traffic-logs.md)
+- [015 - One Android App With Screens](./015-android-app-screens.md)

@@ -8,6 +8,7 @@ import { SearchDialog } from "@web/components/Search/SearchDialog";
 import { ShortcutsDialog } from "@web/components/Search/ShortcutsDialog";
 import { Avatar, Logo } from "@web/components/Shell/Logo";
 import { type Opened, ShellContext } from "@web/components/Shell/ShellContext";
+import { IN_APP, thisPhoneLink } from "@web/lib/phone";
 import { useShortcut, useShortcuts } from "@web/lib/shortcuts";
 import { initials } from "@web/lib/text";
 import path from "@web/routes/path";
@@ -24,6 +25,7 @@ import {
   LuMonitor,
   LuSearch,
   LuSettings,
+  LuSmartphone,
 } from "react-icons/lu";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 
@@ -35,6 +37,14 @@ const APPS = { to: path.apps, name: "Apps", icon: <LuLayoutGrid aria-hidden /> }
 const ACTIVITY = { to: path.activity, name: "Activity", icon: <LuActivity aria-hidden /> };
 const LOGS = { to: path.logs, name: "Logs", icon: <LuAlignLeft aria-hidden /> };
 const SETTINGS = { to: path.settings, name: "Settings", icon: <LuSettings aria-hidden /> };
+
+/** In the Android app the bars also lead to its own screen, before the last place. */
+function withThisPhone(places: Place[], bar: Place[]): Place[] {
+  if (!IN_APP) return places;
+  const to = thisPhoneLink(bar.map((place) => place.to));
+  const phone = { to, name: "This Phone", icon: <LuSmartphone aria-hidden /> };
+  return [...places.slice(0, -1), phone, ...places.slice(-1)];
+}
 
 /** People with the User role see their apps and their own devices. */
 function placesOf(user: UserResponse): Place[] {
@@ -196,7 +206,7 @@ export const Shell: FC = () => {
         Skip To Content
       </a>
       <div className="flex min-h-dvh">
-        <Sidebar places={places} user={user} menu={menu} onSearch={search} />
+        <Sidebar places={withThisPhone(places, bottom)} user={user} menu={menu} onSearch={search} />
         <div className="min-w-0 flex-1">
           <TopBar user={user} menu={phoneMenu} onSearch={search} />
           <main
@@ -208,7 +218,7 @@ export const Shell: FC = () => {
           </main>
         </div>
       </div>
-      <BottomBar places={bottom} />
+      <BottomBar places={withThisPhone(bottom, bottom)} />
       {opened?.what === "search" && <SearchDialog onClose={close} />}
       {opened?.what === "shortcuts" && <ShortcutsDialog onClose={close} />}
       {opened?.what === "enroll" && <EnrollDialog onClose={close} />}

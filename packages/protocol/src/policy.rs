@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Invalid;
 use crate::ids::{known_map, known_set};
-use crate::limits::MAX_PATHS;
+use crate::limits::{MAX_INTERVAL, MAX_PATHS, MIN_INTERVAL};
 use crate::logs::{matches, pattern};
 use crate::{CapabilityId, FieldId, Level, Platform, Refusal};
 
@@ -72,6 +72,10 @@ pub struct DevicePolicy {
     /// resolved path matches one of these and a pattern the owner shares.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub paths: BTreeSet<String>,
+    /// The shortest report interval in seconds the device accepts. It reports at the longer of
+    /// this and the hub's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval: Option<u32>,
 }
 
 impl DevicePolicy {
@@ -141,6 +145,12 @@ impl DevicePolicy {
         }
         if !self.paths.is_empty() && platform == Platform::Android {
             return Err(Invalid::Path);
+        }
+        if self
+            .interval
+            .is_some_and(|interval| !(MIN_INTERVAL..=MAX_INTERVAL).contains(&interval))
+        {
+            return Err(Invalid::Range("interval"));
         }
         paths(self.paths.iter())?;
         supported(&self.capabilities, platform)

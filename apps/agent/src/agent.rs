@@ -96,6 +96,15 @@ struct Open {
     next: bool,
 }
 
+/// What one [`Agent::cycle`] learned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cycle {
+    /// When the next run is due.
+    pub interval: Duration,
+    /// The device's state on the hub; `None` when the hub did not say.
+    pub state: Option<State>,
+}
+
 pub struct Agent {
     config: Config,
     platform: Platform,
@@ -216,7 +225,7 @@ impl Agent {
     /// the poll answers at once), or the device is not active. Returns the report interval.
     ///
     /// [ADR-013]: https://github.com/host39/headquarter/blob/main/docs/adr/013-android-agent-without-ui.md
-    pub fn cycle(mut self) -> Result<Duration, Failure> {
+    pub fn cycle(mut self) -> Result<Cycle, Failure> {
         if let Some(bytes) = self.store.read(BUFFER).map_err(Failure::State)? {
             // A buffer that does not parse is dropped rather than blocking every later run.
             let samples: Vec<Sample> = serde_json::from_slice(&bytes).unwrap_or_default();
@@ -247,7 +256,10 @@ impl Agent {
         let samples: Vec<&Sample> = self.buffer.items().collect();
         let bytes = serde_json::to_vec(&samples).map_err(|error| Failure::State(error.into()))?;
         self.store.write(BUFFER, &bytes).map_err(Failure::State)?;
-        outcome.map(|()| self.interval())
+        outcome.map(|()| Cycle {
+            interval: self.interval(),
+            state: self.state,
+        })
     }
 
     /// Runs until `stop` is set. Failures close the connection and back off; nothing ends the
