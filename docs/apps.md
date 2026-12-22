@@ -72,7 +72,7 @@ Containers that no app links to are listed for administrators at `GET /api/v1/ap
 
 An app's logs are the lines of the containers it links to, from devices whose owner shares Docker or Podman logs ([#36](https://github.com/host39/headquarter/issues/36)); the apps file does not need to repeat the source. When a line arrives, the hub writes the app's key into its `app` field, following the same order as the link, and removes an agent's `app` value that names no app, so a read by app finds exactly its lines. A read also takes the configured container's lines from before the link. `keep_days` still sets how long they stay.
 
-`GET /api/v1/apps/{appKey}/logs` takes `from`, `to`, `minimum`, `search` and `limit` like a device's logs. Its `status` explains an empty list:
+`GET /api/v1/apps/{appKey}/logs` takes `from`, `to`, `minimum`, `search` and `limit` like a device's logs; one read covers at most 91 days. Its `status` explains an empty list:
 
 | Status | Meaning |
 | --- | --- |

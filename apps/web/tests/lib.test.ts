@@ -93,6 +93,22 @@ describe("fields", () => {
   });
 });
 
+test("only a plain address goes into the commands people paste", () => {
+  const report = (...rows: string[]) =>
+    ({
+      fields: [
+        {
+          id: "net.addresses",
+          status: "shared",
+          value: rows.map((address) => ({ interface: "lan", address, kind: "local" })),
+        },
+      ],
+    }) as unknown as TelemetryDto;
+  expect(addresses(report("10.0.0.2;reboot/24"))).toEqual([undefined, undefined]);
+  expect(addresses(report("-oProxyCommand=reboot", "10.0.0.2/24"))[0]).toBe("10.0.0.2");
+  expect(addresses(report("fd00::2/64"))[0]).toBe("fd00::2");
+});
+
 test("log lines that repeat keep their own keys, and link to their surroundings", () => {
   const line = {
     time: "2026-12-19T10:00:00Z",

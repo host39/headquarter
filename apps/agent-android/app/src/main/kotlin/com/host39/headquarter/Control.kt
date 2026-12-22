@@ -37,8 +37,7 @@ class Control : ContentProvider() {
                 "status", "policy-get" -> agent.call(method)
                 "policy-set" ->
                     try {
-                        val policy = JSONObject(arg ?: "")
-                        agent.call(method) { put("policy", policy) }
+                        agent.setPolicy(JSONObject(arg ?: ""))
                     } catch (error: JSONException) {
                         JSONObject().put("error", "The policy is not JSON: ${error.message}")
                     }

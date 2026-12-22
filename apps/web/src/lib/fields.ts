@@ -83,6 +83,9 @@ export const degrees = (value: number) => `${Math.round(value)} °C`;
 /** `10.0.0.2` of `10.0.0.2/24`. */
 export const host = (address: string) => address.split("/")[0] ?? address;
 
+/** What devices report ends up in commands people paste, so only a plain address counts as one. */
+const ADDRESS = /^[0-9a-f.:]+$/i;
+
 const isV4 = (address: string) => address.includes(".");
 
 /** What the device's interfaces answer on, IPv4 before IPv6. */
@@ -99,8 +102,10 @@ export function interfaces(telemetry: TelemetryDto | undefined): Row[] {
 export function addresses(telemetry: TelemetryDto | undefined): [string?, string?] {
   const sorted = interfaces(telemetry);
   const first = (vpn: boolean) => {
-    const row = sorted.find(({ kind }) => (kind !== "local") === vpn);
-    return row?.address ? host(row.address) : undefined;
+    return sorted
+      .filter(({ kind }) => (kind !== "local") === vpn)
+      .map(({ address = "" }) => host(address))
+      .find((address) => ADDRESS.test(address));
   };
   return [first(false), first(true)];
 }

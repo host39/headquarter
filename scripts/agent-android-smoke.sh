@@ -228,4 +228,15 @@ tap "Report Now"
 expect "Enroll Again"
 picture removed
 
+# A link that names a portal on another host fills the form in, and that portal is not taken over.
+rm removed
+tap "Enroll Again"
+open_app -a android.intent.action.VIEW \
+  -d "'headquarter://enroll?hub=10.0.2.2:$accepting&portal=https://portal.invalid&token=hq1.$id.$secret.$pin'"
+expect "10.0.2.2:$accepting"
+tap "Enroll This Phone"
+expect "Connected"
+output=$(adb shell cat /data/data/com.host39.headquarter/shared_prefs/portal.xml)
+[[ "$output" == *'>https://10.0.2.2<'* ]] || fail "The link chose the portal:" "$output"
+
 echo "The agent APK enrolled through adb and through its screens, and refused a wrong pin"

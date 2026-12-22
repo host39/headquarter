@@ -54,15 +54,7 @@ export const PermissionsTab: FC<PermissionsProps> = ({ device, report }) => {
   const sharing = useSharing(device.id);
   return (
     <Loaded of={sharing}>
-      {sharing.data && (
-        // A new answer from the hub starts over with nothing left to save.
-        <Permissions
-          key={sharing.dataUpdatedAt}
-          device={device}
-          report={report}
-          sharing={sharing.data}
-        />
-      )}
+      {sharing.data && <Permissions device={device} report={report} sharing={sharing.data} />}
     </Loaded>
   );
 };
@@ -136,7 +128,14 @@ const Permissions: FC<FormProps> = ({ device, report, sharing }) => {
     changes.askBeforeChange !== undefined ||
     Object.keys(changes.fields ?? {}).length > 0 ||
     Object.keys(changes.capabilities ?? {}).length > 0;
-  const submit = () => save.mutate(changes, { onSuccess: () => notify("Permissions Saved") });
+  const submit = () =>
+    save.mutate(changes, {
+      // The hub's new answer is loaded by then.
+      onSuccess: () => {
+        setChanges({});
+        notify("Permissions Saved");
+      },
+    });
 
   return (
     <>

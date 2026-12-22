@@ -39,6 +39,7 @@ internal class Enroll(private val main: Main) {
 
     /** Takes over what the portal's code says. The person still checks it and presses the button. */
     fun fill(link: Uri) {
+        if (link.isOpaque) return
         link.getQueryParameter("hub")?.let(hub::setText)
         link.getQueryParameter("token")?.let(token::setText)
         portal = link.getQueryParameter("portal")
@@ -65,10 +66,9 @@ internal class Enroll(private val main: Main) {
         button.setText(R.string.enrolling)
         val policy = JSONObject().put("read_only", readOnly.isChecked)
         main.run({ agent ->
-            agent.enroll(if (':' in address) address else "$address:$PORT", secret).also { answer ->
+            agent.enroll(if (':' in address) address else "$address:$PORT", secret, policy).also { answer ->
                 if (answer.has("ok")) {
                     LastRun.clear(main)
-                    agent.call("policy-set") { put("policy", policy) }
                     agent.cycle()
                 }
             }
@@ -76,13 +76,22 @@ internal class Enroll(private val main: Main) {
             button.isEnabled = true
             button.setText(R.string.enroll)
             if (answer.has("ok")) {
-                Portal.save(main, portal ?: "https://${address.substringBeforeLast(':')}")
+                Portal.save(main, portalOf(address))
                 token.text = null
                 main.showPhone()
             } else {
                 problem.showText(explain(answer))
             }
         }
+    }
+
+    /**
+     * The portal of the hub at [address]. A link may add the portal's port. One that names another
+     * host is ignored: the form does not show it, and people sign in there.
+     */
+    private fun portalOf(address: String): String {
+        val host = Uri.parse("https://$address").host
+        return portal?.takeIf { Uri.parse(it).host.equals(host, ignoreCase = true) } ?: "https://$host"
     }
 
     private fun explain(answer: JSONObject): String =

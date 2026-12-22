@@ -261,7 +261,7 @@ const DevicesPage: FC = () => {
   const { get, set } = useQueryState();
   useRowKeys();
 
-  const sort: Sort = get("sort") in SORTS ? (get("sort") as Sort) : "seen";
+  const sort: Sort = Object.hasOwn(SORTS, get("sort")) ? (get("sort") as Sort) : "seen";
   const view = get("view") === "grid" ? "grid" : "list";
   const words = get("search").toLowerCase();
   const shown = devices

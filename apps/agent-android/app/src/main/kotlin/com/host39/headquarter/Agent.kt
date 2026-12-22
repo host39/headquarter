@@ -9,12 +9,16 @@ import org.json.JSONObject
 
 /** Calls into the agent core with the paths, the seal key, the fields and the background limits. */
 internal class Agent(private val context: Context) {
-    /** Redeems [token] with the hub at [hub] and schedules the periodic job. */
-    fun enroll(hub: String?, token: String?): JSONObject {
+    /**
+     * Redeems [token] with the hub at [hub] and schedules the periodic job. The keys of [policy]
+     * count from the first message to the hub.
+     */
+    fun enroll(hub: String?, token: String?, policy: JSONObject? = null): JSONObject {
         val answer =
             call("enroll", fresh = true) {
                 put("hub", hub)
                 put("token", token)
+                put("policy", policy)
             }
         answer.optJSONObject("ok")?.let { ReportJob.schedule(context, it.getLong("interval")) }
         return answer

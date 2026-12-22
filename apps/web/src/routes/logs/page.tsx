@@ -27,11 +27,11 @@ const STEP = 200;
 function useLogFilters() {
   const { get, set } = useQueryState();
   const [from, to] = [get("from"), get("to")];
-  const chosen = Boolean(from && to);
+  const chosen = Date.parse(from) < Date.parse(to);
   const time = LOG_TIMES.some(([key]) => key === get("time")) ? get("time") : DEFAULT_TIME;
   const [kind, source] = get("source").split(/:(.*)/);
   const filters: LogsQuery = {
-    minimum: get("level") in MINIMUMS ? (get("level") as LogLevel) : "info",
+    minimum: Object.hasOwn(MINIMUMS, get("level")) ? (get("level") as LogLevel) : "info",
     device: kind === "device" ? source : undefined,
     app: kind === "app" ? source : undefined,
     search: useDeferredValue(get("search")),
