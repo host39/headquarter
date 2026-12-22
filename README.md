@@ -150,14 +150,8 @@ The API applies pending PostgreSQL migrations before listening. For a hub, see [
 | `make contracts` | Regenerate TypeScript bindings from the Rust contracts |
 | `pnpm db:stop` / `pnpm db:reset` | Stop or reset the Postgres container |
 | `make test` | Rust and TypeScript unit tests |
-| `make test-db` | Tests that need Postgres |
-| `make test-bruno` | Bruno API tests |
-| `make lint` | rustfmt, Clippy, Rust import paths, Biome, markdownlint |
-| `make format` | Auto-fix lint and format |
-| `make type-check` | `cargo check` + TypeScript across the workspace |
-| `make boundaries` | Enforce crate dependency rules |
-| `make check` | format + lint + type-check + test + boundaries |
-| `make ci` | Same checks without writes, plus contract drift |
+| `make audit` | Dependency advisories, licenses, and sources (needs `cargo-deny` and the network) |
+| `make check` | Format, lint, type-check, test, and check dependency boundaries |
 | `make build` | Release API binaries |
 | `make clean` | Wipe build output, dependencies, and the database volume |
 
@@ -195,6 +189,7 @@ See [docs/env.md](./docs/env.md) for the full reference. `make setup` creates `a
 - **MCP**: [docs/mcp.md](./docs/mcp.md) (Headquarter's tools for AI clients and Copilot, `headquarter-mcp`)
 - [Deploy the hub](./docs/deployment-container.md) with `deploy/compose.yaml`: the server, PostgreSQL, a reverse proxy for TLS, backups and the hub's own agent
 - **Shared conventions** (what flows from this template to other repos, and how): [docs/template/README.md](https://github.com/atb00ker/template-rust-init/blob/main/docs/template/README.md)
+- **Dependency updates**: [docs/dependency-updates.md](./docs/dependency-updates.md) (the seven-day cooldown)
 - [Agent instructions](./CLAUDE.md) for local commands, hooks, path rules and the shared DotMCP working agreement
 
 ## Contributing

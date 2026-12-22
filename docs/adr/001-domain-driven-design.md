@@ -46,7 +46,7 @@ flowchart TB
 - **`packages/middleware`, `packages/logger`**: cross-cutting adapters that depend on core's ports and types.
 - **`apps/api`**: HTTP adapter. The composition root wires dependencies; routes map requests to services; middleware translates domain errors to HTTP responses.
 
-The rules are enforced by Cargo (a crate only sees what its `Cargo.toml` lists) and by `make boundaries`, which checks that those lists never cross a forbidden edge.
+The rules are enforced by Cargo (a crate only sees what its `Cargo.toml` lists) and by `pnpm boundaries`, which checks that those lists never cross a forbidden edge.
 
 ### How to Add a Domain End to End
 

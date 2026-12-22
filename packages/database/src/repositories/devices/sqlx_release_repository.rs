@@ -113,7 +113,7 @@ mod tests {
     use jiff::Timestamp;
 
     #[tokio::test]
-    #[ignore = "requires Postgres: run `make test-db`"]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
     async fn stores_replaces_and_deletes_a_release() -> Result<(), BoxError> {
         let repository = SqlxDeviceRepository::new(create_pool(&DbConfig::parse(&Env::load())?));
         // A version no test beside this one uses, in the shared database.

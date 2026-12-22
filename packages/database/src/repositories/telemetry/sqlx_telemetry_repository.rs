@@ -498,7 +498,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires Postgres: run `make test-db`"]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
     async fn stores_rolls_up_and_forgets_telemetry() -> Result<(), BoxError> {
         let setup = setup().await?;
         let id = setup.device.id;
@@ -600,7 +600,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires Postgres: run `make test-db`"]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
     async fn creates_and_drops_day_partitions() -> Result<(), BoxError> {
         let pool = create_pool(&DbConfig::parse(&Env::load())?);
         let repository = SqlxTelemetryRepository::new(pool.clone());

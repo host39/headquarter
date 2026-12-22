@@ -7,7 +7,7 @@
 | API | `apps/api/.env.sample` | `apps/api/.env.local` |
 | Hub deployment | `deploy/env.sample` | `deploy/.env`, created by `deploy/setup.sh` ([container deployment](./deployment-container.md)) |
 
-Rust binaries read the process environment only. `scripts/with-env.sh <file> <command>` loads a file first (variables already set in the shell win), which is how `make dev`, `make migrate`, `make seed`, and `make test-db` use `apps/api/.env.local`.
+Rust binaries read the process environment only. `scripts/with-env.sh <file> <command>` loads a file first (variables already set in the shell win), which is how `make dev`, `make migrate`, `make seed`, and the [database tests](../CLAUDE.md#local-checks) use `apps/api/.env.local`.
 
 The hub deployment reads the variables below from `deploy/.env`, except the database connection, `ENVIRONMENT` and the ports, which `deploy/compose.yaml` sets. It adds one variable of its own: `DEVICE_ADDRESS` (default `127.0.0.1`), the host address the device listener is published on.
 

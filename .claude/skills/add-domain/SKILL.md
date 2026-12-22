@@ -102,7 +102,7 @@ Core must **not** depend on contracts; map between entity and DTO in the API.
 
 - Core: `#[cfg(test)] mod tests` at the bottom of each entity and service file, using in-memory fakes of the repository trait (put shared fakes behind a `testing` module in core).
 - API: colocated tests with `crate::helpers::testing::{app_with, get, send}` and `tower::ServiceExt::oneshot`.
-- Database: tests that need Postgres are `#[ignore = "requires Postgres: run \`make test-db\`"]`.
+- Database: tests that need Postgres are `#[ignore = "requires Postgres; see the local checks in CLAUDE.md"]`.
 - Bruno: a new numbered folder under `apps/api/tests/bruno/` (`/bruno-tests`).
 - Use the [local check matrix](../../../CLAUDE.md#local-checks). Verify database changes and Bruno requests against isolated fixtures.
 
