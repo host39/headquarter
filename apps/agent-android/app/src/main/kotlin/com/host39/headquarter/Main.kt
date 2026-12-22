@@ -1,7 +1,6 @@
 package com.host39.headquarter
 
 import android.annotation.SuppressLint
-import android.annotation.TargetApi
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -129,7 +128,7 @@ internal class Main : Activity() {
             shown = view
         }
         showBar(view === phone.view)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) catchBack(view === portal.view)
+        catchBack(view === portal.view)
     }
 
     /** Back inside the portal walks its history, then returns to This Phone. */
@@ -144,8 +143,8 @@ internal class Main : Activity() {
         if (shown === portal.view) leavePortal() else super.onBackPressed()
     }
 
-    @TargetApi(Build.VERSION_CODES.TIRAMISU)
     private fun catchBack(catch: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         back?.let(onBackInvokedDispatcher::unregisterOnBackInvokedCallback)
         back = if (catch) OnBackInvokedCallback(::leavePortal) else null
         back?.let {
