@@ -216,7 +216,7 @@ const WaitingChanges: FC<{ device: DeviceDto }> = ({ device }) => {
       className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-accent-tint px-4 py-3"
     >
       <p className="min-w-48 flex-1 font-medium">{changeText(capability, input)}</p>
-      <div className="flex gap-2">
+      <div className="flex gap-2 max-md:w-full">
         <AnswerChange command={id} />
       </div>
     </section>
