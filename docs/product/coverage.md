@@ -2,7 +2,7 @@
 
 This page maps every requirement in [requirements.md](requirements.md) to the issue that delivers it, the decision that settles it, or the later phase that owns it. It was checked against the open and closed issues on 2026-12-19 (issue #4).
 
-The repository has no device, portal or agent code yet, so no requirement is verified as existing behavior. Every row is either planned in an issue, decided, deferred to a later phase, or a gap filed as a new issue.
+The statuses below are from that day, before the hub, the agents and the web portal were built. Every row is either planned in an issue, decided, deferred to a later phase, or a gap filed as a new issue.
 
 ## Status Values
 

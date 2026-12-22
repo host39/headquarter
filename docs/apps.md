@@ -21,6 +21,8 @@ apps:
       keep_days: 30               # 1 to 90; default: the device's retention
 ```
 
+The built-in icons are the files in [apps/web/public/app-icons](../apps/web/public/app-icons), named without `.svg`, such as `immich`, `home-assistant` or `paperless-ngx`. An app with no icon, or a name that is not there, shows its first letter.
+
 An unknown field, a duplicate key or a bad value is an error. The address must be `http` or `https` without a user name or password, since everyone who sees the app sees it. An icon file must be an `.svg` or `.png` of at most 512 KiB; the API serves it to whoever sees the app with `default-src 'none'`, so scripts in an SVG never run.
 
 ## Reloads

@@ -2,7 +2,7 @@
 
 The hub is two containers: the [API image](../apps/api/Dockerfile) and PostgreSQL, started by [deploy/compose.yaml](../deploy/compose.yaml). That is the whole minimal hub: device state, metric history and charts live in PostgreSQL, so it runs on old or low-power machines ([ADR-011](./adr/011-metric-and-log-storage.md)). Device logs need a third container, VictoriaLogs, which a hub without room for it leaves out (see [Device Logs](#device-logs)).
 
-The API image runs a static Rust server as UID and GID `10001` in a `scratch` image that holds only `/server` and a CA bundle. The same binary applies migrations (`server migrate`), generates `AUTH_OPAQUE_SETUP` (`server opaque-setup`), imports agent releases (`server release <dir>`) and runs the operator's account commands (`server admin`, `server session`). A reverse proxy on the host terminates HTTPS for the administration API; agents connect to the hub's own TLS listener.
+The API image runs a static Rust server as UID and GID `10001` in a `scratch` image that holds only `/server`, the built web app (`/web`) and a CA bundle. The same binary applies migrations (`server migrate`), generates `AUTH_OPAQUE_SETUP` (`server opaque-setup`), imports agent releases (`server release <dir>`) and runs the operator's account commands (`server admin`, `server session`). A reverse proxy on the host terminates HTTPS for the administration API; agents connect to the hub's own TLS listener.
 
 ## Requirements
 
@@ -36,7 +36,9 @@ Startup applies the migrations, then creates the device listener key in the `dat
 
 ### First Administrator
 
-There is no web client yet, so the operator signs in with the server binary. `admin` registers the first administrator with `AUTH_SETUP_TOKEN` from `.env`, and `session` signs an existing account in. Both read the password from standard input and print a session token for the administration API. Passwords need at least 12 characters.
+Open the hub in a browser and create the first administrator with `AUTH_SETUP_TOKEN` from `.env`. The compose file publishes it on `127.0.0.1` only, so set up the [reverse proxy](#reverse-proxy) first, or use a tunnel such as `ssh -L 3000:127.0.0.1:3000 hub` and open <http://localhost:3000>. Devices are enrolled and approved under Devices.
+
+The API calls on this page need a session token, which the server binary prints. `admin` registers the first administrator with `AUTH_SETUP_TOKEN` from `.env`, and `session` signs an existing account in. Both read the password from standard input. Passwords need at least 12 characters.
 
 ```bash
 read -rsp 'Password: ' password; echo
@@ -93,7 +95,7 @@ VictoriaLogs keeps its data in the `logs` volume and is reachable only from the 
 
 ## Reverse Proxy
 
-Terminate HTTPS for the administration API at a proxy on the hub and forward to `http://127.0.0.1:3000`, the only address the compose file publishes it on. With Caddy, for example:
+Terminate HTTPS for the web app and the administration API at a proxy on the hub and forward to `http://127.0.0.1:3000`, the only address the compose file publishes it on. With Caddy, for example:
 
 ```text
 hq.example.lan {
