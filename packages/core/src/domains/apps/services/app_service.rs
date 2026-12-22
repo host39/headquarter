@@ -289,7 +289,7 @@ fn signed_in(caller: &Caller) -> DomainResult<Uuid> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeDelta;
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::domains::apps::entities::HealthStatus;
@@ -486,7 +486,7 @@ mod tests {
                 "https://grafana.home.example/api/health".to_owned()
             )]
         );
-        setup.clock.advance(TimeDelta::seconds(30));
+        setup.clock.advance(SignedDuration::from_secs(30));
         setup
             .apps
             .record(

@@ -7,12 +7,12 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use chrono::{TimeDelta, Utc};
 use headquarter_core::{
     AppLines, LogFilter, LogKey, LogMatch, LogQuery, LogSelector, LogStore, StoredLine,
 };
 use headquarter_protocol::{Level, Source};
 use headquarter_victorialogs::VictoriaLogs;
+use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
 fn store() -> Option<VictoriaLogs> {
@@ -22,7 +22,7 @@ fn store() -> Option<VictoriaLogs> {
 
 fn line(device: Uuid, minutes: i64, level: Level, source: Source, message: &str) -> StoredLine {
     StoredLine {
-        time: Utc::now() - TimeDelta::minutes(minutes),
+        time: Timestamp::now() - SignedDuration::from_mins(minutes),
         device,
         level,
         source,
@@ -37,8 +37,8 @@ fn query(device: Uuid, keys: Vec<LogKey>) -> LogQuery {
     LogQuery {
         device,
         keys,
-        from: Utc::now() - TimeDelta::hours(1),
-        to: Utc::now() + TimeDelta::minutes(1),
+        from: Timestamp::now() - SignedDuration::from_hours(1),
+        to: Timestamp::now() + SignedDuration::from_mins(1),
         minimum: Level::Debug,
         search: None,
         limit: 100,
@@ -167,7 +167,7 @@ async fn stores_queries_and_deletes() {
 
     let task = store
         .delete(&LogFilter {
-            before: Some(Utc::now() - TimeDelta::minutes(5)),
+            before: Some(Timestamp::now() - SignedDuration::from_mins(5)),
             selectors: Some(vec![LogSelector {
                 device,
                 keys: vec![LogKey::Source(Source::Docker)],

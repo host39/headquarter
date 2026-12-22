@@ -10,7 +10,7 @@ use headquarter_contracts::{
 };
 use headquarter_core::{
     FieldChange, History, LogChange, LogKey, Overview, Range, Series, Sharing, SharingUpdate,
-    Status,
+    Status, rfc3339,
 };
 use headquarter_protocol::{Category, Class, FieldId, Level, Source, Value};
 
@@ -18,7 +18,7 @@ pub fn overview(overview: Overview) -> TelemetryDto {
     TelemetryDto {
         device_id: overview.device.id.to_string(),
         online: overview.online,
-        last_seen_at: overview.device.last_seen_at.to_rfc3339(),
+        last_seen_at: rfc3339(overview.device.last_seen_at),
         interval: overview.device.interval,
         fields: overview
             .fields
@@ -31,7 +31,7 @@ pub fn overview(overview: Overview) -> TelemetryDto {
                 sampled_at: state
                     .reading
                     .as_ref()
-                    .map(|reading| reading.sampled_at.to_rfc3339()),
+                    .map(|reading| rfc3339(reading.sampled_at)),
                 value: state.reading.map(|reading| value(reading.value)),
                 stale: state.stale,
             })
@@ -51,7 +51,7 @@ pub fn chart(field: FieldId, range: HistoryRange, series: Vec<Series>) -> Teleme
                     .points
                     .into_iter()
                     .map(|bucket| HistoryPointDto {
-                        time: bucket.start.to_rfc3339(),
+                        time: rfc3339(bucket.start),
                         minimum: bucket.minimum,
                         maximum: bucket.maximum,
                         average: bucket.average,

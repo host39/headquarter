@@ -8,9 +8,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use headquarter_protocol::limits::POLL_COMMANDS;
 use headquarter_protocol::{Action, CommandResult, newer};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::domains::commands::entities::{Command, CommandState};
@@ -313,7 +313,7 @@ impl CommandService {
 pub(crate) async fn withdraw(
     devices: &dyn DeviceRepository,
     device: &Device,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> DomainResult<()> {
     let permitted = device.permitted();
     for command in devices.waiting(device.id).await? {
@@ -344,10 +344,10 @@ fn administrator(caller: &Caller) -> DomainResult<Uuid> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use chrono::TimeDelta;
     use headquarter_protocol::{
         CapabilityId, DevicePolicy, FieldId, HostChange, KeyHash, Outcome, Platform, Refusal,
     };
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::domains::commands::{DECLINED, RESULT_WAIT, WAIT};
@@ -713,7 +713,9 @@ mod tests {
         let router = setup.repository.device(router.id);
         let delivered = setup.commands.deliver(&router, router.settings).await;
         assert_eq!(delivered.expect("delivered").len(), 2);
-        setup.clock.advance(RESULT_WAIT + TimeDelta::seconds(1));
+        setup
+            .clock
+            .advance(RESULT_WAIT + SignedDuration::from_secs(1));
         assert_eq!(setup.commands.expire().await.expect("expired"), 2);
         assert_eq!(setup.state(sent.id).await, CommandState::NoResult);
         // A late result still counts.
@@ -744,7 +746,7 @@ mod tests {
         assert_eq!(setup.state(unanswered.id).await, CommandState::NoResult);
 
         let queued = setup.send(&[router.id]).await.remove(0);
-        setup.clock.advance(WAIT + TimeDelta::seconds(1));
+        setup.clock.advance(WAIT + SignedDuration::from_secs(1));
         assert_eq!(setup.commands.expire().await.expect("expired"), 1);
         assert_eq!(setup.state(queued.id).await, CommandState::Expired);
     }

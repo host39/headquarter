@@ -355,10 +355,10 @@ fn active(device: &Device) -> DomainResult<()> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use chrono::TimeDelta;
     use headquarter_protocol::{
         CapabilityId, CommandResult, DevicePolicy, FieldId, Outcome, Platform, Token, Value,
     };
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::domains::devices::services::device_service::{DeviceService, Enroll, NewToken};
@@ -490,7 +490,7 @@ mod tests {
         let setup = setup();
         assert_eq!(setup.login(9).await.expect("lookup"), None);
         let device = setup.device(1, true).await;
-        setup.clock.advance(TimeDelta::seconds(30));
+        setup.clock.advance(SignedDuration::from_secs(30));
         let seen = setup
             .agent
             .authenticate(KeyHash([1; 32]), Some("10.0.0.2".to_owned()), Some(1))

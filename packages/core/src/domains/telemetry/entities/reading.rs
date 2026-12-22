@@ -3,8 +3,8 @@
 //!
 //! [ADR-011]: https://github.com/host39/headquarter/blob/main/docs/adr/011-metric-and-log-storage.md
 
-use chrono::{DateTime, TimeDelta, Utc};
 use headquarter_protocol::{FieldId, Value};
+use jiff::{SignedDuration, Timestamp};
 
 /// The latest value of one field of one device.
 #[derive(Clone, Debug, PartialEq)]
@@ -12,8 +12,8 @@ pub struct Reading {
     pub field: FieldId,
     pub value: Value,
     /// When the agent read it, on the hub's clock.
-    pub sampled_at: DateTime<Utc>,
-    pub received_at: DateTime<Utc>,
+    pub sampled_at: Timestamp,
+    pub received_at: Timestamp,
 }
 
 /// One raw sample of a numeric field. `instance` names the mount or sensor of a gauge field and
@@ -22,7 +22,7 @@ pub struct Reading {
 pub struct Point {
     pub field: FieldId,
     pub instance: String,
-    pub time: DateTime<Utc>,
+    pub time: Timestamp,
     pub value: f64,
 }
 
@@ -30,7 +30,7 @@ pub struct Point {
 /// starting at `start`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bucket {
-    pub start: DateTime<Utc>,
+    pub start: Timestamp,
     pub minimum: f64,
     pub maximum: f64,
     pub average: f64,
@@ -56,13 +56,15 @@ pub enum Range {
 }
 
 impl Range {
-    pub const fn duration(self) -> TimeDelta {
-        TimeDelta::days(match self {
-            Self::Day => 1,
-            Self::Week => 7,
-            Self::Month => 30,
-            Self::Quarter => 90,
-        })
+    pub const fn duration(self) -> SignedDuration {
+        SignedDuration::from_hours(
+            24 * match self {
+                Self::Day => 1,
+                Self::Week => 7,
+                Self::Month => 30,
+                Self::Quarter => 90,
+            },
+        )
     }
 
     /// Hours per bucket read from the rollups; `None` reads raw samples.

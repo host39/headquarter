@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
 use headquarter_protocol::{Manifest, newer};
+use jiff::Timestamp;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
@@ -15,7 +15,7 @@ pub struct Release {
     pub signature: String,
     /// Artifacts of the manifest the hub holds; an import may leave out platforms no device uses.
     pub files: BTreeSet<String>,
-    pub imported: DateTime<Utc>,
+    pub imported: Timestamp,
 }
 
 impl Release {

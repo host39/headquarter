@@ -3,8 +3,8 @@
 //! The hub checks a command first and the agent decides last. Each state change is stored with
 //! its time and written to the audit log.
 
-use chrono::{DateTime, TimeDelta, Utc};
 use headquarter_protocol::{Action, CapabilityId, Outcome, Refusal};
+use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -12,10 +12,10 @@ use crate::domains::devices::{Audit, AuditAction, Device};
 use crate::shared::errors::{DomainError, DomainResult};
 
 /// How long a command waits to be sent, or for the owner's approval, before it expires.
-pub const WAIT: TimeDelta = TimeDelta::hours(24);
+pub const WAIT: SignedDuration = SignedDuration::from_hours(24);
 
 /// How long the hub waits for the result of a sent command before it shows No Result.
-pub const RESULT_WAIT: TimeDelta = TimeDelta::minutes(15);
+pub const RESULT_WAIT: SignedDuration = SignedDuration::from_mins(15);
 
 /// The reason of a command the owner declined.
 pub const DECLINED: &str = "owner.declined";
@@ -95,24 +95,19 @@ pub struct Command {
     pub requested_by: Uuid,
     /// The owner who approved or declined it.
     pub approved_by: Option<Uuid>,
-    pub created_at: DateTime<Utc>,
-    pub approved_at: Option<DateTime<Utc>>,
-    pub sent_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub approved_at: Option<Timestamp>,
+    pub sent_at: Option<Timestamp>,
+    pub finished_at: Option<Timestamp>,
     /// When a waiting command expires or a sent one shows No Result.
-    pub expires_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<Timestamp>,
 }
 
 impl Command {
     /// A new command, checked by the hub (ADR-010): refused at once when the device does not
     /// permit it, waiting for the owner when they asked to approve each change and someone else
     /// sent it, queued otherwise.
-    pub(crate) fn new(
-        device: &Device,
-        action: Action,
-        requested_by: Uuid,
-        now: DateTime<Utc>,
-    ) -> Self {
+    pub(crate) fn new(device: &Device, action: Action, requested_by: Uuid, now: Timestamp) -> Self {
         let mut command = Self {
             id: Uuid::now_v7(),
             device: device.id,
@@ -140,7 +135,7 @@ impl Command {
     }
 
     /// The owner approved it: queued, unless the device no longer permits it.
-    pub(crate) fn approve(self, device: &Device, owner: Uuid, now: DateTime<Utc>) -> Self {
+    pub(crate) fn approve(self, device: &Device, owner: Uuid, now: Timestamp) -> Self {
         let approved = Self {
             approved_by: Some(owner),
             approved_at: Some(now),
@@ -156,7 +151,7 @@ impl Command {
         }
     }
 
-    pub(crate) fn decline(self, owner: Uuid, now: DateTime<Utc>) -> Self {
+    pub(crate) fn decline(self, owner: Uuid, now: Timestamp) -> Self {
         Self {
             approved_by: Some(owner),
             approved_at: Some(now),
@@ -165,7 +160,7 @@ impl Command {
     }
 
     /// Lost its permission while it waited.
-    pub(crate) fn cancel(self, now: DateTime<Utc>) -> Self {
+    pub(crate) fn cancel(self, now: Timestamp) -> Self {
         self.end(
             CommandState::Cancelled,
             Some(PERMISSION_REMOVED.to_owned()),
@@ -173,12 +168,12 @@ impl Command {
         )
     }
 
-    pub(crate) fn refuse(self, refusal: Refusal, now: DateTime<Utc>) -> Self {
+    pub(crate) fn refuse(self, refusal: Refusal, now: Timestamp) -> Self {
         self.end(CommandState::Refused, Some(refusal.id().to_owned()), now)
     }
 
     /// Handed to the agent at `now`.
-    pub(crate) fn send(self, now: DateTime<Utc>) -> Self {
+    pub(crate) fn send(self, now: Timestamp) -> Self {
         Self {
             state: CommandState::Sent,
             sent_at: Some(now),
@@ -188,7 +183,7 @@ impl Command {
     }
 
     /// The agent's result.
-    pub(crate) fn finish(self, outcome: Outcome, now: DateTime<Utc>) -> Self {
+    pub(crate) fn finish(self, outcome: Outcome, now: Timestamp) -> Self {
         match outcome {
             Outcome::Applied => self.end(CommandState::Applied, None, now),
             Outcome::Failed { reason } => self.end(CommandState::Failed, Some(reason), now),
@@ -197,7 +192,7 @@ impl Command {
     }
 
     /// Its time ran out: Expired while waiting, No Result once sent.
-    pub(crate) fn lapse(self, now: DateTime<Utc>) -> Self {
+    pub(crate) fn lapse(self, now: Timestamp) -> Self {
         let state = if self.state == CommandState::Sent {
             CommandState::NoResult
         } else {
@@ -208,12 +203,7 @@ impl Command {
 
     /// The entry that records this command's current state. The arguments go with every entry,
     /// so each one reads on its own; no capability carries a secret (ADR-010).
-    pub(crate) fn audit(
-        &self,
-        action: AuditAction,
-        actor: Option<Uuid>,
-        now: DateTime<Utc>,
-    ) -> Audit {
+    pub(crate) fn audit(&self, action: AuditAction, actor: Option<Uuid>, now: Timestamp) -> Audit {
         Audit::new(
             now,
             actor,
@@ -230,7 +220,7 @@ impl Command {
     }
 
     /// The entry for the state this command just reached.
-    pub(crate) fn recorded(&self, actor: Option<Uuid>, now: DateTime<Utc>) -> Audit {
+    pub(crate) fn recorded(&self, actor: Option<Uuid>, now: Timestamp) -> Audit {
         let action = match self.state {
             CommandState::AwaitingOwner => AuditAction::CommandAwaitingOwner,
             CommandState::Queued | CommandState::Sent => AuditAction::CommandQueued,
@@ -253,7 +243,7 @@ impl Command {
         }
     }
 
-    fn end(self, state: CommandState, reason: Option<String>, now: DateTime<Utc>) -> Self {
+    fn end(self, state: CommandState, reason: Option<String>, now: Timestamp) -> Self {
         Self {
             state,
             reason,

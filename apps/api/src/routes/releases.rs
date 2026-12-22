@@ -6,7 +6,7 @@ use axum::extract::State;
 use headquarter_contracts::{
     ErrorResponse, ListResponse, ReleaseArtifactDto, ReleaseDto, ReleasePackage,
 };
-use headquarter_core::{Level, Release};
+use headquarter_core::{Level, Release, rfc3339};
 use headquarter_middleware::{HttpError, Identity, RsAuth, guard};
 use headquarter_protocol::Package;
 use utoipa_axum::router::OpenApiRouter;
@@ -65,7 +65,7 @@ fn release_dto(release: Release, latest: bool) -> ReleaseDto {
     ReleaseDto {
         version: release.manifest.version,
         latest,
-        imported_at: release.imported.to_rfc3339(),
+        imported_at: rfc3339(release.imported),
         artifacts,
     }
 }

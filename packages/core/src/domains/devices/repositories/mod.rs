@@ -3,8 +3,8 @@
 //! they update to ([`ReleaseRepository`]) too.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use headquarter_protocol::{KeyHash, TokenId};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::domains::commands::CommandRepository;
@@ -19,11 +19,11 @@ pub trait DeviceRepository: CommandRepository + ReleaseRepository {
     async fn insert_token(&self, token: &EnrollmentToken, audit: &Audit) -> DomainResult<()>;
     async fn token(&self, id: TokenId) -> DomainResult<Option<EnrollmentToken>>;
     /// Unused tokens that have not expired at `now`, newest first.
-    async fn open_tokens(&self, now: DateTime<Utc>) -> DomainResult<Vec<EnrollmentToken>>;
+    async fn open_tokens(&self, now: Timestamp) -> DomainResult<Vec<EnrollmentToken>>;
     /// `false` when there is no such token.
     async fn delete_token(&self, id: TokenId, audit: &Audit) -> DomainResult<bool>;
     /// Deletes the tokens that expired before `now`, used or not; returns how many.
-    async fn purge_tokens(&self, now: DateTime<Utc>) -> DomainResult<u64>;
+    async fn purge_tokens(&self, now: Timestamp) -> DomainResult<u64>;
 
     /// Marks `token` used and inserts `device`, in one transaction.
     async fn enroll(
@@ -61,7 +61,7 @@ pub trait DeviceRepository: CommandRepository + ReleaseRepository {
     async fn seen(
         &self,
         id: Uuid,
-        at: DateTime<Utc>,
+        at: Timestamp,
         address: Option<&str>,
         settings: Option<u64>,
     ) -> DomainResult<()>;
@@ -96,9 +96,9 @@ pub struct ActivityQuery {
     /// Only these actions.
     pub actions: Vec<AuditAction>,
     /// Entries at or after this time.
-    pub from: Option<DateTime<Utc>>,
+    pub from: Option<Timestamp>,
     /// Entries before this time.
-    pub to: Option<DateTime<Utc>>,
+    pub to: Option<Timestamp>,
     pub page: PaginationOptions,
 }
 

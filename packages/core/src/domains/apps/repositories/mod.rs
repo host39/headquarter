@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::domains::devices::Audit;
@@ -24,6 +24,6 @@ pub trait AppRepository: Send + Sync {
     ) -> DomainResult<()>;
     async fn pins(&self, account: Uuid) -> DomainResult<BTreeSet<String>>;
     /// Pins an app for an account; pinning it again changes nothing.
-    async fn pin(&self, account: Uuid, app: &str, at: DateTime<Utc>) -> DomainResult<()>;
+    async fn pin(&self, account: Uuid, app: &str, at: Timestamp) -> DomainResult<()>;
     async fn unpin(&self, account: Uuid, app: &str) -> DomainResult<()>;
 }

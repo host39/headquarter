@@ -6,6 +6,7 @@ use headquarter_contracts::{
 };
 use headquarter_core::{
     Caller, Device, DeviceState, DomainError, DomainResult, EnrollmentToken, Expiry, Release,
+    rfc3339,
 };
 use headquarter_protocol::{Background, Bucket, Platform};
 use uuid::Uuid;
@@ -23,8 +24,8 @@ pub fn device(
         needs_update: latest.is_some_and(|release| release.newer_than(&device.agent)),
         address: device.address.clone(),
         fingerprint: device.key.fingerprint(),
-        key_rotation_requested_at: device.rotation_requested_at.map(|at| at.to_rfc3339()),
-        key_conflict_at: device.key_conflict_at.map(|at| at.to_rfc3339()),
+        key_rotation_requested_at: device.rotation_requested_at.map(rfc3339),
+        key_conflict_at: device.key_conflict_at.map(rfc3339),
         background: device.background.map(background),
     });
     DeviceDto {
@@ -35,12 +36,12 @@ pub fn device(
         owner_id: device.owner.map(|owner| owner.to_string()),
         read_only: device.read_only,
         replaces: device.replaces.map(|id| id.to_string()),
-        created_at: device.created_at.to_rfc3339(),
-        updated_at: device.updated_at.to_rfc3339(),
-        last_seen_at: device.last_seen_at.to_rfc3339(),
+        created_at: rfc3339(device.created_at),
+        updated_at: rfc3339(device.updated_at),
+        last_seen_at: rfc3339(device.last_seen_at),
         online,
-        approved_at: device.approved_at.map(|at| at.to_rfc3339()),
-        archived_at: device.archived_at.map(|at| at.to_rfc3339()),
+        approved_at: device.approved_at.map(rfc3339),
+        archived_at: device.archived_at.map(rfc3339),
         details,
     }
 }
@@ -55,8 +56,8 @@ pub fn token(token: EnrollmentToken) -> EnrollmentTokenDto {
         require_approval: token.require_approval,
         replaces: token.replaces.map(|id| id.to_string()),
         created_by: token.created_by.to_string(),
-        created_at: token.created_at.to_rfc3339(),
-        expires_at: token.expires_at.to_rfc3339(),
+        created_at: rfc3339(token.created_at),
+        expires_at: rfc3339(token.expires_at),
     }
 }
 

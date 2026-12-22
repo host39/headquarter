@@ -9,13 +9,13 @@ license.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
-chrono = { workspace = true }
 headquarter-core = { workspace = true }
 headquarter-logger = { workspace = true }
 headquarter-protocol = { workspace = true }
+jiff = { workspace = true }
+jiff-sqlx = { workspace = true }
 rsauth = { workspace = true, features = ["migrate"] }
 sqlx = { workspace = true, features = [
-  "chrono",
   "json",
   "macros",
   "migrate",

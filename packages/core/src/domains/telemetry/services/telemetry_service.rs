@@ -12,9 +12,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Days, TimeDelta, Utc};
+use crate::shared::time::utc_date;
 use headquarter_protocol::limits::{MAX_INTERVAL, MIN_INTERVAL};
 use headquarter_protocol::{CapabilityId, FieldId, Level, Sample, Source, Value};
+use jiff::{SignedDuration, Timestamp, ToSpan};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -33,10 +34,10 @@ use crate::shared::errors::{DomainError, DomainResult};
 use crate::shared::types::Caller;
 
 /// How long raw samples are kept; charts of longer ranges read hourly rollups (ADR-011).
-pub const RAW_WINDOW: TimeDelta = TimeDelta::hours(48);
+pub const RAW_WINDOW: SignedDuration = SignedDuration::from_hours(48);
 
 /// Samples further ahead of the hub's clock are dropped (ADR-011, "Clock skew").
-const AHEAD: TimeDelta = TimeDelta::minutes(5);
+const AHEAD: SignedDuration = SignedDuration::from_mins(5);
 
 /// A clock offset up to this many milliseconds is left alone (ADR-008).
 const OFFSET_MS: i64 = 5_000;
@@ -85,7 +86,7 @@ pub struct TelemetryService {
     wait: u32,
     /// Where the next rollup run starts: a minute before the last run began, or the whole raw
     /// window after a start (recomputing is idempotent).
-    rolled: Arc<Mutex<Option<DateTime<Utc>>>>,
+    rolled: Arc<Mutex<Option<Timestamp>>>,
 }
 
 impl TelemetryService {
@@ -252,12 +253,12 @@ impl TelemetryService {
         sent: u64,
     ) -> DomainResult<Ingested> {
         let now = self.clock.now();
-        let offset = now.timestamp_millis().saturating_sub(millis(sent));
+        let offset = now.as_millisecond().saturating_sub(millis(sent));
         let shift = if offset.abs() > OFFSET_MS { offset } else { 0 };
         let mut counts = Ingested::default();
         let mut kept = Vec::with_capacity(samples.len());
         for sample in samples {
-            match DateTime::from_timestamp_millis(millis(sample.time).saturating_add(shift)) {
+            match Timestamp::from_millisecond(millis(sample.time).saturating_add(shift)).ok() {
                 Some(time) if time > now + AHEAD => counts.future += 1,
                 Some(time) if time >= now - RAW_WINDOW => kept.push((time, sample.values)),
                 _ => counts.late += 1,
@@ -297,9 +298,9 @@ impl TelemetryService {
     /// Creates the raw sample partitions from two days back to two days ahead. Runs at start, so
     /// a report after downtime finds its days.
     pub async fn prepare(&self) -> DomainResult<()> {
-        let today = self.clock.now().date_naive();
+        let today = utc_date(self.clock.now());
         self.telemetry
-            .prepare(today - Days::new(2), today + Days::new(2))
+            .prepare(today - 2.days(), today + 2.days())
             .await
     }
 
@@ -307,8 +308,8 @@ impl TelemetryService {
     /// samples since the last run. Returns how many rollups it wrote.
     pub async fn roll_up(&self) -> DomainResult<u64> {
         let now = self.clock.now();
-        let today = now.date_naive();
-        self.telemetry.prepare(today, today + Days::new(2)).await?;
+        let today = utc_date(now);
+        self.telemetry.prepare(today, today + 2.days()).await?;
         let since = self
             .rolled
             .lock()
@@ -316,7 +317,7 @@ impl TelemetryService {
             .unwrap_or(now - RAW_WINDOW);
         let written = self.telemetry.roll_up(since).await?;
         if let Ok(mut rolled) = self.rolled.lock() {
-            *rolled = Some(now - TimeDelta::minutes(1));
+            *rolled = Some(now - SignedDuration::from_mins(1));
         }
         Ok(written)
     }
@@ -327,7 +328,7 @@ impl TelemetryService {
         let now = self.clock.now();
         let partitions = self
             .telemetry
-            .drop_before((now - RAW_WINDOW).date_naive())
+            .drop_before(utc_date(now - RAW_WINDOW))
             .await?;
         let rollups = self.telemetry.expire(now).await?;
         Ok((partitions, rollups))
@@ -603,8 +604,8 @@ fn days(device: &Device) -> BTreeMap<&str, u16> {
 /// The readings and raw samples of `samples` (oldest first) that `device` shares.
 fn split(
     device: &Device,
-    samples: &[(DateTime<Utc>, BTreeMap<FieldId, Value>)],
-    now: DateTime<Utc>,
+    samples: &[(Timestamp, BTreeMap<FieldId, Value>)],
+    now: Timestamp,
 ) -> (Vec<Reading>, Vec<Point>) {
     let shared = device.effective().fields;
     let mut latest: BTreeMap<FieldId, Reading> = BTreeMap::new();
@@ -741,11 +742,11 @@ mod tests {
                 .expect("enrolled")
         }
 
-        fn millis(&self, ago: TimeDelta) -> u64 {
-            u64::try_from((self.clock.now() - ago).timestamp_millis()).expect("positive")
+        fn millis(&self, ago: SignedDuration) -> u64 {
+            u64::try_from((self.clock.now() - ago).as_millisecond()).expect("positive")
         }
 
-        fn sample(&self, ago: TimeDelta, cpu: f64) -> Sample {
+        fn sample(&self, ago: SignedDuration, cpu: f64) -> Sample {
             Sample {
                 time: self.millis(ago),
                 values: BTreeMap::from([
@@ -764,7 +765,7 @@ mod tests {
         }
 
         async fn ingest(&self, device: &Device, samples: Vec<Sample>) -> Ingested {
-            let sent = self.millis(TimeDelta::zero());
+            let sent = self.millis(SignedDuration::ZERO);
             self.telemetry
                 .ingest(device.clone(), samples, sent)
                 .await
@@ -803,10 +804,10 @@ mod tests {
             .ingest(
                 &device,
                 vec![
-                    setup.sample(TimeDelta::minutes(30), 10.0),
-                    setup.sample(TimeDelta::minutes(15), 20.0),
-                    setup.sample(TimeDelta::hours(49), 5.0),
-                    setup.sample(-TimeDelta::minutes(10), 99.0),
+                    setup.sample(SignedDuration::from_mins(30), 10.0),
+                    setup.sample(SignedDuration::from_mins(15), 20.0),
+                    setup.sample(SignedDuration::from_hours(49), 5.0),
+                    setup.sample(-SignedDuration::from_mins(10), 99.0),
                 ],
             )
             .await;
@@ -815,7 +816,7 @@ mod tests {
         assert_eq!(readings[&FieldId::Cpu].value, Value::Number(20.0));
         assert_eq!(
             readings[&FieldId::Cpu].sampled_at,
-            setup.clock.now() - TimeDelta::minutes(15)
+            setup.clock.now() - SignedDuration::from_mins(15)
         );
         assert!(readings.contains_key(&FieldId::Dns));
         // Gauges keep one series per instance; text and lists keep no history.
@@ -830,8 +831,8 @@ mod tests {
         let setup = setup();
         let device = setup.device().await;
         // The agent's clock is an hour behind.
-        let behind = TimeDelta::hours(1);
-        let sample = setup.sample(behind + TimeDelta::minutes(1), 10.0);
+        let behind = SignedDuration::from_hours(1);
+        let sample = setup.sample(behind + SignedDuration::from_mins(1), 10.0);
         setup
             .telemetry
             .ingest(device.clone(), vec![sample], setup.millis(behind))
@@ -840,7 +841,7 @@ mod tests {
         let readings = setup.repository.readings(device.id);
         assert_eq!(
             readings[&FieldId::Cpu].sampled_at,
-            setup.clock.now() - TimeDelta::minutes(1)
+            setup.clock.now() - SignedDuration::from_mins(1)
         );
     }
 
@@ -849,7 +850,10 @@ mod tests {
         let setup = setup();
         let device = setup.device().await;
         setup
-            .ingest(&device, vec![setup.sample(TimeDelta::minutes(1), 10.0)])
+            .ingest(
+                &device,
+                vec![setup.sample(SignedDuration::from_mins(1), 10.0)],
+            )
             .await;
         let overview = setup
             .telemetry
@@ -875,7 +879,7 @@ mod tests {
         // Shared and never reported: no value, not stale.
         assert!(state(FieldId::Load).reading.is_none());
 
-        setup.clock.advance(TimeDelta::minutes(31));
+        setup.clock.advance(SignedDuration::from_mins(31));
         let later = setup
             .telemetry
             .overview(&setup.admin, device.id)
@@ -929,7 +933,10 @@ mod tests {
         let setup = setup();
         let device = setup.device().await;
         setup
-            .ingest(&device, vec![setup.sample(TimeDelta::minutes(1), 10.0)])
+            .ingest(
+                &device,
+                vec![setup.sample(SignedDuration::from_mins(1), 10.0)],
+            )
             .await;
         setup
             .share(
@@ -969,7 +976,7 @@ mod tests {
 
         // A report from before the change is filtered by the stored sharing.
         setup
-            .ingest(&device, vec![setup.sample(TimeDelta::zero(), 30.0)])
+            .ingest(&device, vec![setup.sample(SignedDuration::ZERO, 30.0)])
             .await;
         assert!(
             !setup
@@ -1046,8 +1053,8 @@ mod tests {
             .ingest(
                 &device,
                 vec![
-                    setup.sample(TimeDelta::minutes(50), 10.0),
-                    setup.sample(TimeDelta::minutes(20), 30.0),
+                    setup.sample(SignedDuration::from_mins(50), 10.0),
+                    setup.sample(SignedDuration::from_mins(20), 30.0),
                 ],
             )
             .await;
@@ -1107,7 +1114,7 @@ mod tests {
             .ingest(
                 &setup.repository.device(device.id),
                 vec![Sample {
-                    time: setup.millis(TimeDelta::zero()),
+                    time: setup.millis(SignedDuration::ZERO),
                     values: BTreeMap::from([(FieldId::Containers, Value::List(vec![]))]),
                 }],
             )

@@ -45,7 +45,7 @@ pub trait WidgetRepository: Send + Sync {
 }
 ```
 
-Use the trait context for method names such as `get`, `list`, `save` and `delete`. Add `uuid` or `chrono` as workspace dependencies in core when needed.
+Use the trait context for method names such as `get`, `list`, `save` and `delete`. Add `uuid` or `jiff` as workspace dependencies in core when needed.
 
 ### 3. Service
 

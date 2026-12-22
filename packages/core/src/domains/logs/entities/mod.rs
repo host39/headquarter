@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Utc};
 use headquarter_protocol::{Level, Source};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::domains::devices::LogKey;
@@ -12,7 +12,7 @@ use crate::domains::devices::LogKey;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoredLine {
     /// On the hub's clock: the agent's time moved by its clock offset when that is over 5 seconds.
-    pub time: DateTime<Utc>,
+    pub time: Timestamp,
     pub device: Uuid,
     pub level: Level,
     pub source: Source,
@@ -77,7 +77,7 @@ impl From<LogKey> for LogMatch {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct LogFilter {
     /// Only lines before this time.
-    pub before: Option<DateTime<Utc>>,
+    pub before: Option<Timestamp>,
     /// Only lines one of these selects; `None` for every device.
     pub selectors: Option<Vec<LogSelector>>,
 }
@@ -133,9 +133,9 @@ pub struct LogQuery {
     /// The sources to read; never empty.
     pub keys: Vec<LogKey>,
     /// From, inclusive.
-    pub from: DateTime<Utc>,
+    pub from: Timestamp,
     /// To, exclusive.
-    pub to: DateTime<Utc>,
+    pub to: Timestamp,
     pub minimum: Level,
     /// Words or a phrase in the message, case ignored.
     pub search: Option<String>,

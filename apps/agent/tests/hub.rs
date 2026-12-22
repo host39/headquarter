@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use headquarter_agent::store::{KEY, Seal};
@@ -33,6 +32,7 @@ use headquarter_core::{
 use headquarter_protocol::{
     Action, CapabilityId, FieldId, KeyHash, Keys, Outcome, Platform, Refusal, State, Token, Update,
 };
+use jiff::Timestamp;
 use minisign::{KeyAlgorithm, KeyPair};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
@@ -322,7 +322,7 @@ fn enrolls_reports_survives_a_restart_rotates_and_stops_when_revoked() {
 
     // The hub goes away and comes back on the same port; the agent reconnects by itself.
     hub.restart();
-    let restarted: DateTime<Utc> = Utc::now();
+    let restarted: Timestamp = Timestamp::now();
     eventually("a heartbeat after the restart", || {
         hub.device(id).last_seen_at > restarted
     });
@@ -353,7 +353,7 @@ fn enrolls_reports_survives_a_restart_rotates_and_stops_when_revoked() {
     let revoked_seen = hub.device(id).last_seen_at;
     thread::sleep(Duration::from_millis(800));
     assert!(!running.thread.is_finished());
-    assert!(hub.device(id).last_seen_at <= revoked_seen + chrono::TimeDelta::seconds(1));
+    assert!(hub.device(id).last_seen_at <= revoked_seen + jiff::SignedDuration::from_secs(1));
 
     running.stop.store(true, Ordering::Relaxed);
     running.thread.join().expect("agent thread");

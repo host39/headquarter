@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use headquarter_core::{
     ActivityQuery, Announcement, Audit, AuditAction, Device, DeviceQuery, DeviceRepository,
     DeviceState, DomainError, DomainResult, Enrollment, EnrollmentToken, Forget, History, LogKey,
@@ -13,6 +12,8 @@ use headquarter_core::{
 use headquarter_protocol::{
     Background, CapabilityId, DevicePolicy, FieldId, KeyHash, Platform, Policy, TokenId,
 };
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use sqlx::types::Json;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -50,13 +51,13 @@ impl SqlxDeviceRepository {
 
 #[derive(sqlx::FromRow)]
 struct DeviceRow {
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-    last_seen_at: DateTime<Utc>,
-    approved_at: Option<DateTime<Utc>>,
-    archived_at: Option<DateTime<Utc>>,
-    rotation_requested_at: Option<DateTime<Utc>>,
-    key_conflict_at: Option<DateTime<Utc>>,
+    created_at: jiff_sqlx::Timestamp,
+    updated_at: jiff_sqlx::Timestamp,
+    last_seen_at: jiff_sqlx::Timestamp,
+    approved_at: Option<jiff_sqlx::Timestamp>,
+    archived_at: Option<jiff_sqlx::Timestamp>,
+    rotation_requested_at: Option<jiff_sqlx::Timestamp>,
+    key_conflict_at: Option<jiff_sqlx::Timestamp>,
     settings_version: i64,
     settings_seen: i64,
     revision: i32,
@@ -117,13 +118,13 @@ impl TryFrom<DeviceRow> for Device {
                 .next_key_hash
                 .map(|bytes| hash(bytes, "devices.next-key-hash").map(KeyHash))
                 .transpose()?,
-            rotation_requested_at: row.rotation_requested_at,
-            key_conflict_at: row.key_conflict_at,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-            last_seen_at: row.last_seen_at,
-            approved_at: row.approved_at,
-            archived_at: row.archived_at,
+            rotation_requested_at: row.rotation_requested_at.map(jiff_sqlx::Timestamp::to_jiff),
+            key_conflict_at: row.key_conflict_at.map(jiff_sqlx::Timestamp::to_jiff),
+            created_at: row.created_at.to_jiff(),
+            updated_at: row.updated_at.to_jiff(),
+            last_seen_at: row.last_seen_at.to_jiff(),
+            approved_at: row.approved_at.map(jiff_sqlx::Timestamp::to_jiff),
+            archived_at: row.archived_at.map(jiff_sqlx::Timestamp::to_jiff),
             revision: row.revision,
         })
     }
@@ -131,9 +132,9 @@ impl TryFrom<DeviceRow> for Device {
 
 #[derive(sqlx::FromRow)]
 struct TokenRow {
-    created_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
-    used_at: Option<DateTime<Utc>>,
+    created_at: jiff_sqlx::Timestamp,
+    expires_at: jiff_sqlx::Timestamp,
+    used_at: Option<jiff_sqlx::Timestamp>,
     created_by: Uuid,
     owner_id: Uuid,
     replaces: Option<Uuid>,
@@ -162,9 +163,9 @@ impl TryFrom<TokenRow> for EnrollmentToken {
             require_approval: row.require_approval,
             replaces: row.replaces,
             created_by: row.created_by,
-            created_at: row.created_at,
-            expires_at: row.expires_at,
-            used_at: row.used_at,
+            created_at: row.created_at.to_jiff(),
+            expires_at: row.expires_at.to_jiff(),
+            used_at: row.used_at.map(jiff_sqlx::Timestamp::to_jiff),
         })
     }
 }
@@ -230,13 +231,13 @@ pub(crate) async fn delete_logs(
     tx: &mut Transaction<'static, Postgres>,
     device: Uuid,
     keys: &BTreeSet<LogKey>,
-    at: DateTime<Utc>,
+    at: Timestamp,
     key: &'static str,
 ) -> DomainResult<()> {
     sqlx::query(
         "INSERT INTO log_deletions (created_at, id, device_id, keys) VALUES ($1, $2, $3, $4)",
     )
-    .bind(at)
+    .bind(at.to_sqlx())
     .bind(Uuid::now_v7())
     .bind(device)
     .bind(keys.iter().map(LogKey::id).collect::<Vec<_>>())
@@ -311,7 +312,7 @@ pub(crate) async fn record(
             "INSERT INTO audit_log (created_at, id, actor_id, device_id, action, details) \
              VALUES ($1, $2, $3, $4, $5, $6)",
         )
-        .bind(audit.at)
+        .bind(audit.at.to_sqlx())
         .bind(audit.id)
         .bind(audit.actor)
         .bind(audit.device)
@@ -342,10 +343,10 @@ async fn write(
     )
     .bind(device.id)
     .bind(device.revision)
-    .bind(device.updated_at)
-    .bind(device.last_seen_at)
-    .bind(device.approved_at)
-    .bind(device.archived_at)
+    .bind(device.updated_at.to_sqlx())
+    .bind(device.last_seen_at.to_sqlx())
+    .bind(device.approved_at.map(ToSqlx::to_sqlx))
+    .bind(device.archived_at.map(ToSqlx::to_sqlx))
     .bind(device.owner)
     .bind(device.replaces)
     .bind(device.read_only)
@@ -358,8 +359,8 @@ async fn write(
     .bind(device.next_key.as_ref().map(|key| key.0.as_slice()))
     .bind(supported(device))
     .bind(Json(&device.device_policy))
-    .bind(device.rotation_requested_at)
-    .bind(device.key_conflict_at)
+    .bind(device.rotation_requested_at.map(ToSqlx::to_sqlx))
+    .bind(device.key_conflict_at.map(ToSqlx::to_sqlx))
     .bind(device.background.map(Json))
     .execute(&mut **tx)
     .await
@@ -370,14 +371,14 @@ async fn write(
 async fn retire(
     tx: &mut Transaction<'_, Postgres>,
     key_hash: &[u8],
-    now: DateTime<Utc>,
+    now: Timestamp,
     key: &'static str,
 ) -> DomainResult<()> {
     sqlx::query(
         "INSERT INTO retired_keys (retired_at, key_hash) VALUES ($1, $2) \
          ON CONFLICT (key_hash) DO NOTHING",
     )
-    .bind(now)
+    .bind(now.to_sqlx())
     .bind(key_hash)
     .execute(&mut **tx)
     .await
@@ -416,9 +417,9 @@ impl DeviceRepository for SqlxDeviceRepository {
              owner_id, replaces, read_only, require_approval, id, platform, name, secret_hash) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
         )
-        .bind(token.created_at)
-        .bind(token.expires_at)
-        .bind(token.used_at)
+        .bind(token.created_at.to_sqlx())
+        .bind(token.expires_at.to_sqlx())
+        .bind(token.used_at.map(ToSqlx::to_sqlx))
         .bind(token.created_by)
         .bind(token.owner)
         .bind(token.replaces)
@@ -446,13 +447,13 @@ impl DeviceRepository for SqlxDeviceRepository {
             .transpose()
     }
 
-    async fn open_tokens(&self, now: DateTime<Utc>) -> DomainResult<Vec<EnrollmentToken>> {
+    async fn open_tokens(&self, now: Timestamp) -> DomainResult<Vec<EnrollmentToken>> {
         let sql = format!(
             "SELECT {TOKEN_COLUMNS} FROM enrollment_tokens \
              WHERE used_at IS NULL AND expires_at > $1 ORDER BY created_at DESC, id LIMIT $2"
         );
         sqlx::query_as::<_, TokenRow>(sqlx::AssertSqlSafe(sql))
-            .bind(now)
+            .bind(now.to_sqlx())
             .bind(TOKEN_LIST_LIMIT)
             .fetch_all(&self.pool)
             .await
@@ -480,10 +481,10 @@ impl DeviceRepository for SqlxDeviceRepository {
         Ok(true)
     }
 
-    async fn purge_tokens(&self, now: DateTime<Utc>) -> DomainResult<u64> {
+    async fn purge_tokens(&self, now: Timestamp) -> DomainResult<u64> {
         Ok(
             sqlx::query("DELETE FROM enrollment_tokens WHERE expires_at < $1")
-                .bind(now)
+                .bind(now.to_sqlx())
                 .execute(&self.pool)
                 .await
                 .map_err(failed("database.enrollment-tokens.purge.failed"))?
@@ -504,7 +505,7 @@ impl DeviceRepository for SqlxDeviceRepository {
             "UPDATE enrollment_tokens SET used_at = $2 WHERE id = $1 AND used_at IS NULL",
         )
         .bind(token.to_string())
-        .bind(device.created_at)
+        .bind(device.created_at.to_sqlx())
         .execute(&mut *tx)
         .await
         .map_err(failed(KEY))?
@@ -526,11 +527,11 @@ impl DeviceRepository for SqlxDeviceRepository {
              $18, $19, $20, $21, $22, $23, $24, $25, $26) \
              ON CONFLICT (key_hash) DO NOTHING",
         )
-        .bind(device.created_at)
-        .bind(device.updated_at)
-        .bind(device.last_seen_at)
-        .bind(device.approved_at)
-        .bind(device.archived_at)
+        .bind(device.created_at.to_sqlx())
+        .bind(device.updated_at.to_sqlx())
+        .bind(device.last_seen_at.to_sqlx())
+        .bind(device.approved_at.map(ToSqlx::to_sqlx))
+        .bind(device.archived_at.map(ToSqlx::to_sqlx))
         .bind(device.revision)
         .bind(device.id)
         .bind(device.owner)
@@ -745,7 +746,7 @@ impl DeviceRepository for SqlxDeviceRepository {
     async fn seen(
         &self,
         id: Uuid,
-        at: DateTime<Utc>,
+        at: Timestamp,
         address: Option<&str>,
         settings: Option<u64>,
     ) -> DomainResult<()> {
@@ -759,7 +760,7 @@ impl DeviceRepository for SqlxDeviceRepository {
              settings_seen = coalesce($4, settings_seen) WHERE id = $1",
         )
         .bind(id)
-        .bind(at)
+        .bind(at.to_sqlx())
         .bind(address)
         .bind(settings)
         .execute(&self.pool)
@@ -854,8 +855,8 @@ impl DeviceRepository for SqlxDeviceRepository {
             .bind(query.device)
             .bind(query.actor)
             .bind(&actions)
-            .bind(query.from)
-            .bind(query.to)
+            .bind(query.from.map(ToSqlx::to_sqlx))
+            .bind(query.to.map(ToSqlx::to_sqlx))
             .bind(i64::from(query.page.limit))
             .bind(i64::from(query.page.offset))
             .fetch_all(&self.pool);
@@ -864,8 +865,8 @@ impl DeviceRepository for SqlxDeviceRepository {
             .bind(query.device)
             .bind(query.actor)
             .bind(&actions)
-            .bind(query.from)
-            .bind(query.to)
+            .bind(query.from.map(ToSqlx::to_sqlx))
+            .bind(query.to.map(ToSqlx::to_sqlx))
             .fetch_one(&self.pool);
         let (rows, total) = tokio::try_join!(rows, total).map_err(failed(KEY))?;
         Ok(PaginatedResult {
@@ -880,7 +881,7 @@ impl DeviceRepository for SqlxDeviceRepository {
 
 #[derive(sqlx::FromRow)]
 struct AuditRow {
-    created_at: DateTime<Utc>,
+    created_at: jiff_sqlx::Timestamp,
     id: Uuid,
     actor_id: Option<Uuid>,
     device_id: Option<Uuid>,
@@ -894,7 +895,7 @@ impl TryFrom<AuditRow> for Audit {
     fn try_from(row: AuditRow) -> DomainResult<Self> {
         Ok(Self {
             id: row.id,
-            at: row.created_at,
+            at: row.created_at.to_jiff(),
             actor: row.actor_id,
             device: row.device_id,
             action: AuditAction::parse(&row.action).ok_or_else(|| invalid("audit-log.action"))?,
@@ -1069,7 +1070,7 @@ mod tests {
             manifest,
             signature: String::new(),
             files: BTreeSet::new(),
-            imported: Utc::now(),
+            imported: Timestamp::now(),
         };
         setup.repository.insert_release(&release, &[]).await?;
         let update = Action::AgentUpdate(Update {
@@ -1118,7 +1119,7 @@ mod tests {
             .send(&setup.admin, &[device.id], update)
             .await?
             .remove(0);
-        let later = Utc::now() + chrono::TimeDelta::days(2);
+        let later = Timestamp::now() + jiff::SignedDuration::from_hours(24 * 2);
         let overdue = setup.repository.overdue(later, 500).await?;
         assert!(overdue.iter().any(|command| command.id == second.id));
 
@@ -1160,7 +1161,7 @@ mod tests {
         assert!(
             setup
                 .repository
-                .open_tokens(Utc::now())
+                .open_tokens(Timestamp::now())
                 .await?
                 .contains(&stored)
         );
@@ -1265,7 +1266,7 @@ mod tests {
         let pending = setup.service.enroll(enroll(&token, key())).await?;
         let next = Device {
             revision: pending.revision + 1,
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
             ..pending
         };
         let renamed = Device {

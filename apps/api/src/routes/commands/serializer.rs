@@ -1,7 +1,9 @@
 //! Maps commands and audit entries to the wire contracts, and wire filters to domain types.
 
 use headquarter_contracts::{ActivityDto, CommandDto, CommandState as StateDto};
-use headquarter_core::{Audit, AuditAction, Command, CommandState, DomainError, DomainResult};
+use headquarter_core::{
+    Audit, AuditAction, Command, CommandState, DomainError, DomainResult, rfc3339,
+};
 use headquarter_protocol::{Action, CapabilityId};
 
 pub fn command(command: Command) -> CommandDto {
@@ -14,11 +16,11 @@ pub fn command(command: Command) -> CommandDto {
         reason: command.reason,
         requested_by: command.requested_by.to_string(),
         approved_by: command.approved_by.map(|id| id.to_string()),
-        created_at: command.created_at.to_rfc3339(),
-        approved_at: command.approved_at.map(|at| at.to_rfc3339()),
-        sent_at: command.sent_at.map(|at| at.to_rfc3339()),
-        finished_at: command.finished_at.map(|at| at.to_rfc3339()),
-        expires_at: command.expires_at.map(|at| at.to_rfc3339()),
+        created_at: rfc3339(command.created_at),
+        approved_at: command.approved_at.map(rfc3339),
+        sent_at: command.sent_at.map(rfc3339),
+        finished_at: command.finished_at.map(rfc3339),
+        expires_at: command.expires_at.map(rfc3339),
     }
 }
 
@@ -49,7 +51,7 @@ pub fn action(capability: &str, arguments: serde_json::Value) -> DomainResult<Ac
 pub fn activity(entry: Audit) -> ActivityDto {
     ActivityDto {
         id: entry.id.to_string(),
-        at: entry.at.to_rfc3339(),
+        at: rfc3339(entry.at),
         actor_id: entry.actor.map(|id| id.to_string()),
         device_id: entry.device.map(|id| id.to_string()),
         action: entry.action.id().to_owned(),

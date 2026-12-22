@@ -1,10 +1,10 @@
 //! Time source port.
 
-use chrono::{DateTime, SubsecRound, Utc};
+use jiff::Timestamp;
 
 /// The current time. Services read time only through this port, so tests can fix it.
 pub trait Clock: Send + Sync {
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> Timestamp;
 }
 
 /// The system clock, truncated to microseconds (the precision of Postgres `timestamptz`), so a
@@ -13,7 +13,8 @@ pub trait Clock: Send + Sync {
 pub struct SystemClock;
 
 impl Clock for SystemClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now().trunc_subsecs(6)
+    fn now(&self) -> Timestamp {
+        let now = Timestamp::now();
+        Timestamp::from_microsecond(now.as_microsecond()).unwrap_or(now)
     }
 }

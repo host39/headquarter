@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Utc};
 use headquarter_protocol::limits::DEFAULT_INTERVAL;
 use headquarter_protocol::{DevicePolicy, FieldId, KeyHash, Platform, Policy, TokenId};
+use jiff::{SignedDuration, Timestamp, civil::Date};
 use uuid::Uuid;
 
 use crate::domains::apps::AppRepository;
@@ -28,7 +28,7 @@ use crate::shared::types::{Level, PaginatedResult, PaginationOptions};
 
 /// An active device of `platform` with agent 0.1.0, no owner and default policies.
 pub fn device(platform: Platform) -> Device {
-    let now = Utc::now();
+    let now = Timestamp::now();
     Device {
         id: Uuid::now_v7(),
         name: "router".to_owned(),
@@ -65,18 +65,14 @@ pub fn device(platform: Platform) -> Device {
 
 /// A clock that stands still until a test moves it.
 #[derive(Debug)]
-pub struct FixedClock(Mutex<DateTime<Utc>>);
+pub struct FixedClock(Mutex<Timestamp>);
 
 impl FixedClock {
     pub fn new() -> Self {
-        Self(Mutex::new(
-            Utc.with_ymd_and_hms(2026, 12, 19, 12, 0, 0)
-                .single()
-                .expect("valid date"),
-        ))
+        Self(Mutex::new(Timestamp::constant(1_797_681_600, 0)))
     }
 
-    pub fn advance(&self, by: TimeDelta) {
+    pub fn advance(&self, by: SignedDuration) {
         *self.0.lock().expect("clock lock") += by;
     }
 }
@@ -88,7 +84,7 @@ impl Default for FixedClock {
 }
 
 impl Clock for FixedClock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> Timestamp {
         *self.0.lock().expect("clock lock")
     }
 }
@@ -343,7 +339,7 @@ impl LogStore for MemoryLogs {
         Ok(self.state().size)
     }
 
-    async fn oldest(&self) -> DomainResult<Option<DateTime<Utc>>> {
+    async fn oldest(&self) -> DomainResult<Option<Timestamp>> {
         Ok(self.state().lines.iter().map(|line| line.time).min())
     }
 }
@@ -361,7 +357,7 @@ impl DeviceRepository for MemoryDevices {
         Ok(self.store().tokens.get(&id).cloned())
     }
 
-    async fn open_tokens(&self, now: DateTime<Utc>) -> DomainResult<Vec<EnrollmentToken>> {
+    async fn open_tokens(&self, now: Timestamp) -> DomainResult<Vec<EnrollmentToken>> {
         let mut tokens: Vec<_> = self
             .store()
             .tokens
@@ -382,7 +378,7 @@ impl DeviceRepository for MemoryDevices {
         Ok(deleted)
     }
 
-    async fn purge_tokens(&self, now: DateTime<Utc>) -> DomainResult<u64> {
+    async fn purge_tokens(&self, now: Timestamp) -> DomainResult<u64> {
         let mut store = self.store();
         let before = store.tokens.len();
         store.tokens.retain(|_, token| token.expires_at >= now);
@@ -528,7 +524,7 @@ impl DeviceRepository for MemoryDevices {
     async fn seen(
         &self,
         id: Uuid,
-        at: DateTime<Utc>,
+        at: Timestamp,
         address: Option<&str>,
         settings: Option<u64>,
     ) -> DomainResult<()> {
@@ -724,7 +720,7 @@ impl CommandRepository for MemoryDevices {
         Ok(sent)
     }
 
-    async fn overdue(&self, now: DateTime<Utc>, limit: usize) -> DomainResult<Vec<Command>> {
+    async fn overdue(&self, now: Timestamp, limit: usize) -> DomainResult<Vec<Command>> {
         let mut overdue: Vec<_> = self
             .store()
             .commands
@@ -823,7 +819,7 @@ impl TelemetryRepository for MemoryDevices {
         &self,
         device: Uuid,
         field: FieldId,
-        from: DateTime<Utc>,
+        from: Timestamp,
     ) -> DomainResult<Vec<Series>> {
         Ok(self.series(device, field, from, |point| point.time))
     }
@@ -832,29 +828,29 @@ impl TelemetryRepository for MemoryDevices {
         &self,
         device: Uuid,
         field: FieldId,
-        from: DateTime<Utc>,
+        from: Timestamp,
         hours: u32,
     ) -> DomainResult<Vec<Series>> {
         let width = i64::from(hours) * 3600;
         Ok(self.series(device, field, from, |point| {
-            let seconds = point.time.timestamp();
-            DateTime::from_timestamp(seconds - seconds.rem_euclid(width), 0).expect("in range")
+            let seconds = point.time.as_second();
+            Timestamp::from_second(seconds - seconds.rem_euclid(width)).expect("in range")
         }))
     }
 
-    async fn prepare(&self, _from: NaiveDate, _to: NaiveDate) -> DomainResult<()> {
+    async fn prepare(&self, _from: Date, _to: Date) -> DomainResult<()> {
         Ok(())
     }
 
-    async fn drop_before(&self, _day: NaiveDate) -> DomainResult<u64> {
+    async fn drop_before(&self, _day: Date) -> DomainResult<u64> {
         Ok(0)
     }
 
-    async fn roll_up(&self, _since: DateTime<Utc>) -> DomainResult<u64> {
+    async fn roll_up(&self, _since: Timestamp) -> DomainResult<u64> {
         Ok(0)
     }
 
-    async fn expire(&self, _now: DateTime<Utc>) -> DomainResult<u64> {
+    async fn expire(&self, _now: Timestamp) -> DomainResult<u64> {
         Ok(0)
     }
 }
@@ -865,10 +861,10 @@ impl MemoryDevices {
         &self,
         device: Uuid,
         field: FieldId,
-        from: DateTime<Utc>,
-        bucket: impl Fn(&Point) -> DateTime<Utc>,
+        from: Timestamp,
+        bucket: impl Fn(&Point) -> Timestamp,
     ) -> Vec<Series> {
-        let mut groups: BTreeMap<String, BTreeMap<DateTime<Utc>, Vec<f64>>> = BTreeMap::new();
+        let mut groups: BTreeMap<String, BTreeMap<Timestamp, Vec<f64>>> = BTreeMap::new();
         for point in self.points(device) {
             if point.field == field && point.time >= from {
                 groups
@@ -989,7 +985,7 @@ impl AppRepository for MemoryApps {
             .collect())
     }
 
-    async fn pin(&self, account: Uuid, app: &str, _: DateTime<Utc>) -> DomainResult<()> {
+    async fn pin(&self, account: Uuid, app: &str, _: Timestamp) -> DomainResult<()> {
         self.state().pins.insert((account, app.to_owned()));
         Ok(())
     }

@@ -1,7 +1,7 @@
 //! Audit entries for enrollment and device administration (ADR-010, "Audit"). The log is
 //! append-only and never holds a secret.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -147,7 +147,7 @@ impl AuditAction {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Audit {
     pub id: Uuid,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub actor: Option<Uuid>,
     pub device: Option<Uuid>,
     pub action: AuditAction,
@@ -156,7 +156,7 @@ pub struct Audit {
 
 impl Audit {
     pub(crate) fn new(
-        at: DateTime<Utc>,
+        at: Timestamp,
         actor: Option<Uuid>,
         device: Option<Uuid>,
         action: AuditAction,

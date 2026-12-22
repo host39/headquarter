@@ -21,12 +21,12 @@ use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use chrono::{DateTime, TimeDelta, Utc};
 use futures_util::Stream;
 use futures_util::stream::unfold;
 use headquarter_contracts::{ErrorResponse, LogLevel, LogsStatus};
 use headquarter_core::{Caller, DeviceLogs, DomainError, LogRequest, LogStatus, StoredLine};
 use headquarter_middleware::{HttpError, Identity, QueryParams};
+use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::OwnedSemaphorePermit;
@@ -43,8 +43,8 @@ pub const STREAMS: usize = 16;
 /// How often the stream reads, how far back, and how long one stream stays open; a client opens
 /// a new one after that.
 const POLL: Duration = Duration::from_secs(2);
-const WINDOW: TimeDelta = TimeDelta::minutes(3);
-const AHEAD: TimeDelta = TimeDelta::minutes(5);
+const WINDOW: SignedDuration = SignedDuration::from_mins(3);
+const AHEAD: SignedDuration = SignedDuration::from_mins(5);
 const LIFETIME: Duration = Duration::from_secs(60 * 60);
 /// Lines one read returns at most.
 const LIMIT: u32 = 1_000;
@@ -103,7 +103,7 @@ pub async fn stream_app_logs(
     // sent: the logs route reads those.
     let first = tail.read().await?;
     tail.status(first.status);
-    let now = Utc::now();
+    let now = Timestamp::now();
     for line in &first.lines {
         tail.seen.insert(fingerprint(line), line.time);
     }
@@ -121,7 +121,7 @@ struct Tail {
     key: String,
     query: StreamQuery,
     /// Lines sent in the window, by fingerprint, with their time.
-    seen: HashMap<u64, DateTime<Utc>>,
+    seen: HashMap<u64, Timestamp>,
     status: Option<LogStatus>,
     events: VecDeque<Event>,
     ends: Instant,
@@ -159,7 +159,7 @@ impl Tail {
     }
 
     async fn read(&self) -> Result<DeviceLogs, DomainError> {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let request = LogRequest {
             from: Some(now - WINDOW),
             to: Some(now + AHEAD),
@@ -185,7 +185,7 @@ impl Tail {
                 ));
             }
         }
-        self.prune(Utc::now());
+        self.prune(Timestamp::now());
     }
 
     fn status(&mut self, next: LogStatus) {
@@ -197,8 +197,8 @@ impl Tail {
         }
     }
 
-    fn prune(&mut self, now: DateTime<Utc>) {
-        let oldest = now - WINDOW - TimeDelta::minutes(1);
+    fn prune(&mut self, now: Timestamp) {
+        let oldest = now - WINDOW - SignedDuration::from_mins(1);
         self.seen.retain(|_, time| *time >= oldest);
     }
 }

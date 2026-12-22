@@ -6,8 +6,8 @@
 //! [ADR-011]: https://github.com/host39/headquarter/blob/main/docs/adr/011-metric-and-log-storage.md
 
 use async_trait::async_trait;
-use chrono::{DateTime, NaiveDate, Utc};
 use headquarter_protocol::FieldId;
+use jiff::{Timestamp, civil::Date};
 use uuid::Uuid;
 
 use crate::domains::devices::Device;
@@ -39,31 +39,27 @@ pub trait TelemetryRepository: Send + Sync {
     /// The latest reading of `field` on every device that has one.
     async fn latest(&self, field: FieldId) -> DomainResult<Vec<(Uuid, Reading)>>;
     /// Raw samples of `field` from `from` on, one series per instance.
-    async fn raw(
-        &self,
-        device: Uuid,
-        field: FieldId,
-        from: DateTime<Utc>,
-    ) -> DomainResult<Vec<Series>>;
+    async fn raw(&self, device: Uuid, field: FieldId, from: Timestamp)
+    -> DomainResult<Vec<Series>>;
     /// Hourly rollups of `field` from `from` on, grouped into buckets of `hours`, one series per
     /// instance.
     async fn rollups(
         &self,
         device: Uuid,
         field: FieldId,
-        from: DateTime<Utc>,
+        from: Timestamp,
         hours: u32,
     ) -> DomainResult<Vec<Series>>;
 
     /// Creates the raw sample partitions of the days `from` to `to`, both included, that do not
     /// exist yet.
-    async fn prepare(&self, from: NaiveDate, to: NaiveDate) -> DomainResult<()>;
+    async fn prepare(&self, from: Date, to: Date) -> DomainResult<()>;
     /// Drops the raw sample partitions of days before `day`; returns how many.
-    async fn drop_before(&self, day: NaiveDate) -> DomainResult<u64>;
+    async fn drop_before(&self, day: Date) -> DomainResult<u64>;
     /// Recomputes the hourly rollups of every hour that received raw samples at or after `since`;
     /// returns how many rollups it wrote.
-    async fn roll_up(&self, since: DateTime<Utc>) -> DomainResult<u64>;
+    async fn roll_up(&self, since: Timestamp) -> DomainResult<u64>;
     /// Deletes rollups older than each device's history for their field at `now`; returns how
     /// many.
-    async fn expire(&self, now: DateTime<Utc>) -> DomainResult<u64>;
+    async fn expire(&self, now: Timestamp) -> DomainResult<u64>;
 }
