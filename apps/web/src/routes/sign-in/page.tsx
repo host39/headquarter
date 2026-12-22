@@ -7,7 +7,7 @@ import { Field } from "@web/components/Form/Controls";
 import { Problem } from "@web/components/Form/Problem";
 import { formValues } from "@web/components/Form/values";
 import { AuthCard } from "@web/components/Shell/AuthCard";
-import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
+import { AppLoading } from "@web/components/Suspense/AppLoading";
 import { useAsync } from "@web/hooks/useAsync";
 import path from "@web/routes/path";
 import { type FC, type FormEvent, useState } from "react";
@@ -109,7 +109,7 @@ const SignInPage: FC = () => {
   const [joining, setJoining] = useState(false);
 
   if (token) return <Navigate to={state?.from ?? path.home} replace />;
-  if (setup.isPending) return <DefaultLoading />;
+  if (setup.isPending) return <AppLoading />;
   if (setup.isError) {
     return (
       <AuthCard title="Sign In">
