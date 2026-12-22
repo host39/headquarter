@@ -32,7 +32,7 @@ async-trait = "0.1.92"
 # The agent's keys, randomness and hashes (ADR-007, ADR-009); already in the tree through rustls.
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 axum = "0.8.9"
-base64 = "0.22.1"
+base64 = "0.23.1"
 bytes = "1.12.2"
 # The MCP server's configuration folder (`apps/mcp`).
 dirs = "7.0.0"
@@ -50,8 +50,8 @@ hyper = "1.13.0"
 hyper-util = "0.1.21"
 # Timestamps and durations, on the line RSAuth uses; `jiff-sqlx` maps it to Postgres
 # `timestamptz`, which sqlx has no feature for.
-jiff = { version = "0.2.46", default-features = false, features = ["std"] }
-jiff-sqlx = { version = "0.2.2", default-features = false, features = ["postgres"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
+jiff-sqlx = { version = "1.0.0", default-features = false, features = ["postgres"] }
 # The Android agent's one JNI entry point (ADR-013): raw bindings, no runtime.
 jni-sys = "0.4.1"
 # The MCP server's HTTPS client to the API; rustls gets its provider explicitly.
