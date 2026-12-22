@@ -16,6 +16,7 @@ pub mod hub_key;
 pub mod logs;
 pub mod releases;
 pub mod telemetry;
+pub mod web;
 
 use headquarter_middleware::RsAuth;
 use utoipa::OpenApi;

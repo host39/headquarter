@@ -52,6 +52,39 @@ pub struct DeviceLogsDto {
     pub lines: Vec<LogLineDto>,
 }
 
+/// How many lines of each level one step of time holds.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct LogVolumeDto {
+    /// The start of the step.
+    pub time: String,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub debug: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub info: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub warning: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub error: u64,
+}
+
+/// `GET /api/v1/logs`: the lines of every device the caller may read, newest first (#44).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct HubLogsDto {
+    pub status: LogsStatus,
+    pub lines: Vec<LogLineDto>,
+    /// Lines that match in the whole range; `lines` holds the newest of them.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub total: u64,
+    /// Seconds one entry of `volume` covers.
+    pub step: u32,
+    /// Oldest first; steps without lines are left out.
+    pub volume: Vec<LogVolumeDto>,
+}
+
 /// `GET /api/v1/apps/{appKey}/logs`: the lines of the containers an app runs in, newest first
 /// (#99); administrators only. The live stream sends the same lines one by one.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]

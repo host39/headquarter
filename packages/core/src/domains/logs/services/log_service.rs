@@ -21,8 +21,8 @@ use crate::domains::devices::{
     MAX_LOG_DAYS,
 };
 use crate::domains::logs::entities::{
-    AppLines, AppRetention, AppTags, DeviceLogs, LogFilter, LogMatch, LogQuery, LogSelector,
-    LogStatus, LogsIngested, StoredLine,
+    AppLines, AppRetention, AppTags, DeviceLogs, HubLogs, LogFilter, LogMatch, LogQuery,
+    LogSelector, LogStatus, LogTarget, LogsIngested, StoredLine,
 };
 use crate::domains::logs::repositories::{LogRepository, LogStore};
 use crate::ports::clock::Clock;
@@ -39,7 +39,13 @@ const OFFSET_MS: i64 = 5_000;
 const READ_LIMIT: u32 = 200;
 const MAX_READ_LIMIT: u32 = 1_000;
 
-/// Devices read per page by the retention job.
+/// The steps a volume may have, in seconds, and how many steps a range is cut into at most.
+const STEPS: [u32; 15] = [
+    2, 10, 30, 60, 120, 300, 600, 900, 1_800, 3_600, 7_200, 10_800, 21_600, 43_200, 86_400,
+];
+const MAX_STEPS: i64 = 60;
+
+/// Devices read per page.
 const PAGE: u32 = 500;
 
 /// The hub's log settings ([ADR-011]).
@@ -78,7 +84,17 @@ pub struct LogRequest {
     pub limit: Option<u32>,
 }
 
-/// A checked read: everything of a [`LogQuery`] but the device, its sources and the app.
+/// Input of [`LogService::all`]: which of the lines a person may read.
+#[derive(Clone, Debug, Default)]
+pub struct HubLogRequest {
+    pub request: LogRequest,
+    /// Only this device's lines.
+    pub device: Option<Uuid>,
+    /// Only the container lines of the app with this key.
+    pub app: Option<String>,
+}
+
+/// A checked read: everything of a [`LogQuery`] but its targets and the app.
 struct Window {
     from: Timestamp,
     to: Timestamp,
@@ -88,10 +104,9 @@ struct Window {
 }
 
 impl Window {
-    fn query(&self, device: Uuid, keys: Vec<LogKey>, app: Option<AppLines>) -> LogQuery {
+    fn query(&self, targets: Vec<LogTarget>, app: Option<AppLines>) -> LogQuery {
         LogQuery {
-            device,
-            keys,
+            targets,
             from: self.from,
             to: self.to,
             minimum: self.minimum,
@@ -276,10 +291,56 @@ impl LogService {
             });
         }
         let window = self.window(&request)?;
-        let lines = store.query(&window.query(device.id, keys, None)).await?;
+        let target = LogTarget {
+            device: device.id,
+            keys,
+        };
+        let lines = store.query(&window.query(vec![target], None)).await?;
         Ok(DeviceLogs {
             status: LogStatus::Collecting,
             lines,
+        })
+    }
+
+    /// The lines of every device the caller may read, newest first, with how many matched over
+    /// time: administrators read every device, others the ones they own. Only sources the
+    /// owners share now count.
+    pub async fn all(&self, caller: &Caller, wanted: HubLogRequest) -> DomainResult<HubLogs> {
+        let window = self.window(&wanted.request)?;
+        let step = step(window.from, window.to);
+        let empty = |status| HubLogs {
+            status,
+            lines: Vec::new(),
+            step,
+            volume: BTreeMap::new(),
+        };
+        let Some(store) = &self.store else {
+            return Ok(empty(LogStatus::Off));
+        };
+        let targets: Vec<LogTarget> = match wanted.device {
+            Some(id) => vec![self.readable(caller, id).await?],
+            None => self.all_readable(caller).await?,
+        }
+        .iter()
+        .map(|device| LogTarget {
+            device: device.id,
+            keys: shared(device),
+        })
+        .filter(|target| !target.keys.is_empty())
+        .collect();
+        if targets.is_empty() {
+            return Ok(empty(LogStatus::NotShared));
+        }
+        let app = wanted.app.map(|key| AppLines {
+            key,
+            container: None,
+        });
+        let query = window.query(targets, app);
+        Ok(HubLogs {
+            status: LogStatus::Collecting,
+            lines: store.query(&query).await?,
+            step,
+            volume: store.volume(&query, step).await?,
         })
     }
 
@@ -323,7 +384,8 @@ impl LogService {
                 continue;
             }
             status = LogStatus::Collecting;
-            lines.extend(store.query(&window.query(id, keys, Some(app))).await?);
+            let target = LogTarget { device: id, keys };
+            lines.extend(store.query(&window.query(vec![target], Some(app))).await?);
         }
         lines.sort_by_key(|line| std::cmp::Reverse(line.time));
         lines.truncate(window.limit as usize);
@@ -604,6 +666,32 @@ impl LogService {
 
     /// The device when the caller may see its values: its owner or an administrator. Others who
     /// may see the device get 403; anyone else 404.
+    /// The devices in use whose logs the caller may read.
+    async fn all_readable(&self, caller: &Caller) -> DomainResult<Vec<Device>> {
+        let owner = caller
+            .id()
+            .filter(|_| !caller.reaches(Access::Administrator));
+        let mut devices = Vec::new();
+        loop {
+            let page = self
+                .devices
+                .list(DeviceQuery {
+                    owner,
+                    archived: false,
+                    page: PaginationOptions {
+                        limit: PAGE,
+                        offset: u32::try_from(devices.len()).unwrap_or(u32::MAX),
+                    },
+                })
+                .await?;
+            let last = page.items.len() < PAGE as usize;
+            devices.extend(page.items);
+            if last {
+                return Ok(devices);
+            }
+        }
+    }
+
     async fn readable(&self, caller: &Caller, id: Uuid) -> DomainResult<Device> {
         let missing = || DomainError::not_found("Device", id.to_string());
         let device = self.devices.get(id).await?.ok_or_else(missing)?;
@@ -617,6 +705,15 @@ impl LogService {
         }
         Ok(device)
     }
+}
+
+/// The shortest of [`STEPS`] that cuts the range into at most [`MAX_STEPS`].
+fn step(from: Timestamp, to: Timestamp) -> u32 {
+    let seconds = to.as_second() - from.as_second();
+    STEPS
+        .into_iter()
+        .find(|step| i64::from(*step) * MAX_STEPS >= seconds)
+        .unwrap_or(STEPS[STEPS.len() - 1])
 }
 
 /// The log sources a device shares now: what the owner shares that its device policy allows.
@@ -995,6 +1092,14 @@ mod tests {
         assert_eq!(read.status, LogStatus::Off);
     }
 
+    #[test]
+    fn cuts_a_range_into_at_most_sixty_steps() {
+        let to = Timestamp::constant(1_797_552_000, 0);
+        for (minutes, seconds) in [(2, 2), (60, 60), (24 * 60, 1_800), (90 * 24 * 60, 86_400)] {
+            assert_eq!(step(to - SignedDuration::from_mins(minutes), to), seconds);
+        }
+    }
+
     #[tokio::test]
     async fn reads_for_the_owner_and_administrators_only() {
         let setup = setup();
@@ -1035,6 +1140,56 @@ mod tests {
             assert_eq!(read.lines.len(), 2);
             assert_eq!(read.lines[0].message, "restart", "newest first");
         }
+        for caller in [&setup.owner, &setup.admin] {
+            let all = setup
+                .logs
+                .all(
+                    caller,
+                    HubLogRequest {
+                        request: LogRequest {
+                            from: Some(setup.clock.now() - SignedDuration::from_hours(1)),
+                            limit: Some(1),
+                            ..LogRequest::default()
+                        },
+                        ..HubLogRequest::default()
+                    },
+                )
+                .await
+                .expect("all");
+            assert_eq!(all.lines.len(), 1);
+            assert_eq!(all.step, 60);
+            let counts = all.volume.values().fold((0, 0), |(info, error), counts| {
+                (info + counts.info, error + counts.error)
+            });
+            assert_eq!(counts, (1, 1), "the volume counts past the limit");
+        }
+        for (request, status, lines) in [
+            (
+                HubLogRequest {
+                    device: Some(device.id),
+                    ..HubLogRequest::default()
+                },
+                LogStatus::Collecting,
+                2,
+            ),
+            (
+                HubLogRequest {
+                    app: Some("media".to_owned()),
+                    ..HubLogRequest::default()
+                },
+                LogStatus::Collecting,
+                0,
+            ),
+        ] {
+            let all = setup.logs.all(&setup.owner, request).await.expect("all");
+            assert_eq!((all.status, all.lines.len()), (status, lines));
+        }
+        let nobody = setup
+            .logs
+            .all(&account(Access::Manager), HubLogRequest::default())
+            .await
+            .expect("all");
+        assert_eq!(nobody.status, LogStatus::NotShared, "owns no device");
         let read = setup
             .logs
             .read(

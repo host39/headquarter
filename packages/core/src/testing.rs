@@ -17,7 +17,7 @@ use crate::domains::devices::{
     Enrollment, EnrollmentToken, Forget, LogSettings,
 };
 use crate::domains::logs::{
-    APP_FIELD, Deletion, LogFilter, LogQuery, LogRepository, LogStore, StoredLine,
+    APP_FIELD, Deletion, LogCounts, LogFilter, LogQuery, LogRepository, LogStore, StoredLine,
 };
 use crate::domains::releases::{Release, ReleaseRepository};
 use crate::domains::telemetry::{Bucket, Point, Reading, Series, Stored, TelemetryRepository};
@@ -246,6 +246,33 @@ impl MemoryLogs {
         self.0.lock().expect("memory logs")
     }
 
+    fn matching(&self, query: &LogQuery) -> Vec<StoredLine> {
+        self.state()
+            .lines
+            .iter()
+            .filter(|line| {
+                query
+                    .targets
+                    .iter()
+                    .any(|target| target.device == line.device && target.keys.contains(&line.key()))
+                    && line.time >= query.from
+                    && line.time < query.to
+                    && line.level >= query.minimum
+                    && query.search.as_ref().is_none_or(|search| {
+                        line.message.to_lowercase().contains(&search.to_lowercase())
+                    })
+                    && query.app.as_ref().is_none_or(|app| {
+                        line.extra.get(APP_FIELD) == Some(&app.key)
+                            || app
+                                .container
+                                .as_ref()
+                                .is_some_and(|container| container.matches(line))
+                    })
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn lines(&self) -> Vec<StoredLine> {
         self.state().lines.clone()
     }
@@ -290,32 +317,24 @@ impl LogStore for MemoryLogs {
     }
 
     async fn query(&self, query: &LogQuery) -> DomainResult<Vec<StoredLine>> {
-        let mut lines: Vec<StoredLine> = self
-            .state()
-            .lines
-            .iter()
-            .filter(|line| {
-                line.device == query.device
-                    && query.keys.contains(&line.key())
-                    && line.time >= query.from
-                    && line.time < query.to
-                    && line.level >= query.minimum
-                    && query.search.as_ref().is_none_or(|search| {
-                        line.message.to_lowercase().contains(&search.to_lowercase())
-                    })
-                    && query.app.as_ref().is_none_or(|app| {
-                        line.extra.get(APP_FIELD) == Some(&app.key)
-                            || app
-                                .container
-                                .as_ref()
-                                .is_some_and(|container| container.matches(line))
-                    })
-            })
-            .cloned()
-            .collect();
+        let mut lines = self.matching(query);
         lines.sort_by_key(|line| std::cmp::Reverse(line.time));
         lines.truncate(query.limit as usize);
         Ok(lines)
+    }
+
+    async fn volume(
+        &self,
+        query: &LogQuery,
+        step: u32,
+    ) -> DomainResult<BTreeMap<Timestamp, LogCounts>> {
+        let mut volume: BTreeMap<Timestamp, LogCounts> = BTreeMap::new();
+        for line in self.matching(query) {
+            let second = line.time.as_second();
+            let start = Timestamp::constant(second - second.rem_euclid(i64::from(step)), 0);
+            volume.entry(start).or_default().add(line.level, 1);
+        }
+        Ok(volume)
     }
 
     async fn delete(&self, filter: &LogFilter) -> DomainResult<String> {

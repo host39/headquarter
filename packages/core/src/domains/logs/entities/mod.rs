@@ -126,12 +126,19 @@ pub struct AppLines {
     pub container: Option<LogMatch>,
 }
 
-/// A search of one device's lines.
+/// The sources of one device that a search reads.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LogTarget {
+    pub device: Uuid,
+    /// Never empty.
+    pub keys: Vec<LogKey>,
+}
+
+/// A search of the lines of one or more devices.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LogQuery {
-    pub device: Uuid,
-    /// The sources to read; never empty.
-    pub keys: Vec<LogKey>,
+    /// Never empty.
+    pub targets: Vec<LogTarget>,
     /// From, inclusive.
     pub from: Timestamp,
     /// To, exclusive.
@@ -179,6 +186,37 @@ pub enum LogStatus {
 pub struct DeviceLogs {
     pub status: LogStatus,
     pub lines: Vec<StoredLine>,
+}
+
+/// How many lines of each level one step of time holds.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LogCounts {
+    pub debug: u64,
+    pub info: u64,
+    pub warning: u64,
+    pub error: u64,
+}
+
+impl LogCounts {
+    pub fn add(&mut self, level: Level, lines: u64) {
+        match level {
+            Level::Debug => self.debug += lines,
+            Level::Info => self.info += lines,
+            Level::Warning => self.warning += lines,
+            Level::Error => self.error += lines,
+        }
+    }
+}
+
+/// The lines of every device a person may read, newest first, with how many matched over time.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HubLogs {
+    pub status: LogStatus,
+    pub lines: Vec<StoredLine>,
+    /// Seconds one entry of `volume` covers.
+    pub step: u32,
+    /// By the start of each step; steps without lines are left out.
+    pub volume: BTreeMap<Timestamp, LogCounts>,
 }
 
 /// What [`LogService::ingest`](crate::LogService::ingest) did with a batch.

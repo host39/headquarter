@@ -32,9 +32,10 @@ pub use crate::devices::{
 };
 pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;
-pub use crate::health::{HealthResponse, ReadyResponse, RootResponse};
+pub use crate::health::{HealthResponse, ReadyResponse};
 pub use crate::logs::{
-    AddLogPathRequest, AppLogsResponseDto, DeviceLogsDto, LogLineDto, LogStorageDto, LogsStatus,
+    AddLogPathRequest, AppLogsResponseDto, DeviceLogsDto, HubLogsDto, LogLineDto, LogStorageDto,
+    LogVolumeDto, LogsStatus,
 };
 pub use crate::releases::{ReleaseArtifactDto, ReleaseDto, ReleasePackage};
 pub use crate::telemetry::{

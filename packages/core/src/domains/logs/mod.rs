@@ -10,8 +10,8 @@ pub mod repositories;
 pub mod services;
 
 pub use crate::domains::logs::entities::{
-    APP_FIELD, AppLines, AppRetention, AppTags, Deletion, DeviceLogs, LogFilter, LogMatch,
-    LogQuery, LogSelector, LogStatus, LogsIngested, StoredLine,
+    APP_FIELD, AppLines, AppRetention, AppTags, Deletion, DeviceLogs, HubLogs, LogCounts,
+    LogFilter, LogMatch, LogQuery, LogSelector, LogStatus, LogTarget, LogsIngested, StoredLine,
 };
 pub use crate::domains::logs::repositories::{LogRepository, LogStore};
-pub use crate::domains::logs::services::{LogConfig, LogRequest, LogService};
+pub use crate::domains::logs::services::{HubLogRequest, LogConfig, LogRequest, LogService};

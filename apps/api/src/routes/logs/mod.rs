@@ -2,6 +2,7 @@
 //!
 //! | Route | Who |
 //! | --- | --- |
+//! | `GET /api/v1/logs` | Signed in: administrators read every device, others the ones they own |
 //! | `GET /api/v1/devices/{deviceId}/logs` | The owner and administrators |
 //! | `POST /api/v1/devices/{deviceId}/log-paths` | Administrators |
 //! | `DELETE /api/v1/devices/{deviceId}/log-paths` | Administrators and the owner |
@@ -16,11 +17,12 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use headquarter_contracts::{
-    AddLogPathRequest, DetailsResponse, DeviceLogsDto, ErrorResponse, LogLevel, LogLineDto,
-    LogStorageDto, LogsStatus, SharingDto,
+    AddLogPathRequest, DetailsResponse, DeviceLogsDto, ErrorResponse, HubLogsDto, LogLevel,
+    LogLineDto, LogStorageDto, LogVolumeDto, LogsStatus, SharingDto,
 };
 use headquarter_core::{
-    DeviceLogs, DomainError, Level, LogRequest, LogStatus, StoredLine, parse_rfc3339, rfc3339,
+    DeviceLogs, DomainError, HubLogRequest, HubLogs, Level, LogRequest, LogStatus, StoredLine,
+    parse_rfc3339, rfc3339,
 };
 use headquarter_middleware::{HttpError, Identity, JsonBody, QueryParams, RsAuth, guard};
 use jiff::Timestamp;
@@ -35,6 +37,7 @@ use crate::routes::telemetry::serializer::{level, sharing, to_level};
 
 pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
+        .routes(routes!(get_all_logs))
         .routes(routes!(get_logs))
         .routes(routes!(add_log_path, remove_log_path))
         .layer(guard(auth, Level::User))
@@ -92,6 +95,65 @@ pub struct LogsQuery {
     search: Option<String>,
     /// 1 to 1000; default 200.
     limit: Option<u32>,
+}
+
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[serde(default, rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct HubLogsQuery {
+    /// RFC 3339; default 24 hours before `to`.
+    from: Option<String>,
+    /// RFC 3339, exclusive; default now.
+    to: Option<String>,
+    /// The lowest level shown; default every level.
+    #[param(value_type = Option<LogLevel>)]
+    minimum: Option<LogLevel>,
+    /// Only this device's lines.
+    device: Option<String>,
+    /// Only the container lines of the app with this key in the apps file.
+    app: Option<String>,
+    /// Words or a phrase in the message, case ignored.
+    search: Option<String>,
+    /// 1 to 1000; default 200.
+    limit: Option<u32>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/logs",
+    tag = "logs",
+    params(HubLogsQuery),
+    responses(
+        (status = OK, description = "The newest lines first of the devices the caller may read, from sources their owners share, with how many matched over time", body = DetailsResponse<HubLogsDto>),
+        (status = BAD_REQUEST, description = "A bad time, range or limit", body = ErrorResponse),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "A manager on someone else's device", body = ErrorResponse),
+        (status = NOT_FOUND, description = "No such device the caller may see", body = ErrorResponse)
+    )
+)]
+pub async fn get_all_logs(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    QueryParams(query): QueryParams<HubLogsQuery>,
+) -> Result<Json<DetailsResponse<HubLogsDto>>, HttpError> {
+    let wanted = HubLogRequest {
+        device: query.device.as_deref().map(parse).transpose()?,
+        app: query.app,
+        request: LogRequest {
+            from: query
+                .from
+                .as_deref()
+                .map(|from| time(from, "from"))
+                .transpose()?,
+            to: query.to.as_deref().map(|to| time(to, "to")).transpose()?,
+            minimum: query.minimum.map(to_level),
+            source: None,
+            search: query.search,
+            limit: query.limit,
+        },
+    };
+    let logs = state.logs.all(&caller, wanted).await?;
+    Ok(Json(DetailsResponse { data: all(logs) }))
 }
 
 #[utoipa::path(
@@ -201,6 +263,30 @@ async fn view(
     Ok(DetailsResponse {
         data: sharing(view, state.logs.enabled(), state.logs.config().days),
     })
+}
+
+fn all(logs: HubLogs) -> HubLogsDto {
+    HubLogsDto {
+        status: status(logs.status),
+        lines: logs.lines.into_iter().map(line).collect(),
+        total: logs
+            .volume
+            .values()
+            .map(|counts| counts.debug + counts.info + counts.warning + counts.error)
+            .sum(),
+        step: logs.step,
+        volume: logs
+            .volume
+            .into_iter()
+            .map(|(time, counts)| LogVolumeDto {
+                time: rfc3339(time),
+                debug: counts.debug,
+                info: counts.info,
+                warning: counts.warning,
+                error: counts.error,
+            })
+            .collect(),
+    }
 }
 
 fn lines(id: Uuid, logs: DeviceLogs) -> DeviceLogsDto {
@@ -439,6 +525,22 @@ mod tests {
                 read.body["data"]["lines"][0]["message"],
                 "Accepted publickey"
             );
+        }
+        for (account, status, total) in [
+            (&world.user, "collecting", 1),
+            (&world.admin, "collecting", 1),
+            (&world.manager, "notShared", 0),
+        ] {
+            let request = Request::builder()
+                .uri("/api/v1/logs")
+                .header(AUTHORIZATION, format!("Bearer {}", account.token))
+                .body(Body::empty())
+                .expect("request");
+            let all = send(world.app.clone(), request).await;
+            assert_eq!(all.status, StatusCode::OK, "{}", all.body);
+            assert_eq!(all.body["data"]["status"], status);
+            assert_eq!(all.body["data"]["total"], total);
+            assert_eq!(all.body["data"]["step"], 1_800);
         }
         let manager = world
             .call(Method::GET, "/logs", Some(&world.manager), None)

@@ -41,6 +41,7 @@ pub fn config() -> AppConfig {
         device_networks: Network::list(Network::PRIVATE).expect("valid"),
         logs: LogsConfig::default(),
         apps_file: None,
+        web_dir: None,
         db: DbConfig {
             host: "127.0.0.1".to_owned(),
             port: 1,
