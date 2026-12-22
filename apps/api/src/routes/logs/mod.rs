@@ -4,6 +4,7 @@
 //! | --- | --- |
 //! | `GET /api/v1/logs` | Signed in: administrators read every device, others the ones they own |
 //! | `GET /api/v1/devices/{deviceId}/logs` | The owner and administrators |
+//! | `GET /api/v1/devices/{deviceId}/log-storage` | The owner and administrators |
 //! | `POST /api/v1/devices/{deviceId}/log-paths` | Administrators |
 //! | `DELETE /api/v1/devices/{deviceId}/log-paths` | Administrators and the owner |
 //! | `GET /api/v1/settings/logs` | Administrators |
@@ -17,8 +18,8 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use headquarter_contracts::{
-    AddLogPathRequest, DetailsResponse, DeviceLogsDto, ErrorResponse, HubLogsDto, LogLevel,
-    LogLineDto, LogStorageDto, LogVolumeDto, LogsStatus, SharingDto,
+    AddLogPathRequest, DetailsResponse, DeviceLogStorageDto, DeviceLogsDto, ErrorResponse,
+    HubLogsDto, LogLevel, LogLineDto, LogStorageDto, LogVolumeDto, LogsStatus, SharingDto,
 };
 use headquarter_core::{
     DeviceLogs, DomainError, HubLogRequest, HubLogs, Level, LogRequest, LogStatus, StoredLine,
@@ -39,6 +40,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(get_all_logs))
         .routes(routes!(get_logs))
+        .routes(routes!(get_device_storage))
         .routes(routes!(add_log_path, remove_log_path))
         .layer(guard(auth, Level::User))
         .merge(
@@ -50,6 +52,10 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
 
 /// Bytes in a MiB.
 const MIB: u64 = 1024 * 1024;
+
+fn mib(bytes: u64) -> u32 {
+    u32::try_from(bytes.div_ceil(MIB)).unwrap_or(u32::MAX)
+}
 
 #[utoipa::path(
     get,
@@ -67,7 +73,6 @@ pub async fn get_storage(
 ) -> Result<Json<DetailsResponse<LogStorageDto>>, HttpError> {
     let used = state.logs.used(&caller).await?;
     let config = state.logs.config();
-    let mib = |bytes: u64| u32::try_from(bytes.div_ceil(MIB)).unwrap_or(u32::MAX);
     Ok(Json(DetailsResponse {
         data: LogStorageDto {
             enabled: state.logs.enabled(),
@@ -191,6 +196,33 @@ pub async fn get_logs(
     let logs = state.logs.read(&caller, id, request).await?;
     Ok(Json(DetailsResponse {
         data: lines(id, logs),
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/devices/{deviceId}/log-storage",
+    tag = "logs",
+    params(("deviceId" = String, Path, description = "Device id")),
+    responses(
+        (status = OK, description = "What the device's stored lines take on the hub", body = DetailsResponse<DeviceLogStorageDto>),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "A manager on someone else's device", body = ErrorResponse),
+        (status = NOT_FOUND, description = "No such device the caller may see", body = ErrorResponse)
+    )
+)]
+pub async fn get_device_storage(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    Path(device_id): Path<String>,
+) -> Result<Json<DetailsResponse<DeviceLogStorageDto>>, HttpError> {
+    let id = parse(&device_id)?;
+    let used = state.logs.device_used(&caller, id).await?;
+    Ok(Json(DetailsResponse {
+        data: DeviceLogStorageDto {
+            device_id: id.to_string(),
+            used_mb: used.map(mib),
+        },
     }))
 }
 
@@ -525,6 +557,18 @@ mod tests {
                 read.body["data"]["lines"][0]["message"],
                 "Accepted publickey"
             );
+        }
+        for (account, status) in [
+            (Some(&world.user), StatusCode::OK),
+            (Some(&world.admin), StatusCode::OK),
+            (Some(&world.manager), StatusCode::FORBIDDEN),
+            (None, StatusCode::UNAUTHORIZED),
+        ] {
+            let storage = world.call(Method::GET, "/log-storage", account, None).await;
+            assert_eq!(storage.status, status, "{}", storage.body);
+            if status == StatusCode::OK {
+                assert_eq!(storage.body["data"]["usedMb"], 1, "rounded up");
+            }
         }
         for (account, status, total) in [
             (&world.user, "collecting", 1),

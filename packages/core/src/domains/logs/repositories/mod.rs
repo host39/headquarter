@@ -28,6 +28,8 @@ pub trait LogStore: Send + Sync {
     async fn running(&self) -> DomainResult<BTreeSet<String>>;
     /// Bytes the stored lines and their indexes take on disk.
     async fn size(&self) -> DomainResult<u64>;
+    /// Bytes the stored lines of one device take on disk.
+    async fn device_size(&self, device: Uuid) -> DomainResult<u64>;
     /// The time of the oldest stored line.
     async fn oldest(&self) -> DomainResult<Option<Timestamp>>;
 }

@@ -2,7 +2,7 @@ import type { DeviceDto, LogLevel, SharingDto, TelemetryDto } from "@headquarter
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { describe } from "@web/api/client";
 import { addLogPath, removeLogPath } from "@web/api/devices";
-import { fetchLogStorage, fetchLogs } from "@web/api/logs";
+import { fetchDeviceLogStorage, fetchLogs } from "@web/api/logs";
 import { isAdministrator, useUser } from "@web/auth/session";
 import { AppIcon } from "@web/components/App/AppIcon";
 import { Button, ButtonLink } from "@web/components/Button/Button";
@@ -168,9 +168,8 @@ const LogSources: FC<LogsTabProps> = ({ device, report }) => {
     ["devices", "activity"]
   );
   const storage = useQuery({
-    queryKey: ["log-storage"],
-    queryFn: fetchLogStorage,
-    enabled: administrator,
+    queryKey: ["log-storage", device.id],
+    queryFn: () => fetchDeviceLogStorage(device.id),
   }).data;
   const apps = useApps().data ?? [];
   const overrides = apps.filter(
@@ -187,7 +186,7 @@ const LogSources: FC<LogsTabProps> = ({ device, report }) => {
       padded
       actions={
         storage?.usedMb != null && (
-          <span className="text-[13px] text-muted">{size(storage.usedMb)} On The Hub</span>
+          <span className="text-[13px] text-muted">{size(storage.usedMb)} Stored</span>
         )
       }
     >

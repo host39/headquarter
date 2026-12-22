@@ -26,6 +26,7 @@ import type { CreateEnrollmentTokenRequest } from "@contracts/generated/CreateEn
 import type { DetectedContainerDto } from "@contracts/generated/DetectedContainerDto";
 import type { DeviceDetailsDto } from "@contracts/generated/DeviceDetailsDto";
 import type { DeviceDto } from "@contracts/generated/DeviceDto";
+import type { DeviceLogStorageDto } from "@contracts/generated/DeviceLogStorageDto";
 import type { DeviceLogsDto } from "@contracts/generated/DeviceLogsDto";
 import type { DevicePlatform } from "@contracts/generated/DevicePlatform";
 import type { DeviceState } from "@contracts/generated/DeviceState";
@@ -92,6 +93,7 @@ export type { DetailsResponse } from "@contracts/generated/DetailsResponse";
 export type { DetectedContainerDto } from "@contracts/generated/DetectedContainerDto";
 export type { DeviceDetailsDto } from "@contracts/generated/DeviceDetailsDto";
 export type { DeviceDto } from "@contracts/generated/DeviceDto";
+export type { DeviceLogStorageDto } from "@contracts/generated/DeviceLogStorageDto";
 export type { DeviceLogsDto } from "@contracts/generated/DeviceLogsDto";
 export type { DevicePlatform } from "@contracts/generated/DevicePlatform";
 export type { DeviceState } from "@contracts/generated/DeviceState";
@@ -461,6 +463,11 @@ export const deviceLogsSchema = z.object({
   status: logsStatusSchema,
   lines: z.array(logLineSchema),
 }) satisfies z.ZodType<DeviceLogsDto>;
+
+export const deviceLogStorageSchema = z.object({
+  deviceId: z.uuid(),
+  usedMb: z.number().int().nonnegative().nullable(),
+}) satisfies z.ZodType<DeviceLogStorageDto>;
 
 export const logVolumeSchema = z.object({
   time: z.iso.datetime({ offset: true }),
