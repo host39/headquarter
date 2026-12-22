@@ -52,6 +52,16 @@ pub struct DeviceLogsDto {
     pub lines: Vec<LogLineDto>,
 }
 
+/// `GET /api/v1/devices/{deviceId}/log-storage`: what the device's stored lines take on the hub.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceLogStorageDto {
+    pub device_id: String,
+    /// MiB, rounded up; `null` while logs are off.
+    pub used_mb: Option<u32>,
+}
+
 /// How many lines of each level one step of time holds.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]

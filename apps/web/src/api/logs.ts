@@ -1,5 +1,6 @@
 import {
   detailsResponseSchema,
+  deviceLogStorageSchema,
   hubLogsSchema,
   type LogLevel,
   logStorageSchema,
@@ -8,6 +9,7 @@ import { apiFetch, withQuery } from "@web/api/client";
 
 const logs = detailsResponseSchema(hubLogsSchema);
 const storage = detailsResponseSchema(logStorageSchema);
+const deviceStorage = detailsResponseSchema(deviceLogStorageSchema);
 
 /** The most lines one read answers. */
 export const LOG_LIMIT = 1000;
@@ -28,4 +30,8 @@ export async function fetchLogs(query: LogsQuery) {
 
 export async function fetchLogStorage() {
   return (await apiFetch("/api/v1/settings/logs", storage)).data;
+}
+
+export async function fetchDeviceLogStorage(id: string) {
+  return (await apiFetch(`/api/v1/devices/${id}/log-storage`, deviceStorage)).data;
 }

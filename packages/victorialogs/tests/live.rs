@@ -159,7 +159,14 @@ async fn stores_queries_and_deletes() {
         .await
         .expect("query");
     assert!(other.is_empty());
-    assert!(store.size().await.expect("size") > 0);
+    let size = store.size().await.expect("size");
+    let device_size = store.device_size(device).await.expect("device size");
+    assert!(
+        device_size > 0 && device_size <= size,
+        "{device_size} of {size}"
+    );
+    let unknown = store.device_size(Uuid::now_v7()).await.expect("no lines");
+    assert_eq!(unknown, 0);
     assert!(store.oldest().await.expect("oldest").is_some());
 
     let task = store

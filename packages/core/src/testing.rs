@@ -229,7 +229,7 @@ impl LogRepository for MemoryDevices {
 }
 
 /// [`LogStore`] in memory. Deletions run when [`MemoryLogs::finish`] is called, so tests see the
-/// task running first; `size` is set by the test.
+/// task running first; `size` is set by the test, and a device's size is the length of its messages.
 #[derive(Default)]
 pub struct MemoryLogs(Mutex<LogsState>);
 
@@ -356,6 +356,12 @@ impl LogStore for MemoryLogs {
 
     async fn size(&self) -> DomainResult<u64> {
         Ok(self.state().size)
+    }
+
+    async fn device_size(&self, device: Uuid) -> DomainResult<u64> {
+        let state = self.state();
+        let lines = state.lines.iter().filter(|line| line.device == device);
+        Ok(lines.map(|line| line.message.len() as u64).sum())
     }
 
     async fn oldest(&self) -> DomainResult<Option<Timestamp>> {

@@ -1,0 +1,27 @@
+meta {
+  name: 06-03 Log Storage Needs a Session
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/api/v1/devices/00000000-0000-0000-0000-000000000000/log-storage
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-log-storage
+}
+
+assert {
+  res.status: eq 401
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-log-storage
+}
+
+docs {
+  **Endpoint:** `GET /api/v1/devices/{deviceId}/log-storage`
+
+  **This test verifies:** a signed-out guest cannot see what a device's logs take.
+}

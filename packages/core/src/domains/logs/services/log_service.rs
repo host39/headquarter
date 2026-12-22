@@ -169,6 +169,16 @@ impl LogService {
         }
     }
 
+    /// Bytes the stored lines of one device take (#45); its owner and administrators. `None` while
+    /// logs are off.
+    pub async fn device_used(&self, caller: &Caller, id: Uuid) -> DomainResult<Option<u64>> {
+        let device = self.readable(caller, id).await?;
+        match &self.store {
+            Some(store) => store.device_size(device.id).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// Stores the lines of an active device that both policies allow, at or above each source's
     /// minimum level. A line from a source or file outside the device policy means the agent broke
     /// its own ceiling, so the whole batch is refused. Lines the owner stopped sharing are dropped,

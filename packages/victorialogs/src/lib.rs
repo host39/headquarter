@@ -7,7 +7,8 @@
 //!   so it cannot change the query.
 //! - Deletions are VictoriaLogs tasks (`/delete/run_task`, `/delete/active_tasks`), which need the
 //!   service's `-delete.enable` flag.
-//! - The storage size is the sum of `vl_data_size_bytes` on `/metrics`.
+//! - The storage size is the sum of `vl_data_size_bytes` on `/metrics`; a device's part of it is
+//!   the sum of its streams' blocks (`block_stats`).
 //!
 //! [ADR-011]: https://github.com/host39/headquarter/blob/main/docs/adr/011-metric-and-log-storage.md
 
@@ -268,6 +269,19 @@ impl LogStore for VictoriaLogs {
         Ok(data_size(&String::from_utf8_lossy(&body)))
     }
 
+    async fn device_size(&self, device: Uuid) -> DomainResult<u64> {
+        let blocks = format!(
+            "{} | block_stats | stats sum(values_bytes, bloom_bytes, dict_bytes) as bytes",
+            stream(device)
+        );
+        let rows = self.select(&blocks, None).await?;
+        // VictoriaLogs answers "NaN" for a device without lines.
+        Ok(rows
+            .first()
+            .and_then(|row| row.get("bytes")?.as_str()?.parse().ok())
+            .unwrap_or_default())
+    }
+
     async fn oldest(&self) -> DomainResult<Option<Timestamp>> {
         let rows = self.select("* | stats min(_time) as oldest", None).await?;
         Ok(rows
@@ -359,8 +373,8 @@ fn search(query: &LogQuery) -> String {
 
 fn target(target: &LogTarget) -> String {
     format!(
-        "({{device={}}} ({}))",
-        quote(&target.device.to_string()),
+        "({} ({}))",
+        stream(target.device),
         target.keys.iter().map(key).collect::<Vec<_>>().join(" OR ")
     )
 }
@@ -389,10 +403,7 @@ fn logsql(filter: &LogFilter) -> String {
 }
 
 fn selector(selector: &LogSelector) -> String {
-    let mut parts = vec![format!(
-        "{{device={}}}",
-        quote(&selector.device.to_string())
-    )];
+    let mut parts = vec![stream(selector.device)];
     if !selector.keys.is_empty() {
         parts.push(format!(
             "({})",
@@ -412,6 +423,11 @@ fn selector(selector: &LogSelector) -> String {
         None => format!("-{}", key(&except.key)),
     }));
     format!("({})", parts.join(" "))
+}
+
+/// The LogsQL stream filter of one device.
+fn stream(device: Uuid) -> String {
+    format!("{{device={}}}", quote(&device.to_string()))
 }
 
 fn key(key: &LogKey) -> String {
