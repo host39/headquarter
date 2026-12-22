@@ -19,7 +19,7 @@
     "@fontsource-variable/jetbrains-mono": "^5.2.0",
     "@fontsource-variable/outfit": "^5.2.0",
     "@headquarter/contracts": "workspace:*",
-    "@rsauth/contracts": "github:atb00ker/rsauth#a9a58dbf7df49645a9029dc4f34cbd503c69746e&path:packages/contracts",
+    "@rsauth/contracts": "github:atb00ker/rsauth#2cf12dc00de6491a731037f6212d16d6ee1523e8&path:packages/contracts",
     "@serenity-kit/opaque": "^1.1.0",
     "@tailwindcss/postcss": "^4.3.5",
     "@tanstack/react-query": "^5.108.0",
