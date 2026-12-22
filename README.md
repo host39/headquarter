@@ -13,9 +13,9 @@
 
 **Headquarter (HQ)** is the central control plane for the homelab. Think of it as an office.com style portal for everything running at home: one place to launch your apps, manage your Docker containers, watch the health of every service, and get alerted when something goes wrong.
 
-> **Status:** Early development. The API workspace is in place from the shared template; the features below are not implemented yet.
+> **Status:** Early development. The hub (API, web portal and MCP server) and the agents for Linux, OpenWrt and Android are built; container actions, uptime history and alerting are not.
 >
-> **Direction update:** Headquarter is expanding from managing a single machine to managing the whole network. A central hub (UI and API) plus a small agent installed on each device (servers, Raspberry Pis, routers, and so on), with device-specific capabilities and separate admin and user views. See [docs/multi-node-architecture.md](docs/multi-node-architecture.md).
+> A central hub (UI and API) manages the whole network through a small agent installed on each device (servers, Raspberry Pis, routers, phones), with device-specific capabilities and separate admin and user views. See [docs/multi-node-architecture.md](docs/multi-node-architecture.md).
 
 ---
 
@@ -83,7 +83,7 @@ A homelab grows fast. Services end up scattered across ports, hosts, and bookmar
                                        channels
 ```
 
-The hub API is Rust (axum) on PostgreSQL, from the shared template. The device agent is Rust too: one static binary per CPU architecture for servers and routers ([ADR-007](docs/adr/007-agent-language-and-footprint.md)). The client stack is still open (see the issues).
+The hub API is Rust (axum) on PostgreSQL, from the shared template. The device agent is Rust too: one static binary per CPU architecture for servers and routers ([ADR-007](docs/adr/007-agent-language-and-footprint.md)). The web portal is React, served by the API; phone and desktop clients come later.
 
 ## Security Considerations
 
@@ -98,28 +98,28 @@ Headquarter will have control over the Docker socket, which is effectively root 
 ## Roadmap
 
 - [x] Decide on the agent stack
-- [ ] Design the hub and agent split (see [multi-node architecture](docs/multi-node-architecture.md))
-- [ ] Minimal agent: enrollment, heartbeat, system metrics
-- [ ] Admin view of all machines vs user view of available services
-- [ ] Capability modules per device type (Docker, systemd, OpenWrt router hosts)
+- [x] Design the hub and agent split (see [multi-node architecture](docs/multi-node-architecture.md))
+- [x] Minimal agent: enrollment, heartbeat, system metrics
+- [x] Admin view of all machines vs user view of available services
+- [x] Capability modules per device type (Docker, systemd, OpenWrt router hosts)
 - [x] Project scaffolding and local dev setup
-- [ ] App launcher with static configuration
-- [ ] Docker host connection and container listing
+- [x] App launcher with static configuration
+- [x] Container listing through the agents
 - [ ] Container actions (start, stop, restart, logs)
-- [ ] Health checks and status badges
-- [ ] Host metrics dashboard
+- [x] Health checks and status badges
+- [x] Host metrics dashboard
 - [ ] Alert rules and notification channels
-- [ ] Authentication and roles
-- [ ] Deployment via Docker Compose
+- [x] Authentication and roles
+- [x] Deployment via Docker Compose
 
 ## Development
 
-Headquarter started from [Rust Initialization](https://github.com/atb00ker/template-rust-init): a Rust (axum) API on PostgreSQL with a clean, domain-driven structure. This phase builds the administration API and the device agents only; web and mobile clients come later. Shared agent rules and skills live in [DotMCP](https://github.com/atb00ker/dotmcp/blob/main/development/CLAUDE.md).
+Headquarter started from [Rust Initialization](https://github.com/atb00ker/template-rust-init): a Rust (axum) API on PostgreSQL with a clean, domain-driven structure. It has the administration API, the web portal and the device agents; phone and desktop clients come later. Shared agent rules and skills live in [DotMCP](https://github.com/atb00ker/dotmcp/blob/main/development/CLAUDE.md).
 
 ### Prerequisites
 
 - Rust stable (see `rust-toolchain.toml`; rustup installs it on first build)
-- Node.js 22 (see `.nvmrc`) and pnpm 10 for Biome, markdownlint, the boundary check and Bruno
+- Node.js 22 (see `.nvmrc`) and pnpm 10 for the web app, Biome, markdownlint, the boundary check and Bruno
 - Docker (for the local Postgres database)
 - Make (optional, recommended)
 - Optional: [`watchexec`](https://github.com/watchexec/watchexec) (`cargo install --locked watchexec-cli`) to restart the API on change
@@ -128,12 +128,12 @@ Headquarter started from [Rust Initialization](https://github.com/atb00ker/templ
 
 ```bash
 make setup          # install, create .env.local with RSAuth secrets, start Postgres, migrate + seed
-make dev            # Postgres, API on :3000
+make dev            # Postgres, API on :3000, web app on :4000
 ```
 
 The API applies pending PostgreSQL migrations before listening. For a hub, see [upgrades](./docs/deployment-container.md#upgrades).
 
-`GET http://localhost:3000/health` answers when the API is up. The OpenAPI document is at <http://localhost:3000/doc> and Swagger UI at <http://localhost:3000/ui>.
+Open <http://localhost:4000>. The first visit creates the administrator with `AUTH_SETUP_TOKEN`, which the API logs once at startup when it is not set. `GET http://localhost:3000/health` answers when the API is up. The OpenAPI document is at <http://localhost:3000/doc> and Swagger UI at <http://localhost:3000/ui>.
 
 ### Make Commands
 
@@ -143,7 +143,7 @@ The API applies pending PostgreSQL migrations before listening. For a hub, see [
 | `make update` | Update dependencies within semver ranges |
 | `make update-latest` | Update pnpm dependencies to latest stable; bump Cargo versions in `Cargo.toml` by hand |
 | `make setup` | Install, copy env, start DB, migrate, seed |
-| `make dev` | Start Postgres, then run the API |
+| `make dev` | Start Postgres, then run the API and the web dev server |
 | `make migrate` | Apply migrations and optional readonly grants |
 | `make seed` | Apply local SQL seed files |
 | `make migrations` | Scaffold a migration pair (`name=create_widgets`) |
@@ -152,7 +152,7 @@ The API applies pending PostgreSQL migrations before listening. For a hub, see [
 | `make test` | Rust and TypeScript unit tests |
 | `make audit` | Dependency advisories, licenses, and sources (needs `cargo-deny` and the network) |
 | `make check` | Format, lint, type-check, test, and check dependency boundaries |
-| `make build` | Release API binaries |
+| `make build` | Web app and release API binaries |
 | `make clean` | Wipe build output, dependencies, and the database volume |
 
 After `make update` or `make update-latest`, run `make check` to catch breaking changes.
@@ -162,6 +162,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | Path | Package | Responsibility |
 | --- | --- | --- |
 | `apps/api` | `headquarter-api` | axum HTTP server, composition root, OpenAPI routes, and the `server` commands: migrate, release import, first administrator and session |
+| `apps/web` | `@headquarter/web` | The web portal (React, Rsbuild, Tailwind): home, devices, apps, activity, logs and settings, and the signed-out page with the public apps; the API serves its build (`WEB_DIR`) |
 | `apps/agent` | `headquarter-agent` | The device agent ([README](./apps/agent/README.md)): enrollment, identity, the hub connection, scheduling, the consent filter, capability modules behind Cargo features |
 | `apps/mcp` | `headquarter-mcp` | The MCP server for AI clients ([docs/mcp.md](./docs/mcp.md)): device, telemetry and command tools over stdio, or hosted over HTTP with its own OAuth sign-in, on the API with each person's own session; optional, a separate process outside the hub's image |
 | `packages/core` | `headquarter-core` | Domain entities, services, ports, shared errors and types |

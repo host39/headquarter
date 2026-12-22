@@ -21,6 +21,7 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `HOST` | No | `127.0.0.1` | Bind address (`0.0.0.0` in containers) |
 | `PORT` | No | `3000` | HTTP port |
 | `LOG_LEVEL` | No | `info` | `debug`, `info`, `warn`, or `error` |
+| `WEB_DIR` | No | none (`/web` in the container) | Folder of the built web app (`apps/web/dist`), which the API then serves at `/`. The web dev server needs none |
 | `CORS_ALLOWED_ORIGINS` | No | none | Comma-separated hostnames (`app.example.com`) or suffixes (`.example.com`) browsers may call from. Localhost is always allowed in `local` |
 | `DEVICE_KEY_FILE` | No | `data/device-key.der` (`/data/device-key.der` in the container) | The hub's device listener key (Ed25519, PKCS#8 DER), created with mode `0600` on first start. Enrollment tokens carry its pin ([ADR-009](./adr/009-device-enrollment-identity-and-trust.md)); keep it out of the database backup and back it up separately |
 | `DEVICE_HOST` | No | `0.0.0.0` | Bind address of the device listener, which agents dial with mutual TLS, for example the VPN or LAN address ([device listener](./deployment-container.md#device-listener)) |
