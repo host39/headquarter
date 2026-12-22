@@ -1,5 +1,6 @@
 package com.host39.headquarter
 
+import android.annotation.SuppressLint
 import android.annotation.TargetApi
 import android.app.Activity
 import android.content.Intent
@@ -136,7 +137,8 @@ internal class Main : Activity() {
         if (portal.web.canGoBack()) portal.web.goBack() else showPhone()
     }
 
-    @Deprecated("Android 12 only; later versions use the callback")
+    @SuppressLint("GestureBackNavigation") // Android 12 only; later versions use the callback.
+    @Deprecated("Deprecated in Activity")
     override fun onBackPressed() {
         @Suppress("DEPRECATION")
         if (shown === portal.view) leavePortal() else super.onBackPressed()
