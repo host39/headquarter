@@ -22,7 +22,7 @@ use tower_http::services::{ServeDir, ServeFile};
 /// The policy for every response of the bundle. Password sign-in (OPAQUE) runs as WebAssembly.
 pub const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; \
 font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; \
-frame-ancestors 'none'";
+form-action 'self'; frame-ancestors 'none'";
 
 /// The files of the bundle in `dir`, with `index.html` for paths that name no file.
 pub fn files(dir: &Path) -> ServeDir<ServeFile> {

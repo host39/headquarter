@@ -5,7 +5,7 @@
 //!
 //! A request names its `method`:
 //!
-//! - `enroll`: writes the config with `hub` and redeems `token`.
+//! - `enroll`: writes the config with `hub` and the keys of `policy`, if any, and redeems `token`.
 //! - `cycle`: one run of the periodic job; answers the report interval for the next and whether
 //!   the hub still waits for an administrator's approval.
 //! - `status`: the device id, key fingerprint, hub and settings, or that it is not enrolled.
@@ -79,6 +79,7 @@ impl From<Failure> for Problem {
         }
     }
 }
+
 /// The config keys `policy-set` may change.
 const POLICY: &[&str] = &["fields", "read_only", "interval"];
 
@@ -214,6 +215,7 @@ impl Request {
         let mut json = self.config_json()?;
         json.insert("hub".to_owned(), Value::String(hub));
         json.insert("state".to_owned(), json!(self.state));
+        self.apply_policy(&mut json)?;
         let config = self.write_config(json)?;
         let enrolled = enroll(&config, &mut self.modules(), token)?;
         Ok(json!({
@@ -274,21 +276,29 @@ impl Request {
     }
 
     fn set_policy(&self) -> Result<Value, String> {
-        let changes = self.policy.clone().ok_or("policy-set needs the policy")?;
-        if let Some(key) = changes.keys().find(|key| !POLICY.contains(&key.as_str())) {
-            return Err(format!("The policy has no key {key}"));
+        if self.policy.is_none() {
+            return Err("policy-set needs the policy".to_owned());
         }
         self.config()?;
         let mut json = self.config_json()?;
-        for (key, value) in changes {
-            if value.is_null() {
-                json.remove(&key);
-            } else {
-                json.insert(key, value);
-            }
-        }
+        self.apply_policy(&mut json)?;
         self.write_config(json)?;
         self.policy()
+    }
+
+    /// Changes the keys of the request's policy in the config's JSON; `null` removes a key.
+    fn apply_policy(&self, json: &mut Map<String, Value>) -> Result<(), String> {
+        for (key, value) in self.policy.iter().flatten() {
+            if !POLICY.contains(&key.as_str()) {
+                return Err(format!("The policy has no key {key}"));
+            }
+            if value.is_null() {
+                json.remove(key);
+            } else {
+                json.insert(key.clone(), value.clone());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -350,6 +360,34 @@ mod tests {
             json!({ "method": "enroll", "hub": "hub.lan:3443", "token": "nope" }),
         );
         assert_eq!(malformed, json!({ "error": "The token is malformed" }));
+        fs::remove_dir_all(&files).expect("cleanup");
+    }
+
+    #[test]
+    fn enrolling_applies_the_policy_before_the_hub_answers() {
+        let files = directory();
+        fs::create_dir_all(&files).expect("files");
+        let part = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let token = format!(
+            "hq1.{}.{}.{}",
+            part(&[1; 9]),
+            part(&[2; 16]),
+            part(&[3; 32])
+        );
+        let enroll = |policy: Value| {
+            request(
+                &files,
+                json!({ "method": "enroll", "hub": "127.0.0.1:1", "token": token, "policy": policy }),
+            )
+        };
+        let refused = enroll(json!({ "hub": "elsewhere:1" }));
+        assert_eq!(refused, json!({ "error": "The policy has no key hub" }));
+        assert!(!files.join(CONFIG).exists(), "nothing is saved");
+
+        let answer = enroll(json!({ "read_only": true }));
+        assert_eq!(answer["reason"], json!("unreachable"), "{answer}");
+        let policy = request(&files, json!({ "method": "policy-get" }));
+        assert_eq!(policy["ok"]["read_only"], json!(true));
         fs::remove_dir_all(&files).expect("cleanup");
     }
 

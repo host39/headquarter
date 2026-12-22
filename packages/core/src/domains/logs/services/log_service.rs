@@ -39,6 +39,9 @@ const OFFSET_MS: i64 = 5_000;
 const READ_LIMIT: u32 = 200;
 const MAX_READ_LIMIT: u32 = 1_000;
 
+/// The longest time one read covers: every line a source may keep, and a day for clocks that differ.
+const MAX_RANGE: SignedDuration = SignedDuration::from_hours(24 * (MAX_LOG_DAYS as i64 + 1));
+
 /// The steps a volume may have, in seconds, and how many steps a range is cut into at most.
 const STEPS: [u32; 15] = [
     2, 10, 30, 60, 120, 300, 600, 900, 1_800, 3_600, 7_200, 10_800, 21_600, 43_200, 86_400,
@@ -409,6 +412,13 @@ impl LogService {
         if from >= to {
             return Err(DomainError::validation("From must be before to.").with_field("from"));
         }
+        if to.duration_since(from) > MAX_RANGE {
+            return Err(DomainError::validation(format!(
+                "From is at most {} days before to.",
+                MAX_LOG_DAYS + 1
+            ))
+            .with_field("from"));
+        }
         let limit = request.limit.unwrap_or(READ_LIMIT);
         if !(1..=MAX_READ_LIMIT).contains(&limit) {
             return Err(DomainError::validation(format!(
@@ -674,8 +684,6 @@ impl LogService {
         Ok(device)
     }
 
-    /// The device when the caller may see its values: its owner or an administrator. Others who
-    /// may see the device get 403; anyone else 404.
     /// The devices in use whose logs the caller may read.
     async fn all_readable(&self, caller: &Caller) -> DomainResult<Vec<Device>> {
         let owner = caller
@@ -702,6 +710,8 @@ impl LogService {
         }
     }
 
+    /// The device when the caller may see its values: its owner or an administrator. Others who
+    /// may see the device get 403; anyone else 404.
     async fn readable(&self, caller: &Caller, id: Uuid) -> DomainResult<Device> {
         let missing = || DomainError::not_found("Device", id.to_string());
         let device = self.devices.get(id).await?.ok_or_else(missing)?;
@@ -1108,6 +1118,24 @@ mod tests {
         for (minutes, seconds) in [(2, 2), (60, 60), (24 * 60, 1_800), (90 * 24 * 60, 86_400)] {
             assert_eq!(step(to - SignedDuration::from_mins(minutes), to), seconds);
         }
+    }
+
+    #[test]
+    fn refuses_ranges_no_source_keeps() {
+        let logs = setup().logs;
+        let to = Timestamp::constant(1_797_552_000, 0);
+        let window = |from, to| {
+            logs.window(&LogRequest {
+                from: Some(from),
+                to: Some(to),
+                ..LogRequest::default()
+            })
+            .map(|window| window.from)
+        };
+        let days = |days: i64| to - SignedDuration::from_hours(24 * days);
+        assert_eq!(window(days(90), to).expect("90 days"), days(90));
+        assert!(window(days(92), to).is_err());
+        assert!(window(Timestamp::MIN, Timestamp::MAX).is_err());
     }
 
     #[tokio::test]

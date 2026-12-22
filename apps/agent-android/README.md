@@ -36,7 +36,7 @@ On phones whose maker adds its own battery manager, also follow the steps for th
 ## This Phone and the Portal
 
 - **This Phone** shows the hub, the last report and why one failed. It sets how often the phone reports (15 or 60 minutes; the hub can ask for less often, never more) and which fields it shares. A field that is on here but off in the portal says so.
-- **Home, Devices, Apps and Settings** are the hub's web portal over HTTPS. The first enrollment takes its address from the code; a certificate from your own authority works once the authority is installed on the phone (Settings, Security, Install a Certificate). Security keys and passkeys do not work inside the app, so sign in with a password there.
+- **Home, Devices, Apps and Settings** are the hub's web portal over HTTPS. The first enrollment takes its address from the code when it is on the hub's host, and else uses the hub's host; a certificate from your own authority works once the authority is installed on the phone (Settings, Security, Install a Certificate). Security keys and passkeys do not work inside the app, so sign in with a password there.
 - **Never asked for:** location, call logs, camera, notifications. Nothing pushes to the phone.
 
 ## Enroll Through adb
