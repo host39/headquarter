@@ -18,7 +18,8 @@ use headquarter_core::{
 };
 use headquarter_database::DbPool;
 use headquarter_middleware::{
-    CorsOptions, RsAuth, cors, not_found, request_id, request_logger, security_headers,
+    CorsOptions, RsAuth, catch_panics, cors, method_not_allowed, not_found, request_id,
+    request_logger, security_headers,
 };
 use tokio::sync::Semaphore;
 
@@ -76,7 +77,9 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
 
     let (router, openapi) = routes::router(&auth).split_for_parts();
 
-    let router = router.merge(routes::docs::router(openapi));
+    let router = router
+        .merge(routes::docs::router(openapi))
+        .method_not_allowed_fallback(method_not_allowed);
     let router = match web_dir {
         Some(dir) => {
             let files = routes::web::files(&dir);
@@ -87,6 +90,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
 
     // `layer` wraps everything added before it, so the last layer is the outermost.
     router
+        .layer(catch_panics())
         .layer(from_fn(request_logger))
         .layer(from_fn(request_id))
         .layer(from_fn(security_headers))

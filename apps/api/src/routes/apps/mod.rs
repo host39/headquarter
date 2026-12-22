@@ -21,7 +21,7 @@ use std::fs::File;
 use std::io::Read;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::response::IntoResponse;
 use headquarter_contracts::{
@@ -29,7 +29,7 @@ use headquarter_contracts::{
     ErrorResponse, ListResponse, LogLevel,
 };
 use headquarter_core::{Caller, DomainError, Level, Links, LogRequest};
-use headquarter_middleware::{HttpError, Identity, QueryParams, RsAuth, guard};
+use headquarter_middleware::{HttpError, Identity, PathParams, QueryParams, RsAuth, guard};
 use serde::Deserialize;
 use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
@@ -107,7 +107,7 @@ pub async fn list_apps(
 pub async fn get_app(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(key): Path<String>,
+    PathParams(key): PathParams<String>,
 ) -> Result<Json<DetailsResponse<AppDto>>, HttpError> {
     let view = state.apps.get(&caller, &key).await?;
     let links = links(&state, &caller).await?;
@@ -129,7 +129,7 @@ pub async fn get_app(
 pub async fn get_icon(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(key): Path<String>,
+    PathParams(key): PathParams<String>,
 ) -> Result<impl IntoResponse, HttpError> {
     let path = state.apps.icon(&caller, &key)?;
     let content_type = if path.to_lowercase().ends_with(".svg") {
@@ -169,7 +169,7 @@ pub async fn get_icon(
 pub async fn pin_app(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(key): Path<String>,
+    PathParams(key): PathParams<String>,
 ) -> Result<Json<DetailsResponse<AppDto>>, HttpError> {
     let view = state.apps.pin(&caller, &key).await?;
     let links = links(&state, &caller).await?;
@@ -192,7 +192,7 @@ pub async fn pin_app(
 pub async fn unpin_app(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(key): Path<String>,
+    PathParams(key): PathParams<String>,
 ) -> Result<Json<DetailsResponse<AppDto>>, HttpError> {
     let view = state.apps.unpin(&caller, &key).await?;
     let links = links(&state, &caller).await?;
@@ -282,7 +282,7 @@ pub struct AppLogsQuery {
 pub async fn get_app_logs(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(key): Path<String>,
+    PathParams(key): PathParams<String>,
     QueryParams(query): QueryParams<AppLogsQuery>,
 ) -> Result<Json<DetailsResponse<AppLogsResponseDto>>, HttpError> {
     let request = LogRequest {

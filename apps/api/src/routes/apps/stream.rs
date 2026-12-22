@@ -19,13 +19,13 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::Stream;
 use futures_util::stream::unfold;
 use headquarter_contracts::{ErrorResponse, LogLevel, LogsStatus};
 use headquarter_core::{Caller, DeviceLogs, DomainError, LogRequest, LogStatus, StoredLine};
-use headquarter_middleware::{HttpError, Identity, QueryParams};
+use headquarter_middleware::{HttpError, Identity, PathParams, QueryParams};
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde_json::json;
@@ -76,7 +76,7 @@ pub struct StreamQuery {
 pub async fn stream_app_logs(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(key): Path<String>,
+    PathParams(key): PathParams<String>,
     QueryParams(query): QueryParams<StreamQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, HttpError> {
     let permit = Arc::clone(&state.streams)

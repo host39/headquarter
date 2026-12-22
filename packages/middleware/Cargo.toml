@@ -14,7 +14,7 @@ headquarter-core = { workspace = true }
 rsauth = { workspace = true, features = ["axum", "password"] }
 serde = { workspace = true }
 tokio = { workspace = true }
-tower-http = { workspace = true, features = ["cors"] }
+tower-http = { workspace = true, features = ["catch-panic", "cors"] }
 tracing = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 

@@ -6,6 +6,7 @@ pub mod hub_keys;
 pub mod limits;
 pub mod listener;
 pub mod polls;
+pub mod serve;
 
 #[cfg(test)]
 pub(crate) mod testing;

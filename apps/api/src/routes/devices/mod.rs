@@ -11,7 +11,7 @@
 mod serializer;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use headquarter_contracts::{
     CreateEnrollmentTokenRequest, CreatedEnrollmentTokenDto, DetailsResponse, DeviceDto,
@@ -21,7 +21,9 @@ use headquarter_core::{
     Caller, DEFAULT_PAGE_SIZE, Device, DeviceUpdate, DomainError, Level, NewToken,
     PaginationOptions,
 };
-use headquarter_middleware::{HttpError, Identity, JsonBody, QueryParams, RsAuth, guard};
+use headquarter_middleware::{
+    HttpError, Identity, JsonBody, PathParams, QueryParams, RsAuth, guard,
+};
 use serde::Deserialize;
 use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
@@ -125,7 +127,7 @@ pub async fn list_tokens(
 pub async fn cancel_token(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(token_id): Path<String>,
+    PathParams(token_id): PathParams<String>,
 ) -> Result<StatusCode, HttpError> {
     state.devices.cancel_token(&caller, &token_id).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -201,7 +203,7 @@ pub async fn list_devices(
 pub async fn get_device(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(device_id): Path<String>,
+    PathParams(device_id): PathParams<String>,
 ) -> DeviceResponse {
     let device = state.devices.get(&caller, parse(&device_id)?).await?;
     respond(&state, device, &caller).await
@@ -225,7 +227,7 @@ pub async fn get_device(
 pub async fn update_device(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(device_id): Path<String>,
+    PathParams(device_id): PathParams<String>,
     JsonBody(request): JsonBody<UpdateDeviceRequest>,
 ) -> DeviceResponse {
     let changes = DeviceUpdate {
@@ -257,7 +259,7 @@ pub async fn update_device(
 pub async fn delete_device(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(device_id): Path<String>,
+    PathParams(device_id): PathParams<String>,
 ) -> Result<StatusCode, HttpError> {
     let id = parse(&device_id)?;
     state.devices.delete(&caller, id).await?;
@@ -281,7 +283,7 @@ pub async fn delete_device(
 pub async fn approve_device(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(device_id): Path<String>,
+    PathParams(device_id): PathParams<String>,
 ) -> DeviceResponse {
     let device = state.devices.approve(&caller, parse(&device_id)?).await?;
     state.polls.wake(device.id);
@@ -304,7 +306,7 @@ pub async fn approve_device(
 pub async fn reject_device(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(device_id): Path<String>,
+    PathParams(device_id): PathParams<String>,
 ) -> DeviceResponse {
     let device = state.devices.reject(&caller, parse(&device_id)?).await?;
     state.polls.wake(device.id);
@@ -327,7 +329,7 @@ pub async fn reject_device(
 pub async fn revoke_device(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(device_id): Path<String>,
+    PathParams(device_id): PathParams<String>,
 ) -> DeviceResponse {
     let device = state.devices.revoke(&caller, parse(&device_id)?).await?;
     state.polls.wake(device.id);
@@ -350,7 +352,7 @@ pub async fn revoke_device(
 pub async fn rotate_device_key(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(device_id): Path<String>,
+    PathParams(device_id): PathParams<String>,
 ) -> DeviceResponse {
     let device = state
         .devices

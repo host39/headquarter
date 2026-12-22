@@ -196,7 +196,7 @@ Probe the server from the host or the proxy. The runtime image has no shell or H
 | Liveness | `GET /health` |
 | Readiness | `GET /health/ready` returns `503` if PostgreSQL becomes unreachable after startup |
 
-On `SIGTERM` the server stops accepting connections, finishes in-flight requests and closes the pool.
+On `SIGTERM` the server stops accepting connections, gives in-flight requests 8 seconds to finish, drops the rest and closes the pool. `docker stop` kills a container after 10 seconds, so raise its `--time` together with `SHUTDOWN` in `apps/api/src/helpers/serve.rs`.
 
 ## Checks
 
