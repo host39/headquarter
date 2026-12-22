@@ -29,7 +29,9 @@ use headquarter_core::{
     AgentService, AppService, Device, DeviceService, DomainError, Enroll, LogService,
     ReleaseService, TelemetryService,
 };
-use headquarter_middleware::{HttpError, JsonBody, not_found, request_id, request_logger};
+use headquarter_middleware::{
+    HttpError, JsonBody, catch_panics, method_not_allowed, not_found, request_id, request_logger,
+};
 use headquarter_protocol::limits::{BODY_BYTES, INFLATED_BYTES};
 use headquarter_protocol::{
     Capabilities, Download, Enrolled, KeyHash, Logs, Poll, PollAnswer, Report, Results, Rotate,
@@ -112,11 +114,13 @@ pub fn router(state: AgentState) -> Router {
         .route(paths::RESULTS, post(results))
         .route(paths::ROTATE, post(rotate))
         .route(paths::UPDATE, post(update))
+        .method_not_allowed_fallback(method_not_allowed)
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(INFLATED_BYTES))
         .layer(RequestDecompressionLayer::new())
         .layer(RequestBodyLimitLayer::new(BODY_BYTES))
         .layer(from_fn_with_state(state.clone(), budget))
+        .layer(catch_panics())
         .layer(from_fn(request_logger))
         .layer(from_fn(request_id))
         .with_state(state)

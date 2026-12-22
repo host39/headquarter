@@ -12,7 +12,7 @@
 mod serializer;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use headquarter_contracts::{
     ActivityDto, CommandDto, CreateCommandRequest, DetailsResponse, ErrorResponse, ListResponse,
@@ -21,7 +21,9 @@ use headquarter_core::{
     ActivityFilter, Command, DEFAULT_PAGE_SIZE, DomainError, Level, PaginationOptions,
     parse_rfc3339,
 };
-use headquarter_middleware::{HttpError, Identity, JsonBody, QueryParams, RsAuth, guard};
+use headquarter_middleware::{
+    HttpError, Identity, JsonBody, PathParams, QueryParams, RsAuth, guard,
+};
 use jiff::Timestamp;
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -104,7 +106,7 @@ pub async fn create_command(
 pub async fn get_command(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(command_id): Path<String>,
+    PathParams(command_id): PathParams<String>,
 ) -> CommandResponse {
     let command = state
         .commands
@@ -129,7 +131,7 @@ pub async fn get_command(
 pub async fn approve_command(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(command_id): Path<String>,
+    PathParams(command_id): PathParams<String>,
 ) -> CommandResponse {
     let command = state
         .commands
@@ -155,7 +157,7 @@ pub async fn approve_command(
 pub async fn decline_command(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(command_id): Path<String>,
+    PathParams(command_id): PathParams<String>,
 ) -> CommandResponse {
     let command = state
         .commands
@@ -189,7 +191,7 @@ pub struct PageQuery {
 pub async fn list_device_commands(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(device_id): Path<String>,
+    PathParams(device_id): PathParams<String>,
     QueryParams(query): QueryParams<PageQuery>,
 ) -> Result<Json<ListResponse<CommandDto>>, HttpError> {
     let page = page(query.limit, query.offset)?;

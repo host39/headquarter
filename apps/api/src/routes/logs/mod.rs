@@ -15,7 +15,7 @@
 //! `PATCH /api/v1/devices/{deviceId}/sharing`.
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use headquarter_contracts::{
     AddLogPathRequest, DetailsResponse, DeviceLogStorageDto, DeviceLogsDto, ErrorResponse,
@@ -25,7 +25,9 @@ use headquarter_core::{
     DeviceLogs, DomainError, HubLogRequest, HubLogs, Level, LogRequest, LogStatus, StoredLine,
     parse_rfc3339, rfc3339,
 };
-use headquarter_middleware::{HttpError, Identity, JsonBody, QueryParams, RsAuth, guard};
+use headquarter_middleware::{
+    HttpError, Identity, JsonBody, PathParams, QueryParams, RsAuth, guard,
+};
 use jiff::Timestamp;
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -177,7 +179,7 @@ pub async fn get_all_logs(
 pub async fn get_logs(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(device_id): Path<String>,
+    PathParams(device_id): PathParams<String>,
     QueryParams(query): QueryParams<LogsQuery>,
 ) -> Result<Json<DetailsResponse<DeviceLogsDto>>, HttpError> {
     let id = parse(&device_id)?;
@@ -214,7 +216,7 @@ pub async fn get_logs(
 pub async fn get_device_storage(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(device_id): Path<String>,
+    PathParams(device_id): PathParams<String>,
 ) -> Result<Json<DetailsResponse<DeviceLogStorageDto>>, HttpError> {
     let id = parse(&device_id)?;
     let used = state.logs.device_used(&caller, id).await?;
@@ -244,7 +246,7 @@ pub async fn get_device_storage(
 pub async fn add_log_path(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(device_id): Path<String>,
+    PathParams(device_id): PathParams<String>,
     JsonBody(request): JsonBody<AddLogPathRequest>,
 ) -> Result<(StatusCode, Json<DetailsResponse<SharingDto>>), HttpError> {
     let id = parse(&device_id)?;
@@ -277,7 +279,7 @@ pub struct LogPathQuery {
 pub async fn remove_log_path(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(device_id): Path<String>,
+    PathParams(device_id): PathParams<String>,
     QueryParams(query): QueryParams<LogPathQuery>,
 ) -> Result<Json<DetailsResponse<SharingDto>>, HttpError> {
     let id = parse(&device_id)?;

@@ -68,7 +68,7 @@ Status mapping lives in [`packages/middleware/src/error_handler.rs`](../../../pa
 | `BusinessRule` | 422 | `error`, `code` (the rule code), `details` |
 | `Internal` | 500 | `error: "An unexpected error occurred"`, `code: INTERNAL_ERROR` |
 
-Transport rejections: unknown route `404 NOT_FOUND`, missing token `401 UNAUTHORIZED`, malformed JSON `400 VALIDATION_ERROR`, oversized body `413 PAYLOAD_TOO_LARGE`, wrong content type `415 UNSUPPORTED_MEDIA_TYPE`. Every error body carries `requestId` when the request id middleware ran.
+Transport rejections: unknown route `404 NOT_FOUND`, wrong method `405 METHOD_NOT_ALLOWED`, missing token `401 UNAUTHORIZED`, malformed JSON, path parameter or query value `400 VALIDATION_ERROR`, a device request over the deadline `408 REQUEST_TIMEOUT`, oversized body `413 PAYLOAD_TOO_LARGE`, wrong content type `415 UNSUPPORTED_MEDIA_TYPE`. A handler that panics answers like `Internal`. Every error body carries `requestId` when the request id middleware ran.
 
 ## JSON Field Names
 

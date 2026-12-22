@@ -3,13 +3,14 @@
 //! commands, which register the first administrator or sign in and print a session token.
 
 use std::io::{self, Write};
-use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use headquarter_api::AppConfig;
 use headquarter_api::helpers::bootstrap::{self, Accounts, ApiContext, purge};
+use headquarter_api::helpers::serve::{SHUTDOWN, serve as serve_app};
 use headquarter_api::helpers::{apps, listener};
 use headquarter_core::BoxError;
 use headquarter_database::operations::migrate;
@@ -17,6 +18,9 @@ use headquarter_logger::Output;
 use rustls::ServerConfig;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
+
+/// Time the pool has to close, after [`SHUTDOWN`] and still before `docker stop` kills the process.
+const CLOSE: Duration = Duration::from_secs(1);
 
 #[tokio::main]
 async fn main() -> Result<ExitCode, BoxError> {
@@ -134,13 +138,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     let storage = tokio::spawn(bootstrap::logs(logs, catalog.clone()));
     let health = tokio::spawn(apps::check(catalog.clone()));
     let watcher = apps_file.map(|(path, seen)| tokio::spawn(apps::watch(catalog, path, seen)));
-    // The peer address feeds RSAuth's per-IP limits and `AUTH_TRUSTED_PROXIES`.
-    let served = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown())
-    .await;
+    let served = serve_app(listener, app, SHUTDOWN, shutdown()).await;
     cleanup.abort();
     jobs.abort();
     expiry.abort();
@@ -152,7 +150,10 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     agents.abort();
     served?;
 
-    db.close().await;
+    // Closing waits for every connection in use, and a dropped request may still hold one.
+    if tokio::time::timeout(CLOSE, db.close()).await.is_err() {
+        tracing::warn!("api.server.pool.busy");
+    }
     tracing::info!("api.server.stopped");
     Ok(())
 }

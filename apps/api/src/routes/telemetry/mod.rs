@@ -14,13 +14,15 @@
 pub(crate) mod serializer;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use headquarter_contracts::{
     DetailsResponse, ErrorResponse, HistoryRange, SharingDto, TelemetryDto, TelemetryHistoryDto,
     UpdateSharingRequest,
 };
 use headquarter_core::{DomainError, Level};
-use headquarter_middleware::{HttpError, Identity, JsonBody, QueryParams, RsAuth, guard};
+use headquarter_middleware::{
+    HttpError, Identity, JsonBody, PathParams, QueryParams, RsAuth, guard,
+};
 use headquarter_protocol::FieldId;
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -53,7 +55,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
 pub async fn get_telemetry(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(device_id): Path<String>,
+    PathParams(device_id): PathParams<String>,
 ) -> Result<Json<DetailsResponse<TelemetryDto>>, HttpError> {
     let overview = state
         .telemetry
@@ -94,7 +96,7 @@ pub struct HistoryQuery {
 pub async fn get_field_history(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path((device_id, field_id)): Path<(String, String)>,
+    PathParams((device_id, field_id)): PathParams<(String, String)>,
     QueryParams(query): QueryParams<HistoryQuery>,
 ) -> Result<Json<DetailsResponse<TelemetryHistoryDto>>, HttpError> {
     let series = state
@@ -128,7 +130,7 @@ pub async fn get_field_history(
 pub async fn get_sharing(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(device_id): Path<String>,
+    PathParams(device_id): PathParams<String>,
 ) -> Result<Json<DetailsResponse<SharingDto>>, HttpError> {
     let sharing = state.telemetry.sharing(&caller, parse(&device_id)?).await?;
     Ok(Json(DetailsResponse {
@@ -154,7 +156,7 @@ pub async fn get_sharing(
 pub async fn update_sharing(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    Path(device_id): Path<String>,
+    PathParams(device_id): PathParams<String>,
     JsonBody(request): JsonBody<UpdateSharingRequest>,
 ) -> Result<Json<DetailsResponse<SharingDto>>, HttpError> {
     let id = parse(&device_id)?;

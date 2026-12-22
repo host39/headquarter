@@ -107,6 +107,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn other_methods_return_the_error_envelope() {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/health")
+            .body(Body::empty())
+            .expect("request");
+        let response = send(app().await, request).await;
+        assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(response.headers["allow"], "GET,HEAD");
+        assert_eq!(response.body["code"], "METHOD_NOT_ALLOWED");
+        assert!(response.body["requestId"].is_string());
+    }
+
+    #[tokio::test]
     async fn unknown_routes_return_the_error_envelope() {
         let response = get(app().await, "/missing").await;
         assert_eq!(response.status, StatusCode::NOT_FOUND);
