@@ -18,6 +18,8 @@ classify() (
   while IFS= read -r -d '' path; do
     case "$path" in
       *.md) markdown=true ;;
+      apps/web/*) ts=true ;;
+      pnpm-lock.yaml|pnpm-workspace.yaml|scripts/web.compress.mjs) ts=true image=true rust=true ;;
       apps/api/Dockerfile|.dockerignore|apps/api/src/bin/*|packages/database/migrations/*|packages/database/build.rs|\
       Cargo.lock|Cargo.toml|rust-toolchain.toml|.cargo/*|apps/api/Cargo.toml|apps/agent/Cargo.toml|apps/agent-android/Cargo.toml|apps/mcp/Cargo.toml|\
       packages/*/Cargo.toml)

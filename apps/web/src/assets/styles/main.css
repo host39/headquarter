@@ -1,0 +1,176 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/outfit";
+@import "@fontsource-variable/jetbrains-mono";
+
+/* The colors of docs/brand/colors/palette.css. `light-dark()` follows `color-scheme`. */
+:root {
+  color-scheme: light dark;
+  --canvas: light-dark(#f7f5f0, #1a232b);
+  --sidebar: light-dark(#efece5, #151d24);
+  --surface: light-dark(#ffffff, #23303a);
+  --raised: light-dark(#fafbfc, #1f2b34);
+  --line: light-dark(#dce3e8, #33424e);
+  --divider: light-dark(#eef1f3, #2c3a45);
+  --track: light-dark(#e6eaed, #3a4a56);
+  --control: light-dark(#b8c2ca, #4a5b68);
+  --fg: light-dark(#23303a, #f7f5f0);
+  --muted: light-dark(#5b6670, #a3adb6);
+  --accent: light-dark(#3d6782, #8db4cc);
+  --accent-hover: light-dark(#2f5269, #a9c8da);
+  --accent-tint: light-dark(#e1eaf0, #2c4353);
+  --on-accent: light-dark(#ffffff, #1a232b);
+  --ember: light-dark(#a84e32, #e07a5f);
+  --up: light-dark(#3f7a5b, #6fa287);
+  --up-fg: light-dark(#2f5f45, #9cc9b0);
+  --up-tint: light-dark(#e8f1ec, #263f36);
+  --degraded: light-dark(#8a5a0b, #e3b25a);
+  --degraded-fg: light-dark(#7a4f08, #e9c17a);
+  --degraded-tint: light-dark(#f6eedd, #453a24);
+  --down: light-dark(#b42318, #ff8a80);
+  --down-fg: light-dark(#a11f15, #ffa39b);
+  --down-tint: light-dark(#fbeae8, #4a2c2e);
+  --refused-fg: light-dark(#a84e32, #f0a08a);
+  --refused-tint: light-dark(#f8ebe6, #46322e);
+  --neutral-fg: light-dark(#4d5862, #bcc5cc);
+  --neutral-tint: light-dark(#eef1f3, #2f3d48);
+  --row: 0.75rem;
+}
+
+[data-accent="teal"] {
+  --accent: light-dark(#2e6f68, #7fc4bb);
+  --accent-hover: light-dark(#235750, #9dd4cc);
+  --accent-tint: light-dark(#dfeeec, #24463f);
+}
+[data-accent="green"] {
+  --accent: light-dark(#3f7a5b, #8cc4a5);
+  --accent-hover: light-dark(#30604a, #a8d4bb);
+  --accent-tint: light-dark(#e2efe8, #274538);
+}
+[data-accent="plum"] {
+  --accent: light-dark(#6d4c7d, #c3a2d4);
+  --accent-hover: light-dark(#573b64, #d3b9e0);
+  --accent-tint: light-dark(#ede5f1, #41334d);
+}
+[data-accent="rust"] {
+  --accent: light-dark(#9a4f2e, #e5a283);
+  --accent-hover: light-dark(#7c3e23, #edb99f);
+  --accent-tint: light-dark(#f6e8e1, #4b352b);
+}
+[data-accent="graphite"] {
+  --accent: light-dark(#4d5862, #b8c2ca);
+  --accent-hover: light-dark(#3a434b, #ced5da);
+  --accent-tint: light-dark(#e5e9ec, #394752);
+}
+[data-density="compact"] {
+  --row: 0.375rem;
+}
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-sidebar: var(--sidebar);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-divider: var(--divider);
+  --color-track: var(--track);
+  --color-control: var(--control);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-tint: var(--accent-tint);
+  --color-on-accent: var(--on-accent);
+  --color-ember: var(--ember);
+  --color-up: var(--up);
+  --color-up-fg: var(--up-fg);
+  --color-up-tint: var(--up-tint);
+  --color-degraded: var(--degraded);
+  --color-degraded-fg: var(--degraded-fg);
+  --color-degraded-tint: var(--degraded-tint);
+  --color-down: var(--down);
+  --color-down-fg: var(--down-fg);
+  --color-down-tint: var(--down-tint);
+  --color-refused-fg: var(--refused-fg);
+  --color-refused-tint: var(--refused-tint);
+  --color-neutral-fg: var(--neutral-fg);
+  --color-neutral-tint: var(--neutral-tint);
+  --font-sans: "Inter Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-heading: "Outfit Variable", "Inter Variable", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+}
+
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    @apply m-0 bg-canvas font-sans text-sm text-fg antialiased;
+  }
+  button:not(:disabled),
+  summary,
+  label:has(input:not(:disabled)) {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0s !important;
+      transition-duration: 0s !important;
+    }
+  }
+}
+
+@utility card {
+  @apply rounded-xl border border-line bg-surface;
+}
+@utility card-header {
+  @apply flex min-h-14 flex-wrap items-center gap-x-3 gap-y-2 border-b border-divider px-4 py-2.5;
+}
+@utility page-heading {
+  @apply font-heading text-2xl font-semibold tracking-tight md:text-[28px] md:leading-9;
+}
+@utility section-heading {
+  @apply font-heading text-base font-semibold;
+}
+@utility control {
+  @apply h-11 w-full min-w-0 rounded-lg border border-control bg-surface px-3 text-sm text-fg disabled:opacity-60 md:h-9;
+}
+@utility field-label {
+  @apply text-[13px] font-medium;
+}
+@utility icon-button {
+  @apply inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-base hover:bg-neutral-tint md:size-8;
+}
+@utility text-link {
+  @apply text-accent underline underline-offset-2 hover:text-accent-hover;
+}
+@utility list-row {
+  @apply flex items-center gap-3 border-b border-divider py-(--row) last:border-b-0;
+}
+@utility menu-item {
+  @apply flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left hover:bg-neutral-tint focus:bg-neutral-tint focus:outline-none md:min-h-9;
+}
+@utility popover {
+  @apply fixed inset-auto m-0 max-h-80 overflow-y-auto rounded-xl border border-line bg-surface p-1.5 text-fg shadow-lg;
+}
+@utility device-tile {
+  @apply inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-neutral-tint text-base;
+}
+@utility data-table {
+  @apply w-full border-collapse text-left text-[13px];
+  & th {
+    @apply h-9 border-b border-line px-2 text-xs font-medium whitespace-nowrap text-muted first:pl-4 last:pr-4;
+  }
+  & td {
+    @apply border-b border-divider px-2 py-(--row) first:pl-4 last:pr-4;
+  }
+  & tbody:last-child tr:last-child td {
+    @apply border-b-0;
+  }
+}

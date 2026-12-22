@@ -36,6 +36,9 @@ before=$(sha256sum .env)
 
 docker compose up -d --wait
 curl --fail -sS --retry 15 --retry-all-errors --retry-delay 2 "$api/health/ready" >/dev/null
+# To a file: `grep -q` on a pipe would close it early.
+curl --fail -sS "$api/devices" >"$work/page"
+grep -q '<div id="root">' "$work/page" || { echo "the image does not serve the web app" >&2; exit 1; }
 
 password=$(head -c 24 /dev/urandom | base64)
 token=$(printf '%s\n' "$password" | docker compose run --rm --no-deps -T api admin admin)

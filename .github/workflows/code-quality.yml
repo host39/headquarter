@@ -89,6 +89,14 @@ jobs:
         if: needs.scope.outputs.ts == 'true'
         run: pnpm type-check
 
+      - name: Run TypeScript tests
+        if: needs.scope.outputs.ts == 'true'
+        run: pnpm test
+
+      - name: Build the web app
+        if: needs.scope.outputs.ts == 'true'
+        run: pnpm --filter @headquarter/web build
+
   # Everything that needs Rust or Postgres.
   rust:
     name: Rust and Postgres

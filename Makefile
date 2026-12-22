@@ -1,4 +1,4 @@
-.PHONY: help install update update-latest setup dev run-api migrate seed migrations contracts test audit check build clean
+.PHONY: help install update update-latest setup dev dev-api dev-web run-api migrate seed migrations contracts test audit check build clean
 
 .DEFAULT_GOAL := help
 
@@ -12,7 +12,9 @@ help:
 	@echo "  update         Update dependencies within semver ranges"
 	@echo "  update-latest  Update pnpm dependencies to latest stable (Cargo: see README)"
 	@echo "  setup          Install, copy env, start Postgres, migrate, seed"
-	@echo "  dev            Start Postgres, then run the API (:3000)"
+	@echo "  dev            Start Postgres, then run the API (:3000) and the web app (:4000)"
+	@echo "  dev-api        Start Postgres, then run the API"
+	@echo "  dev-web        Run the web app"
 	@echo "  migrate        Apply migrations + readonly grants"
 	@echo "  seed           Apply local SQL seed files"
 	@echo "  migrations     Scaffold a migration pair (name=<name>)"
@@ -20,7 +22,7 @@ help:
 	@echo "  test           Rust and TypeScript unit tests"
 	@echo "  audit          Dependency advisories, licenses, and sources (needs cargo-deny and the network)"
 	@echo "  check          Format, lint, type-check, test, and check dependency boundaries"
-	@echo "  build          Release API binaries"
+	@echo "  build          Release API binaries and the web app"
 	@echo "  clean          Wipe build output, dependencies, and the database volume"
 
 install:
@@ -43,7 +45,14 @@ setup: install
 
 dev:
 	pnpm db:start
+	$(MAKE) --no-print-directory -j2 run-api dev-web
+
+dev-api:
+	pnpm db:start
 	$(MAKE) --no-print-directory run-api
+
+dev-web:
+	pnpm --filter @headquarter/web dev
 
 run-api:
 	bash scripts/dev-api.sh
@@ -83,6 +92,7 @@ audit:
 
 build:
 	cargo build --release -p headquarter-api -p headquarter-database
+	pnpm --filter @headquarter/web build
 
 clean:
 	docker compose down -v

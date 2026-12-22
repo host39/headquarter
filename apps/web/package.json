@@ -1,0 +1,43 @@
+{
+  "name": "@headquarter/web",
+  "version": "0.0.0",
+  "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "rsbuild dev --port 4000",
+    "build": "rsbuild build",
+    "preview": "rsbuild preview --port 4000",
+    "check": "pnpm type-check && biome check .",
+    "check:fix": "biome check --write .",
+    "type-check": "tsc --noEmit",
+    "test": "rstest run",
+    "format": "biome format --write ."
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.2.0",
+    "@fontsource-variable/jetbrains-mono": "^5.2.0",
+    "@fontsource-variable/outfit": "^5.2.0",
+    "@headquarter/contracts": "workspace:*",
+    "@rsauth/contracts": "github:atb00ker/rsauth#a9a58dbf7df49645a9029dc4f34cbd503c69746e&path:packages/contracts",
+    "@serenity-kit/opaque": "^1.1.0",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@tanstack/react-query": "^5.108.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-icons": "^5.7.0",
+    "react-router-dom": "^7.18.7",
+    "tailwindcss": "^4.3.5",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "catalog:",
+    "@rsbuild/core": "^2.3.8",
+    "@rsbuild/plugin-react": "^2.1.1",
+    "@rstest/core": "^0.12.6",
+    "@types/node": "catalog:",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "catalog:"
+  }
+}

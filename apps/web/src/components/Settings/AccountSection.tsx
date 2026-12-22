@@ -1,0 +1,169 @@
+import { useQuery } from "@tanstack/react-query";
+import { describe } from "@web/api/client";
+import { changeName, changePassword, endSession, fetchSessions } from "@web/auth/account";
+import { ROLES, useUser } from "@web/auth/session";
+import { Button } from "@web/components/Button/Button";
+import { Card, Fact } from "@web/components/Card/Card";
+import { Dialog } from "@web/components/Dialog/Dialog";
+import { Field } from "@web/components/Form/Controls";
+import { Problem } from "@web/components/Form/Problem";
+import { Pill } from "@web/components/Pill";
+import { notify } from "@web/components/Shell/Notices";
+import { Loaded } from "@web/components/Suspense/Loaded";
+import { useChange } from "@web/hooks/useChange";
+import { ago } from "@web/lib/time";
+import { type FC, useState } from "react";
+
+export const AccountSection: FC = () => {
+  const user = useUser();
+  const [editing, setEditing] = useState<"name" | "password">();
+  const sessions = useQuery({ queryKey: ["sessions"], queryFn: fetchSessions });
+  const end = useChange(endSession, ["sessions"]);
+  const close = () => setEditing(undefined);
+  return (
+    <>
+      <Card
+        title="Account"
+        padded
+        className="max-w-2xl"
+        actions={
+          <>
+            <Button small onClick={() => setEditing("name")}>
+              Change Name
+            </Button>
+            <Button small onClick={() => setEditing("password")}>
+              Change Password
+            </Button>
+          </>
+        }
+      >
+        <Fact name="Name">{user.displayName || "None"}</Fact>
+        <Fact name="Username">{user.username}</Fact>
+        <Fact name="Role">{ROLES[user.role]}</Fact>
+      </Card>
+      <Card title="Signed In On" padded className="max-w-2xl">
+        <Loaded of={sessions}>
+          <ul>
+            {sessions.data?.map((session) => (
+              <li key={session.id} className="list-row">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium" title={session.userAgent}>
+                    {browserName(session.userAgent)}
+                  </span>
+                  <span className="block text-[13px] text-muted">
+                    {[session.ip, `Active ${ago(session.lastUsedAt)}`].filter(Boolean).join(" · ")}
+                  </span>
+                </span>
+                {session.current ? (
+                  <Pill tone="up">This Browser</Pill>
+                ) : (
+                  <Button small disabled={end.isPending} onClick={() => end.mutate(session.id)}>
+                    Sign Out
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </Loaded>
+      </Card>
+      {editing === "name" && <NameDialog name={user.displayName ?? ""} onClose={close} />}
+      {editing === "password" && <PasswordDialog onClose={close} />}
+    </>
+  );
+};
+
+/** `Firefox On Linux`, as far as the browser says. */
+function browserName(agent: string): string {
+  if (!agent) return "Unknown";
+  const browser = [
+    ["Edg/", "Edge"],
+    ["Firefox/", "Firefox"],
+    ["Chrome/", "Chrome"],
+    ["Safari/", "Safari"],
+  ].find(([mark = ""]) => agent.includes(mark))?.[1];
+  const system = ["Android", "iPhone", "iPad", "Windows", "Mac", "Linux"].find((name) =>
+    agent.includes(name)
+  );
+  if (!browser) return agent;
+  return system ? `${browser} On ${system}` : browser;
+}
+
+const NameDialog: FC<{ name: string; onClose: () => void }> = ({ name, onClose }) => {
+  const [next, setNext] = useState(name);
+  const save = useChange(() => changeName(next), ["me", "people"], { quiet: true });
+  return (
+    <Dialog
+      title="Change Name"
+      onClose={onClose}
+      onSubmit={() => save.mutate(undefined, { onSuccess: onClose })}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant="primary" disabled={save.isPending}>
+            Save Changes
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <Field
+          label="Name"
+          value={next}
+          autoComplete="name"
+          required
+          onChange={(event) => setNext(event.currentTarget.value)}
+        />
+        <Problem text={save.error && describe(save.error)} />
+      </div>
+    </Dialog>
+  );
+};
+
+const PasswordDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const save = useChange(() => changePassword(current, next), ["sessions"], { quiet: true });
+  return (
+    <Dialog
+      title="Change Password"
+      onClose={onClose}
+      onSubmit={() =>
+        save.mutate(undefined, {
+          onSuccess: () => {
+            notify("Password Changed");
+            onClose();
+          },
+        })
+      }
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant="primary" disabled={save.isPending}>
+            Change Password
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <Field
+          label="Current Password"
+          type="password"
+          autoComplete="current-password"
+          required
+          value={current}
+          onChange={(event) => setCurrent(event.currentTarget.value)}
+        />
+        <Field
+          label="New Password (12 Characters Or More)"
+          type="password"
+          autoComplete="new-password"
+          minLength={12}
+          required
+          value={next}
+          onChange={(event) => setNext(event.currentTarget.value)}
+        />
+        <Problem text={save.error && describe(save.error)} />
+      </div>
+    </Dialog>
+  );
+};
