@@ -376,10 +376,10 @@ jobs:
           path: apps/agent-android/app/build/jniLibs
           merge-multiple: true
 
-      - name: Lint and build the APKs
+      - name: Build the APKs
         working-directory: apps/agent-android
         run: |
-          ./gradlew --no-daemon --stacktrace :app:lintRelease :app:assembleRelease
+          ./gradlew --no-daemon --stacktrace :app:assembleRelease
           ls -l app/build/outputs/apk/release
           {
             echo '| APK | Size |'
@@ -421,3 +421,14 @@ jobs:
           name: agent-android-apks
           path: apps/agent-android/app/build/outputs/apk/release/*.apk
           retention-days: 7
+
+      # Last, so that a finding does not hide what the emulator says.
+      - name: Run Android lint
+        if: ${{ !cancelled() }}
+        working-directory: apps/agent-android
+        run: |
+          ./gradlew --no-daemon :app:lintRelease || {
+            # Gradle's own output names only the first finding.
+            find app/build -name 'lint-results-release.txt' -exec cat {} +
+            exit 1
+          }
