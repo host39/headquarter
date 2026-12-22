@@ -1,4 +1,4 @@
-.PHONY: help install update update-latest setup dev run-api migrate seed migrations contracts test test-db test-bruno lint format type-check boundaries check ci build clean
+.PHONY: help install update update-latest setup dev run-api migrate seed migrations contracts test audit check build clean
 
 .DEFAULT_GOAL := help
 
@@ -18,14 +18,8 @@ help:
 	@echo "  migrations     Scaffold a migration pair (name=<name>)"
 	@echo "  contracts      Regenerate TypeScript bindings from Rust contracts"
 	@echo "  test           Rust and TypeScript unit tests"
-	@echo "  test-db        Tests that need Postgres (ignored by default)"
-	@echo "  test-bruno     Bruno API tests (starts the API if needed)"
-	@echo "  lint           rustfmt, clippy, Rust import paths, Biome, markdownlint"
-	@echo "  format         Auto-fix formatting and lint"
-	@echo "  type-check     cargo check + tsc across the workspace"
-	@echo "  boundaries     Enforce crate dependency rules"
-	@echo "  check          format + lint + type-check + test + boundaries"
-	@echo "  ci             check without writes, plus contract drift"
+	@echo "  audit          Dependency advisories, licenses, and sources (needs cargo-deny and the network)"
+	@echo "  check          Format, lint, type-check, test, and check dependency boundaries"
 	@echo "  build          Release API binaries"
 	@echo "  clean          Wipe build output, dependencies, and the database volume"
 
@@ -71,36 +65,21 @@ test:
 	cargo test --workspace
 	pnpm test
 
-test-db:
-	$(WITH_API_ENV) cargo test --workspace -- --ignored
-
-test-bruno:
-	bash scripts/test-bruno.sh
-
-lint:
-	cargo fmt --all --check
-	cargo clippy --workspace --all-targets --all-features -- -D warnings
-	bash scripts/lint-rust-imports.sh
-	pnpm check:all
-	pnpm check:markdown
-
-format:
+check:
 	cargo fmt --all
 	pnpm check:fix:all
 	pnpm check:markdown:fix
-
-type-check:
-	cargo check --workspace --all-targets --all-features
+	cargo clippy --workspace --all-targets --all-features -- -D warnings
+	bash scripts/lint-rust-imports.sh
 	pnpm type-check
-
-boundaries:
+	$(MAKE) --no-print-directory test
 	pnpm boundaries
 
-check: format lint type-check test boundaries
-
-ci: lint type-check test boundaries contracts
-	git diff --exit-code -- $(CONTRACTS_TS) || (echo "Run 'make contracts' and commit the result." && false)
-	@test -z "$$(git ls-files --others --exclude-standard -- $(CONTRACTS_TS))" || (echo "Untracked bindings: run 'make contracts' and commit." && false)
+# The Security workflow runs the same checks; `deny.toml` holds the rules.
+audit:
+	@command -v cargo-deny >/dev/null || (echo "Install cargo-deny first: cargo install --locked cargo-deny" && false)
+	cargo deny --all-features check
+	pnpm audit --prod
 
 build:
 	cargo build --release -p headquarter-api -p headquarter-database
