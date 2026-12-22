@@ -105,13 +105,18 @@ internal class Phone(private val main: Main) {
             val seconds = if (id == R.id.hour) HOUR else null
             setPolicy("interval", seconds ?: JSONObject.NULL) {
                 if (seconds == null && asked >= HOUR) {
-                    explanation.showText(main.getString(R.string.hub_slower, asked / 60))
+                    explanation.showText(minutes(asked))
                     showCadence(asked, 0)
                 } else {
                     refresh()
                 }
             }
         }
+    }
+
+    private fun minutes(seconds: Long): String {
+        val minutes = (seconds / 60).toInt()
+        return main.resources.getQuantityString(R.plurals.hub_slower, minutes, minutes)
     }
 
     private fun showFields(policy: JSONObject) {

@@ -43,7 +43,6 @@
             <EditText
                 android:id="@+id/address"
                 style="@style/Input"
-                android:hint="@string/portal_hint"
                 android:importantForAutofill="no"
                 android:inputType="textUri" />
 

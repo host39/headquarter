@@ -43,18 +43,35 @@ control() {
 
 fail() {
   printf '%s\n%s\n' "$1" "$2" >&2
-  adb logcat -d -s Headquarter AndroidRuntime >&2 || true
+  adb logcat -d -s Headquarter AndroidRuntime:E >&2 || true
   picture failed || true
   exit 1
 }
 
-picture() { timeout 60 adb exec-out screencap -p > "$pictures/$1.png"; }
+# Saves the screen, and prints its texts and controls with their places.
+picture() {
+  timeout 60 adb exec-out screencap -p > "$pictures/$1.png"
+  echo "== $1"
+  read_screen && python3 -I - <<'PYTHON'
+import xml.etree.ElementTree as ET
+
+for node in ET.parse("ui.xml").iter("node"):
+    name = node.get("text") or node.get("content-desc")
+    if name:
+        on = " on" if node.get("checked") == "true" else ""
+        print(f"{node.get('bounds')} {node.get('class').split('.')[-1]} {name}{on}")
+PYTHON
+}
+
+read_screen() {
+  timeout 60 adb shell uiautomator dump /data/local/tmp/ui.xml > /dev/null 2>&1 &&
+    timeout 30 adb exec-out cat /data/local/tmp/ui.xml > ui.xml
+}
 
 # The middle of what the screen shows as text or as a control's description, the last one when
 # several match.
 find_text() {
-  timeout 60 adb shell uiautomator dump /data/local/tmp/ui.xml > /dev/null 2>&1 || return 1
-  timeout 30 adb exec-out cat /data/local/tmp/ui.xml > ui.xml
+  read_screen || return 1
   python3 -I - "$1" <<'PYTHON'
 import re, sys
 import xml.etree.ElementTree as ET
@@ -152,8 +169,6 @@ listening "$accepting"
 listening "$portal"
 
 control policy-set --arg '{"fields":null,"read_only":null}' > /dev/null
-adb shell wm size 1080x2340
-adb shell wm density 420
 adb shell settings put global device_name Pixel
 
 # The code's link fills the form in; nothing happens before the button is pressed.
