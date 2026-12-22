@@ -13,7 +13,9 @@ const VARIANT_CLASSES = {
 };
 
 function classes({ variant = "secondary", small }: Look, className = ""): string {
-  const size = small ? "h-11 px-3 text-[13px] md:h-[30px] md:px-2.5" : "h-11 px-4 text-sm md:h-9";
+  const size = small
+    ? "h-11 px-3 text-sm md:h-[30px] md:px-2.5 md:text-[13px]"
+    : "h-11 px-4 text-sm md:h-9";
   return `inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${size} ${VARIANT_CLASSES[variant]} ${className}`;
 }
 

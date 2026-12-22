@@ -243,7 +243,7 @@ const Waiting: FC<{ device: DeviceDto; keys: boolean }> = ({ device, keys }) => 
         <h2 className="font-medium">{device.name} Is Waiting For Approval</h2>
         <p className="text-[13px] text-muted">{facts.filter(Boolean).join(" · ")}</p>
       </div>
-      <div className="flex gap-2">
+      <div className="flex gap-2 max-md:w-full">
         <Approval device={device} keys={keys} />
       </div>
     </section>

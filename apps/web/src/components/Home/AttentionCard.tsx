@@ -24,12 +24,18 @@ export const AnswerChange: FC<{ command: string }> = ({ command }) => {
   );
   return (
     <>
-      <Button small disabled={answer.isPending} onClick={() => answer.mutate("decline")}>
+      <Button
+        small
+        className="max-md:flex-1"
+        disabled={answer.isPending}
+        onClick={() => answer.mutate("decline")}
+      >
         Decline
       </Button>
       <Button
         small
         variant="primary"
+        className="max-md:flex-1"
         disabled={answer.isPending}
         onClick={() => answer.mutate("approve")}
       >
@@ -54,6 +60,7 @@ type RowProps = { item: Attention; report: TelemetryDto | undefined; first: bool
 const Row: FC<RowProps> = ({ item, report, first }) => {
   const personName = usePersonName();
   const { device } = item;
+  const tab = item.what === "failed" ? "activity" : undefined;
   const [pill, text, actions]: [ReactNode, string, ReactNode] = (() => {
     switch (item.what) {
       case "pending":
@@ -94,7 +101,7 @@ const Row: FC<RowProps> = ({ item, report, first }) => {
             Failed
           </Pill>,
           `${item.text} did not apply.`,
-          <View key="actions" device={device} tab="activity">
+          <View key="actions" device={device} tab={tab}>
             Review
           </View>,
         ];
@@ -111,18 +118,23 @@ const Row: FC<RowProps> = ({ item, report, first }) => {
     }
   })();
   return (
-    <li className="flex flex-wrap items-center gap-3 border-b border-divider px-4 py-(--row) last:border-b-0">
+    <li className="relative flex flex-wrap items-center gap-3 border-b border-divider px-4 py-(--row) last:border-b-0">
       <DeviceIcon device={device} report={report} />
       <div className="min-w-48 flex-1">
-        <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <Link data-row to={devicePath(device.id)} className="font-medium hover:text-accent">
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 max-md:justify-between">
+          {/* On phones the whole row opens the device, so it needs no button for that. */}
+          <Link
+            data-row
+            to={devicePath(device.id, tab)}
+            className="font-medium hover:text-accent max-md:after:absolute max-md:after:inset-0"
+          >
             {device.name}
           </Link>
           {pill}
         </p>
         <p className="text-[13px] break-words text-muted">{text}</p>
       </div>
-      <div className="flex gap-1.5">{actions}</div>
+      <div className="relative flex gap-2 max-md:w-full max-md:has-[a]:hidden">{actions}</div>
     </li>
   );
 };

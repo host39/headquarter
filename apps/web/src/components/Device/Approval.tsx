@@ -37,10 +37,15 @@ export const Approval: FC<ApprovalProps> = ({ device, keys = false }) => {
   const { details } = device;
   return (
     <>
-      <Button small onClick={() => setAsking("reject")}>
+      <Button small className="max-md:flex-1" onClick={() => setAsking("reject")}>
         Reject
       </Button>
-      <Button small variant="primary" onClick={() => setAsking("approve")}>
+      <Button
+        small
+        variant="primary"
+        className="max-md:flex-1"
+        onClick={() => setAsking("approve")}
+      >
         Approve
       </Button>
       {asking === "approve" && (
