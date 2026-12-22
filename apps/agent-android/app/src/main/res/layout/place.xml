@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     style="@style/Text"
     android:layout_width="0dp"
     android:layout_height="match_parent"
@@ -11,4 +12,5 @@
     android:paddingVertical="8dp"
     android:textColor="@color/place"
     android:textFontWeight="500"
-    android:textSize="11sp" />
+    android:textSize="11sp"
+    tools:ignore="Overdraw" />

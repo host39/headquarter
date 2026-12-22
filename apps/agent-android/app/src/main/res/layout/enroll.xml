@@ -38,7 +38,6 @@
         <EditText
             android:id="@+id/hub"
             style="@style/Input"
-            android:hint="@string/hub_hint"
             android:importantForAutofill="no"
             android:inputType="textUri" />
 
@@ -57,7 +56,6 @@
                 style="@style/Input"
                 android:layout_width="0dp"
                 android:layout_weight="1"
-                android:hint="@string/token_hint"
                 android:importantForAutofill="no"
                 android:inputType="textVisiblePassword" />
 
