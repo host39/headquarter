@@ -164,6 +164,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | `apps/api` | `headquarter-api` | axum HTTP server, composition root, OpenAPI routes, and the `server` commands: migrate, release import, first administrator and session |
 | `apps/web` | `@headquarter/web` | The web portal (React, Rsbuild, Tailwind): home, devices, apps, activity, logs and settings, and the signed-out page with the public apps; the API serves its build (`WEB_DIR`) |
 | `apps/agent` | `headquarter-agent` | The device agent ([README](./apps/agent/README.md)): enrollment, identity, the hub connection, scheduling, the consent filter, capability modules behind Cargo features |
+| `apps/agent-android` | `headquarter-agent-android` | The device agent for Android, an app without screens ([ADR-013](./docs/adr/013-android-agent-without-ui.md)) |
 | `apps/mcp` | `headquarter-mcp` | The MCP server for AI clients ([docs/mcp.md](./docs/mcp.md)): device, telemetry and command tools over stdio, or hosted over HTTP with its own OAuth sign-in, on the API with each person's own session; optional, a separate process outside the hub's image |
 | `packages/core` | `headquarter-core` | Domain entities, services, ports, shared errors and types |
 | `packages/database` | `headquarter-database` | Postgres pool, env, migrations, seed, sqlx repositories |
