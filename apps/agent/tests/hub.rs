@@ -533,16 +533,18 @@ fn phone_runs_report_and_keep_samples_while_the_hub_is_away() {
     assert!(headquarter_agent::identity::Identity::load(key).is_err());
 
     // Pending: the run polls and ends without reporting.
-    assert!(cycle(&config).is_ok());
+    let run = cycle(&config).expect("pending run");
+    assert_eq!(run.state, Some(State::Pending));
     assert!(hub.repository.readings(id).is_empty());
 
     hub.block_on(hub.devices.approve(&hub.admin, id))
         .expect("approved");
     // The first run after approval learns the owner policy; the next reports.
     cycle(&config).expect("settings run");
-    let interval = cycle(&config).expect("report run");
+    let run = cycle(&config).expect("report run");
+    assert_eq!(run.state, Some(State::Active));
     assert_eq!(
-        interval,
+        run.interval,
         Duration::from_secs(u64::from(hub.device(id).interval))
     );
     assert!(hub.repository.readings(id).contains_key(&FieldId::Uptime));

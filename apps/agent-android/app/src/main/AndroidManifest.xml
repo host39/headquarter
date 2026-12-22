@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The Headquarter agent (ADR-013): no activity, no dangerous permission. A persisted periodic
-     job reports; a content provider only adb can call enrolls and changes the device policy. -->
+<!-- The Headquarter app (ADR-013, ADR-015): no dangerous permission. A persisted periodic job
+     reports; the window enrolls the phone, changes the device policy and shows the portal, and a
+     content provider does the first two for adb. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
@@ -20,8 +21,32 @@
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/extraction"
-        android:label="Headquarter"
-        tools:ignore="MissingApplicationIcon">
+        android:icon="@mipmap/launcher"
+        android:label="@string/app"
+        android:networkSecurityConfig="@xml/network"
+        android:supportsRtl="true"
+        android:theme="@style/App">
+
+        <activity
+            android:name=".Main"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- The enrollment code of the portal. It only fills the form in. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="enroll"
+                    android:scheme="headquarter" />
+            </intent-filter>
+        </activity>
 
         <service
             android:name=".ReportJob"

@@ -3,13 +3,15 @@ import { describe } from "@web/api/client";
 import { createToken } from "@web/api/devices";
 import { useUser } from "@web/auth/session";
 import { Button } from "@web/components/Button/Button";
+import { QrCode } from "@web/components/Device/QrCode";
 import { Dialog } from "@web/components/Dialog/Dialog";
 import { Field, Segmented, Select, Setting, Switch } from "@web/components/Form/Controls";
 import { CopyText } from "@web/components/Form/CopyText";
 import { Problem } from "@web/components/Form/Problem";
 import { usePeople, usePersonName } from "@web/hooks/data";
 import { useChange } from "@web/hooks/useChange";
-import { PLATFORMS } from "@web/lib/devices";
+import { PHONE_GUIDE, PLATFORMS } from "@web/lib/devices";
+import { phoneCode } from "@web/lib/phone";
 import { type FC, useState } from "react";
 
 const EXPIRIES: [TokenExpiry, string][] = [
@@ -29,8 +31,7 @@ const GUIDES: Record<DevicePlatform, { command: string; guide: string }> = {
   },
   android: {
     command: "",
-    guide:
-      "https://github.com/host39/headquarter/blob/main/apps/agent-android/README.md#enroll-a-phone",
+    guide: PHONE_GUIDE,
   },
 };
 
@@ -61,6 +62,15 @@ export const TokenDialog: FC<TokenDialogProps> = ({ token, name, platform, onClo
     >
       <div className="flex flex-col gap-4">
         <CopyText label="Token (Shown Once)" text={token} />
+        {platform === "android" && (
+          <div className="flex flex-col items-center gap-3">
+            <QrCode label="Enrollment Code" text={phoneCode(window.location.origin, token)} />
+            <p className="text-[13px] text-muted">
+              Scan the code with the phone's camera, or type the hub address and this token into the
+              Headquarter app on the phone.
+            </p>
+          </div>
+        )}
         {command && (
           <>
             <CopyText label="Command" text={command} />

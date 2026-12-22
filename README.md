@@ -83,7 +83,7 @@ A homelab grows fast. Services end up scattered across ports, hosts, and bookmar
                                        channels
 ```
 
-The hub API is Rust (axum) on PostgreSQL, from the shared template. The device agent is Rust too: one static binary per CPU architecture for servers and routers ([ADR-007](docs/adr/007-agent-language-and-footprint.md)). The web portal is React, served by the API; phone and desktop clients come later.
+The hub API is Rust (axum) on PostgreSQL, from the shared template. The device agent is Rust too: one static binary per CPU architecture for servers and routers ([ADR-007](docs/adr/007-agent-language-and-footprint.md)). The web portal is React, served by the API. The Android app is the agent of a phone and shows the portal ([ADR-015](docs/adr/015-android-app-screens.md)); other phone and desktop clients come later.
 
 ## Security Considerations
 
@@ -114,7 +114,7 @@ Headquarter will have control over the Docker socket, which is effectively root 
 
 ## Development
 
-Headquarter started from [Rust Initialization](https://github.com/atb00ker/template-rust-init): a Rust (axum) API on PostgreSQL with a clean, domain-driven structure. It has the administration API, the web portal and the device agents; phone and desktop clients come later. Shared agent rules and skills live in [DotMCP](https://github.com/atb00ker/dotmcp/blob/main/development/CLAUDE.md).
+Headquarter started from [Rust Initialization](https://github.com/atb00ker/template-rust-init): a Rust (axum) API on PostgreSQL with a clean, domain-driven structure. It has the administration API, the web portal, the device agents and the Android app; other phone and desktop clients come later. Shared agent rules and skills live in [DotMCP](https://github.com/atb00ker/dotmcp/blob/main/development/CLAUDE.md).
 
 ### Prerequisites
 
@@ -164,7 +164,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | `apps/api` | `headquarter-api` | axum HTTP server, composition root, OpenAPI routes, and the `server` commands: migrate, release import, first administrator and session |
 | `apps/web` | `@headquarter/web` | The web portal (React, Rsbuild, Tailwind): home, devices, apps, activity, logs and settings, and the signed-out page with the public apps; the API serves its build (`WEB_DIR`) |
 | `apps/agent` | `headquarter-agent` | The device agent ([README](./apps/agent/README.md)): enrollment, identity, the hub connection, scheduling, the consent filter, capability modules behind Cargo features |
-| `apps/agent-android` | `headquarter-agent-android` | The device agent for Android, an app without screens ([ADR-013](./docs/adr/013-android-agent-without-ui.md)) |
+| `apps/agent-android` | `headquarter-agent-android` | The Android app: the device agent of a phone, its screens and the portal ([ADR-013](./docs/adr/013-android-agent-without-ui.md), [ADR-015](./docs/adr/015-android-app-screens.md)) |
 | `apps/mcp` | `headquarter-mcp` | The MCP server for AI clients ([docs/mcp.md](./docs/mcp.md)): device, telemetry and command tools over stdio, or hosted over HTTP with its own OAuth sign-in, on the API with each person's own session; optional, a separate process outside the hub's image |
 | `packages/core` | `headquarter-core` | Domain entities, services, ports, shared errors and types |
 | `packages/database` | `headquarter-database` | Postgres pool, env, migrations, seed, sqlx repositories |

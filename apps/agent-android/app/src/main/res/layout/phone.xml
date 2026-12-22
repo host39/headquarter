@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="24dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/logo" />
+
+            <TextView
+                style="@style/Text.Heading"
+                android:layout_marginStart="10dp"
+                android:accessibilityHeading="false"
+                android:text="@string/app"
+                android:textSize="18sp" />
+        </LinearLayout>
+
+        <TextView
+            style="@style/Text.Heading"
+            android:layout_marginTop="16dp"
+            android:text="@string/this_phone" />
+
+        <TextView
+            android:id="@+id/subtitle"
+            style="@style/Text.Note" />
+
+        <LinearLayout style="@style/Card">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:baselineAligned="false"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/hub"
+                        style="@style/Text"
+                        android:textFontWeight="500" />
+
+                    <TextView
+                        android:id="@+id/reported"
+                        style="@style/Text.Note" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/state"
+                    style="@style/Text"
+                    android:layout_width="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:background="@drawable/chip"
+                    android:paddingHorizontal="10dp"
+                    android:paddingVertical="4dp"
+                    android:textFontWeight="500"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/explanation"
+                style="@style/Text.Note"
+                android:layout_marginTop="8dp"
+                android:textIsSelectable="true"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/again"
+                style="@style/Button.Primary"
+                android:layout_marginTop="12dp"
+                android:text="@string/enroll_again"
+                android:visibility="gone" />
+
+            <LinearLayout
+                android:id="@+id/controls"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="12dp"
+                android:baselineAligned="false"
+                android:orientation="horizontal">
+
+                <RadioGroup
+                    android:id="@+id/cadence"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@drawable/button"
+                    android:contentDescription="@string/cadence"
+                    android:orientation="horizontal"
+                    android:padding="1dp">
+
+                    <RadioButton
+                        android:id="@+id/quarter"
+                        style="@style/Segment"
+                        android:text="@string/quarter" />
+
+                    <RadioButton
+                        android:id="@+id/hour"
+                        style="@style/Segment"
+                        android:text="@string/hour" />
+                </RadioGroup>
+
+                <Button
+                    android:id="@+id/report"
+                    style="@style/Button"
+                    android:layout_marginStart="8dp"
+                    android:text="@string/report_now" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/battery"
+            style="@style/Card"
+            android:visibility="gone">
+
+            <TextView
+                style="@style/Text.Heading.Section"
+                android:text="@string/battery_title" />
+
+            <TextView
+                style="@style/Text.Note"
+                android:layout_marginTop="4dp"
+                android:text="@string/battery_note" />
+
+            <Button
+                android:id="@+id/unrestrict"
+                style="@style/Button"
+                android:layout_marginTop="12dp"
+                android:text="@string/battery_open" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/fields"
+            style="@style/Card"
+            android:divider="@drawable/divider"
+            android:showDividers="middle">
+
+            <TextView
+                style="@style/Text.Heading.Section"
+                android:paddingBottom="8dp"
+                android:text="@string/shares" />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

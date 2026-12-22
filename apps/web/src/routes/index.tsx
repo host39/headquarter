@@ -10,6 +10,7 @@ import ArchivedPage from "@web/routes/archived/page";
 import DevicePage from "@web/routes/device/page";
 import DevicesPage from "@web/routes/devices/page";
 import EnrollPage from "@web/routes/enroll/page";
+import EnrollPhonePage from "@web/routes/enroll-phone/page";
 import HomePage from "@web/routes/home/page";
 import LogsPage from "@web/routes/logs/page";
 import NotFoundPage from "@web/routes/not-found/page";
@@ -28,6 +29,7 @@ export function AppRouter() {
     <Routes>
       <Route path={path.signIn} element={<SignInPage />} />
       <Route path={path.enroll} element={<EnrollPage />} />
+      <Route path={path.enrollPhone} element={<EnrollPhonePage />} />
       <Route element={<RequireSession guest={<SignedOutPage />} />}>
         <Route element={<Shell />}>
           <Route path={path.home} element={<Start />} />

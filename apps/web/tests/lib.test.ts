@@ -4,6 +4,7 @@ import { ceiling, toLines, toPath } from "@web/lib/chart";
 import { toCsv } from "@web/lib/download";
 import { addresses, missing, valueText } from "@web/lib/fields";
 import { keyed, linesAround } from "@web/lib/logs";
+import { enrollLink, phoneCode, thisPhoneLink } from "@web/lib/phone";
 import { managedEntries } from "@web/lib/router";
 import { ago, duration, when } from "@web/lib/time";
 
@@ -133,4 +134,27 @@ test("router entries show the newest change, and first those that did not arrive
     ["nas.lab.home", true, undefined],
     ["wiki.lab.home", true, "3"],
   ]);
+});
+
+describe("phone", () => {
+  test("carries the token to the app outside of any request", () => {
+    const code = new URL(phoneCode("https://hq.lab.home:8443", "hq1.id.secret.pin"));
+    expect([code.pathname, code.search, code.hash]).toEqual([
+      "/enroll-phone",
+      "",
+      "#hq1.id.secret.pin",
+    ]);
+    const link = new URL(enrollLink("https://hq.lab.home:8443", "hq1.id.secret.pin"));
+    expect(link.protocol + link.host).toBe("headquarter:enroll");
+    expect(Object.fromEntries(link.searchParams)).toEqual({
+      hub: "hq.lab.home",
+      portal: "https://hq.lab.home:8443",
+      token: "hq1.id.secret.pin",
+    });
+  });
+
+  test("tells the app the places of its bar", () => {
+    const link = new URL(thisPhoneLink(["/devices", "/apps"]));
+    expect(link.searchParams.get("places")).toBe("/devices,/apps");
+  });
 });

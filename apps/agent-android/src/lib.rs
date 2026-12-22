@@ -6,13 +6,16 @@
 //! A request names its `method`:
 //!
 //! - `enroll`: writes the config with `hub` and redeems `token`.
-//! - `cycle`: one run of the periodic job; answers the report interval for the next.
+//! - `cycle`: one run of the periodic job; answers the report interval for the next and whether
+//!   the hub still waits for an administrator's approval.
 //! - `status`: the device id, key fingerprint, hub and settings, or that it is not enrolled.
-//! - `policy-get`: the device policy (the config's `fields`, `read_only` and `interval`) and what
-//!   it allows on this phone.
+//! - `policy-get`: the device policy (the config's `fields`, `read_only` and `interval`), what it
+//!   allows on this phone, every field the app reads (`supported`) and those the owner shares on
+//!   the hub (`shared`).
 //! - `policy-set`: changes those keys of the config; `null` sets a key back to its default.
 //!
-//! The answer is `{"ok": ...}` or `{"error": "..."}`. Calls run one at a time.
+//! The answer is `{"ok": ...}` or `{"error": "..."}`, with a `reason` where the app tells the
+//! person what to do about it ([`Problem`]). Calls run one at a time.
 //!
 //! [ADR-013]: https://github.com/host39/headquarter/blob/main/docs/adr/013-android-agent-without-ui.md
 
@@ -39,6 +42,43 @@ pub use crate::snapshot::{FIELDS, Snapshot};
 const CONFIG: &str = "config.json";
 /// The error of a call that needs an enrollment; the app stops its job on it.
 const NOT_ENROLLED: &str = "Not enrolled";
+
+/// Why a request failed.
+#[derive(Debug)]
+struct Problem {
+    message: String,
+    /// `unreachable` (no answer over TLS from the pinned hub) or `removed` (the hub refuses this
+    /// device, since an administrator rejected or revoked it).
+    reason: Option<&'static str>,
+}
+
+impl From<String> for Problem {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            reason: None,
+        }
+    }
+}
+
+impl From<&str> for Problem {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl From<Failure> for Problem {
+    fn from(failure: Failure) -> Self {
+        Self {
+            reason: match &failure {
+                Failure::Network(_) | Failure::Closed => Some("unreachable"),
+                Failure::Status { status: 403, .. } => Some("removed"),
+                _ => None,
+            },
+            message: failure.to_string(),
+        }
+    }
+}
 /// The config keys `policy-set` may change.
 const POLICY: &[&str] = &["fields", "read_only", "interval"];
 
@@ -83,23 +123,27 @@ pub fn call(request: &[u8]) -> Vec<u8> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let answer = serde_json::from_slice::<Request>(request)
-        .map_err(|error| format!("The request is invalid: {error}"))
+        .map_err(|error| format!("The request is invalid: {error}").into())
         .and_then(Request::run);
     let body = match answer {
         Ok(value) => json!({ "ok": value }),
-        Err(error) => json!({ "error": error }),
+        Err(Problem {
+            message,
+            reason: None,
+        }) => json!({ "error": message }),
+        Err(Problem { message, reason }) => json!({ "error": message, "reason": reason }),
     };
     serde_json::to_vec(&body).unwrap_or_default()
 }
 
 impl Request {
-    fn run(self) -> Result<Value, String> {
+    fn run(self) -> Result<Value, Problem> {
         match self.method {
             Method::Enroll => self.enroll(),
             Method::Cycle => self.cycle(),
-            Method::Status => self.status(),
-            Method::PolicyGet => self.policy(),
-            Method::PolicySet => self.set_policy(),
+            Method::Status => Ok(self.status()?),
+            Method::PolicyGet => Ok(self.policy()?),
+            Method::PolicySet => Ok(self.set_policy()?),
         }
     }
 
@@ -158,7 +202,7 @@ impl Request {
         }
     }
 
-    fn enroll(&self) -> Result<Value, String> {
+    fn enroll(&self) -> Result<Value, Problem> {
         let hub = self.hub.clone().ok_or("Enroll needs the hub address")?;
         let token: Token = self
             .token
@@ -171,8 +215,7 @@ impl Request {
         json.insert("hub".to_owned(), Value::String(hub));
         json.insert("state".to_owned(), json!(self.state));
         let config = self.write_config(json)?;
-        let enrolled =
-            enroll(&config, &mut self.modules(), token).map_err(|error| error.to_string())?;
+        let enrolled = enroll(&config, &mut self.modules(), token)?;
         Ok(json!({
             "device": enrolled.device,
             "fingerprint": fingerprint(&config)?,
@@ -181,18 +224,18 @@ impl Request {
         }))
     }
 
-    fn cycle(&self) -> Result<Value, String> {
+    fn cycle(&self) -> Result<Value, Problem> {
         let config = self.config()?;
         let mut agent =
             match Agent::start(config, self.modules(), Timing::default(), Keys::builtin()) {
-                Err(Failure::NotEnrolled) => return Err(NOT_ENROLLED.to_owned()),
-                other => other.map_err(|error| error.to_string())?,
+                Err(Failure::NotEnrolled) => return Err(NOT_ENROLLED.into()),
+                other => other?,
             };
         if let Some(background) = self.background {
             agent.set_background(background);
         }
-        let interval = agent.cycle().map_err(|error| error.to_string())?;
-        Ok(json!({ "interval": interval.as_secs() }))
+        let run = agent.cycle()?;
+        Ok(json!({ "interval": run.interval.as_secs(), "state": run.state }))
     }
 
     fn status(&self) -> Result<Value, String> {
@@ -216,7 +259,13 @@ impl Request {
 
     fn policy(&self) -> Result<Value, String> {
         let config = self.config()?;
+        let saved = config
+            .store()
+            .and_then(|store| store.load())
+            .map_err(|error| error.to_string())?;
         Ok(json!({
+            "supported": FIELDS,
+            "shared": saved.map(|saved| saved.settings.policy.fields).unwrap_or_default(),
             "fields": config.fields,
             "read_only": config.read_only,
             "interval": config.interval,
@@ -318,6 +367,8 @@ mod tests {
             &files,
             json!({ "method": "policy-get", "snapshot": snapshot }),
         );
+        assert_eq!(all["ok"]["supported"], json!(FIELDS));
+        assert_eq!(all["ok"]["shared"], json!([]));
         let device = &all["ok"]["device"];
         assert_eq!(device["unavailable"], json!(["health.battery"]));
         assert!(

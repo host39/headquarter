@@ -32,7 +32,7 @@ pub mod update;
 #[cfg(feature = "router")]
 pub mod wireguard;
 
-pub use crate::agent::{Agent, Timing};
+pub use crate::agent::{Agent, Cycle, Timing};
 pub use crate::config::{Config, ConfigError};
 pub use crate::enroll::enroll;
 pub use crate::error::Failure;

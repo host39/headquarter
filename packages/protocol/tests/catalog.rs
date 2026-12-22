@@ -193,6 +193,14 @@ fn a_device_policy_must_fit_its_platform() {
         ..Default::default()
     };
     assert_eq!(read_only.validate(Platform::Linux), Err(Invalid::ReadOnly));
+    let hurried = DevicePolicy {
+        interval: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(
+        hurried.validate(Platform::Android),
+        Err(Invalid::Range("interval"))
+    );
     let battery = DevicePolicy {
         read_only: false,
         unavailable: BTreeSet::from([FieldId::Battery]),

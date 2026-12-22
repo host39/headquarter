@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The colors of docs/brand/colors/palette.css, as apps/web uses them. -->
+<resources>
+    <color name="canvas">#f7f5f0</color>
+    <color name="surface">#ffffff</color>
+    <color name="line">#dce3e8</color>
+    <color name="divider">#eef1f3</color>
+    <color name="control">#b8c2ca</color>
+    <color name="fg">#23303a</color>
+    <color name="muted">#5b6670</color>
+    <color name="accent">#3d6782</color>
+    <color name="accent_tint">#e1eaf0</color>
+    <color name="accent_hover">#2f5269</color>
+    <color name="on_accent">#ffffff</color>
+    <color name="up">#3f7a5b</color>
+    <color name="up_fg">#2f5f45</color>
+    <color name="up_tint">#e8f1ec</color>
+    <color name="degraded_fg">#7a4f08</color>
+    <color name="degraded_tint">#f6eedd</color>
+    <color name="down_fg">#a11f15</color>
+    <color name="down_tint">#fbeae8</color>
+    <color name="ink">#23303a</color>
+    <color name="paper">#f7f5f0</color>
+    <color name="ember">#e07a5f</color>
+</resources>

@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app">Headquarter</string>
+    <string name="home">Home</string>
+    <string name="devices">Devices</string>
+    <string name="apps">Apps</string>
+    <string name="this_phone">This Phone</string>
+    <string name="settings">Settings</string>
+    <string name="enroll_title">Enroll This Phone</string>
+    <string name="enroll_note">Connect %1$s to your Headquarter hub.</string>
+    <string name="hub_address">Hub Address</string>
+    <string name="hub_hint">hq.lab.home</string>
+    <string name="token">Enrollment Token</string>
+    <string name="token_hint">hq1.</string>
+    <string name="scan">Scan The Code In Headquarter</string>
+    <string name="no_camera">This phone has no camera app.</string>
+    <string name="read_only">Read Only</string>
+    <string name="read_only_note">Headquarter can view, not change</string>
+    <string name="location">Location</string>
+    <string name="location_note">Off · Permission Not Requested</string>
+    <string name="calls">Call Logs</string>
+    <string name="calls_note">Never Collected</string>
+    <string name="enroll">Enroll This Phone</string>
+    <string name="enrolling">Enrolling…</string>
+    <string name="enroll_again">Enroll Again</string>
+    <string name="already_enrolled">This phone is already enrolled.</string>
+    <string name="needs_both">Enter the hub address and the enrollment token.</string>
+    <string name="unreachable">The hub did not answer. Check the address, and that this phone reaches the hub.</string>
+    <string name="connected">Connected</string>
+    <string name="waiting">Waiting For Approval</string>
+    <string name="not_connected">Not Connected</string>
+    <string name="removed">Removed</string>
+    <string name="not_yet">Not Reported Yet</string>
+    <string name="removed_note">An administrator removed this phone from Headquarter. It shares nothing until you enroll it again.</string>
+    <string name="last_report">Last report %1$s</string>
+    <string name="no_report">No report yet</string>
+    <string name="fingerprint">Compare this key with the one in Headquarter before you approve the phone:\n%1$s</string>
+    <string name="quarter">15 Min</string>
+    <string name="hour">60 Min</string>
+    <string name="cadence">How Often This Phone Reports</string>
+    <string name="hub_slower">Headquarter asks for a report every %1$d minutes.</string>
+    <string name="report_now">Report Now</string>
+    <string name="reporting">Reporting…</string>
+    <string name="shares">What This Phone Shares</string>
+    <string name="last_seen">Online And Last Seen</string>
+    <string name="always">Always Shared</string>
+    <string name="off_on_hub">Off In Headquarter</string>
+    <string name="no_source">Not Available On This Phone</string>
+    <string name="battery_title">Android May Hold Reports Back</string>
+    <string name="battery_note">Set battery use to Unrestricted, or Android limits this app to about one report a day.</string>
+    <string name="battery_open">Open App Settings</string>
+    <string name="portal_title">Headquarter Did Not Open</string>
+    <string name="portal_note">Enter the address you use for Headquarter in a browser. It must use HTTPS.</string>
+    <string name="portal_address">Headquarter Address</string>
+    <string name="portal_hint">https://hq.lab.home</string>
+    <string name="portal_open">Open</string>
+    <string name="portal_untrusted">This phone does not trust the certificate of %1$s.</string>
+
+    <!-- The fields the agent can report, in the order the screen lists them, and their names. -->
+    <string-array name="fields" translatable="false">
+        <item>net.addresses</item>
+        <item>net.dns</item>
+        <item>health.battery</item>
+        <item>health.disk</item>
+        <item>device.lock</item>
+        <item>health.memory</item>
+        <item>health.temperature</item>
+        <item>device.uptime</item>
+        <item>device.hostname</item>
+        <item>device.model</item>
+        <item>device.os</item>
+        <item>device.kernel</item>
+        <item>apps.host39</item>
+    </string-array>
+    <string-array name="field_names">
+        <item>Addresses</item>
+        <item>DNS Servers</item>
+        <item>Battery</item>
+        <item>Storage</item>
+        <item>Lock Status</item>
+        <item>Memory</item>
+        <item>Temperature</item>
+        <item>Uptime</item>
+        <item>Phone Name</item>
+        <item>Model</item>
+        <item>Operating System</item>
+        <item>Kernel</item>
+        <item>host39 App Versions</item>
+    </string-array>
+</resources>

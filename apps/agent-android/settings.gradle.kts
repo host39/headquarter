@@ -1,4 +1,4 @@
-// The Android app of the Headquarter agent (ADR-013): a background component with no screens.
+// The Headquarter app for Android: the agent (ADR-013) and its screens (ADR-015).
 pluginManagement {
     repositories {
         google()
