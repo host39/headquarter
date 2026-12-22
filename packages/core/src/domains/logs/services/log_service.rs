@@ -7,9 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Days, TimeDelta, Utc};
+use crate::shared::time::utc_date;
 use headquarter_protocol::limits::MAX_PATHS;
 use headquarter_protocol::{Level, Logs, Source, logs};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -28,7 +30,7 @@ use crate::shared::errors::{DomainError, DomainResult};
 use crate::shared::types::{Caller, Level as Access, PaginationOptions};
 
 /// Lines further ahead of the hub's clock are dropped.
-const AHEAD: TimeDelta = TimeDelta::minutes(5);
+const AHEAD: SignedDuration = SignedDuration::from_mins(5);
 
 /// A clock offset up to this many milliseconds is left alone (ADR-008).
 const OFFSET_MS: i64 = 5_000;
@@ -64,9 +66,9 @@ impl Default for LogConfig {
 #[derive(Clone, Debug, Default)]
 pub struct LogRequest {
     /// Default: 24 hours before `to`.
-    pub from: Option<DateTime<Utc>>,
+    pub from: Option<Timestamp>,
     /// Default: now.
-    pub to: Option<DateTime<Utc>>,
+    pub to: Option<Timestamp>,
     /// Default: every level.
     pub minimum: Option<Level>,
     /// One source: a log field id or a file pattern. Default: every shared source.
@@ -78,8 +80,8 @@ pub struct LogRequest {
 
 /// A checked read: everything of a [`LogQuery`] but the device, its sources and the app.
 struct Window {
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
+    from: Timestamp,
+    to: Timestamp,
     minimum: Level,
     search: Option<String>,
     limit: u32,
@@ -193,7 +195,7 @@ impl LogService {
             return Ok(counts);
         };
         let now = self.clock.now();
-        let offset = now.timestamp_millis().saturating_sub(millis(message.sent));
+        let offset = now.as_millisecond().saturating_sub(millis(message.sent));
         let shift = if offset.abs() > OFFSET_MS { offset } else { 0 };
         let effective = device.effective();
         let mut lines = Vec::with_capacity(message.lines.len());
@@ -215,8 +217,11 @@ impl LogService {
                 Some(path) => LogKey::Path(path.clone()),
                 None => LogKey::Source(line.source),
             };
-            let oldest = now - TimeDelta::days(i64::from(device.log_days(&key, self.config.days)));
-            match DateTime::from_timestamp_millis(millis(line.time).saturating_add(shift)) {
+            let oldest = now
+                - SignedDuration::from_hours(
+                    24 * i64::from(device.log_days(&key, self.config.days)),
+                );
+            match Timestamp::from_millisecond(millis(line.time).saturating_add(shift)).ok() {
                 Some(time) if time <= now + AHEAD && time >= oldest => {
                     let mut stored = StoredLine {
                         time,
@@ -328,7 +333,7 @@ impl LogService {
     /// The checked time range, level, search and limit of a read.
     fn window(&self, request: &LogRequest) -> DomainResult<Window> {
         let to = request.to.unwrap_or_else(|| self.clock.now());
-        let from = request.from.unwrap_or(to - TimeDelta::hours(24));
+        let from = request.from.unwrap_or(to - SignedDuration::from_hours(24));
         if from >= to {
             return Err(DomainError::validation("From must be before to.").with_field("from"));
         }
@@ -517,7 +522,7 @@ impl LogService {
             }
             store
                 .delete(&LogFilter {
-                    before: Some(now - TimeDelta::days(i64::from(days))),
+                    before: Some(now - SignedDuration::from_hours(24 * i64::from(days))),
                     selectors: Some(selectors),
                 })
                 .await?;
@@ -545,18 +550,19 @@ impl LogService {
         if store.size().await? <= self.config.cap {
             return Ok(false);
         }
-        let today = self.clock.now().date_naive();
+        let today = utc_date(self.clock.now());
         let Some(oldest) = store.oldest().await? else {
             return Ok(false);
         };
-        let day = oldest.date_naive();
+        let day = utc_date(oldest);
         if day >= today {
             return Ok(false);
         }
-        let before = (day + Days::new(1))
-            .and_hms_opt(0, 0, 0)
-            .map(|time| time.and_utc())
-            .ok_or_else(|| DomainError::internal("logs.cap.day", "out of range"))?;
+        let before = day
+            .tomorrow()
+            .and_then(|next| next.to_zoned(TimeZone::UTC))
+            .map(|midnight| midnight.timestamp())
+            .map_err(|error| DomainError::internal("logs.cap.day", error))?;
         let task = store
             .delete(&LogFilter {
                 before: Some(before),
@@ -810,7 +816,7 @@ mod tests {
         }
 
         fn sent(&self) -> u64 {
-            u64::try_from(self.clock.now().timestamp_millis()).expect("positive")
+            u64::try_from(self.clock.now().as_millisecond()).expect("positive")
         }
     }
 
@@ -1018,7 +1024,7 @@ mod tests {
             )
             .await
             .expect("ingest");
-        setup.clock.advance(TimeDelta::seconds(1));
+        setup.clock.advance(SignedDuration::from_secs(1));
         for caller in [&setup.owner, &setup.admin] {
             let read = setup
                 .logs
@@ -1299,7 +1305,7 @@ mod tests {
             )
             .await
             .expect("ingest");
-        setup.clock.advance(TimeDelta::days(4));
+        setup.clock.advance(SignedDuration::from_hours(24 * 4));
         let apps = [
             AppRetention {
                 device: device.id,

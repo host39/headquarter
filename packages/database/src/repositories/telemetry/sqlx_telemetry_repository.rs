@@ -4,11 +4,12 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Days, NaiveDate, Utc};
 use headquarter_core::{
     Bucket, Device, DomainError, DomainResult, Point, Reading, Series, Stored, TelemetryRepository,
 };
 use headquarter_protocol::{FieldId, Value};
+use jiff::{Timestamp, ToSpan, civil::Date};
+use jiff_sqlx::ToSqlx;
 use sqlx::types::Json;
 use uuid::Uuid;
 
@@ -29,8 +30,8 @@ impl SqlxTelemetryRepository {
 
 #[derive(sqlx::FromRow)]
 struct ReadingRow {
-    sampled_at: DateTime<Utc>,
-    received_at: DateTime<Utc>,
+    sampled_at: jiff_sqlx::Timestamp,
+    received_at: jiff_sqlx::Timestamp,
     field: String,
     value: Json<Value>,
 }
@@ -38,14 +39,14 @@ struct ReadingRow {
 #[derive(sqlx::FromRow)]
 struct LatestRow {
     device_id: Uuid,
-    sampled_at: DateTime<Utc>,
-    received_at: DateTime<Utc>,
+    sampled_at: jiff_sqlx::Timestamp,
+    received_at: jiff_sqlx::Timestamp,
     value: Json<Value>,
 }
 
 #[derive(sqlx::FromRow)]
 struct BucketRow {
-    start: DateTime<Utc>,
+    start: jiff_sqlx::Timestamp,
     minimum: f64,
     maximum: f64,
     average: f64,
@@ -84,8 +85,18 @@ impl TelemetryRepository for SqlxTelemetryRepository {
                  WHERE telemetry_latest.sampled_at <= EXCLUDED.sampled_at",
             )
             .bind(device.id)
-            .bind(readings.iter().map(|r| r.sampled_at).collect::<Vec<_>>())
-            .bind(readings.iter().map(|r| r.received_at).collect::<Vec<_>>())
+            .bind(
+                readings
+                    .iter()
+                    .map(|r| r.sampled_at.to_sqlx())
+                    .collect::<Vec<_>>(),
+            )
+            .bind(
+                readings
+                    .iter()
+                    .map(|r| r.received_at.to_sqlx())
+                    .collect::<Vec<_>>(),
+            )
             .bind(readings.iter().map(|r| r.field.id()).collect::<Vec<_>>())
             .bind(
                 readings
@@ -98,7 +109,9 @@ impl TelemetryRepository for SqlxTelemetryRepository {
             .map_err(failed(KEY))?;
         }
         if !points.is_empty() {
-            let received = readings.first().map_or_else(Utc::now, |r| r.received_at);
+            let received = readings
+                .first()
+                .map_or_else(Timestamp::now, |r| r.received_at);
             sqlx::query(
                 "INSERT INTO telemetry_samples \
                    (sampled_at, received_at, value, device_id, field, instance) \
@@ -108,8 +121,8 @@ impl TelemetryRepository for SqlxTelemetryRepository {
                  ON CONFLICT DO NOTHING",
             )
             .bind(device.id)
-            .bind(received)
-            .bind(points.iter().map(|p| p.time).collect::<Vec<_>>())
+            .bind(received.to_sqlx())
+            .bind(points.iter().map(|p| p.time.to_sqlx()).collect::<Vec<_>>())
             .bind(points.iter().map(|p| p.value).collect::<Vec<_>>())
             .bind(points.iter().map(|p| p.field.id()).collect::<Vec<_>>())
             .bind(
@@ -143,8 +156,8 @@ impl TelemetryRepository for SqlxTelemetryRepository {
                 Some(Reading {
                     field: FieldId::parse(&row.field)?,
                     value: row.value.0,
-                    sampled_at: row.sampled_at,
-                    received_at: row.received_at,
+                    sampled_at: row.sampled_at.to_jiff(),
+                    received_at: row.received_at.to_jiff(),
                 })
             })
             .collect())
@@ -168,8 +181,8 @@ impl TelemetryRepository for SqlxTelemetryRepository {
                     Reading {
                         field,
                         value: row.value.0,
-                        sampled_at: row.sampled_at,
-                        received_at: row.received_at,
+                        sampled_at: row.sampled_at.to_jiff(),
+                        received_at: row.received_at.to_jiff(),
                     },
                 )
             })
@@ -180,7 +193,7 @@ impl TelemetryRepository for SqlxTelemetryRepository {
         &self,
         device: Uuid,
         field: FieldId,
-        from: DateTime<Utc>,
+        from: Timestamp,
     ) -> DomainResult<Vec<Series>> {
         let rows: Vec<BucketRow> = sqlx::query_as(
             "SELECT sampled_at AS start, value AS minimum, value AS maximum, value AS average, \
@@ -190,7 +203,7 @@ impl TelemetryRepository for SqlxTelemetryRepository {
         )
         .bind(device)
         .bind(field.id())
-        .bind(from)
+        .bind(from.to_sqlx())
         .fetch_all(&self.pool)
         .await
         .map_err(failed("database.telemetry.raw.failed"))?;
@@ -201,7 +214,7 @@ impl TelemetryRepository for SqlxTelemetryRepository {
         &self,
         device: Uuid,
         field: FieldId,
-        from: DateTime<Utc>,
+        from: Timestamp,
         hours: u32,
     ) -> DomainResult<Vec<Series>> {
         let rows: Vec<BucketRow> = sqlx::query_as(
@@ -214,7 +227,7 @@ impl TelemetryRepository for SqlxTelemetryRepository {
         )
         .bind(device)
         .bind(field.id())
-        .bind(from)
+        .bind(from.to_sqlx())
         .bind(i32::try_from(hours).unwrap_or(i32::MAX))
         .fetch_all(&self.pool)
         .await
@@ -222,12 +235,12 @@ impl TelemetryRepository for SqlxTelemetryRepository {
         Ok(series(rows))
     }
 
-    async fn prepare(&self, from: NaiveDate, to: NaiveDate) -> DomainResult<()> {
+    async fn prepare(&self, from: Date, to: Date) -> DomainResult<()> {
         const KEY: &str = "database.telemetry.partitions.create.failed";
         let mut day = from;
         while day <= to {
-            let next = day + Days::new(1);
-            let name = format!("{PARTITION}{}", day.format("%Y%m%d"));
+            let next = day + 1.days();
+            let name = format!("{PARTITION}{}", day.strftime("%Y%m%d"));
             // Most calls find the partition: skip the DDL and its locks.
             let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(&name)
@@ -242,8 +255,8 @@ impl TelemetryRepository for SqlxTelemetryRepository {
                 let sql = format!(
                     "CREATE TABLE IF NOT EXISTS {name} PARTITION OF telemetry_samples \
                      FOR VALUES FROM ('{} 00:00:00+00') TO ('{} 00:00:00+00')",
-                    day.format("%Y-%m-%d"),
-                    next.format("%Y-%m-%d"),
+                    day.strftime("%Y-%m-%d"),
+                    next.strftime("%Y-%m-%d"),
                 );
                 let mut transaction = self.pool.begin().await.map_err(failed(KEY))?;
                 sqlx::query("LOCK TABLE devices IN SHARE ROW EXCLUSIVE MODE")
@@ -261,7 +274,7 @@ impl TelemetryRepository for SqlxTelemetryRepository {
         Ok(())
     }
 
-    async fn drop_before(&self, day: NaiveDate) -> DomainResult<u64> {
+    async fn drop_before(&self, day: Date) -> DomainResult<u64> {
         const KEY: &str = "database.telemetry.partitions.drop.failed";
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT child.relname::text FROM pg_inherits \
@@ -276,14 +289,14 @@ impl TelemetryRepository for SqlxTelemetryRepository {
         for name in names {
             let Some(partition) = name
                 .strip_prefix(PARTITION)
-                .and_then(|suffix| NaiveDate::parse_from_str(suffix, "%Y%m%d").ok())
+                .and_then(|suffix| Date::strptime("%Y%m%d", suffix).ok())
             else {
                 continue;
             };
             if partition < day {
                 let sql = format!(
                     "DROP TABLE IF EXISTS {PARTITION}{}",
-                    partition.format("%Y%m%d")
+                    partition.strftime("%Y%m%d")
                 );
                 sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
                     .execute(&self.pool)
@@ -295,7 +308,7 @@ impl TelemetryRepository for SqlxTelemetryRepository {
         Ok(dropped)
     }
 
-    async fn roll_up(&self, since: DateTime<Utc>) -> DomainResult<u64> {
+    async fn roll_up(&self, since: Timestamp) -> DomainResult<u64> {
         let result = sqlx::query(
             "WITH touched AS ( \
                SELECT DISTINCT device_id, field, instance, \
@@ -315,21 +328,21 @@ impl TelemetryRepository for SqlxTelemetryRepository {
                minimum = EXCLUDED.minimum, maximum = EXCLUDED.maximum, \
                average = EXCLUDED.average, samples = EXCLUDED.samples",
         )
-        .bind(since)
+        .bind(since.to_sqlx())
         .execute(&self.pool)
         .await
         .map_err(failed("database.telemetry.roll-up.failed"))?;
         Ok(result.rows_affected())
     }
 
-    async fn expire(&self, now: DateTime<Utc>) -> DomainResult<u64> {
+    async fn expire(&self, now: Timestamp) -> DomainResult<u64> {
         let result = sqlx::query(
             "DELETE FROM telemetry_hourly AS rollup USING devices \
              WHERE rollup.device_id = devices.id \
              AND rollup.hour < $1 - make_interval(days => \
                COALESCE((devices.field_history ->> rollup.field)::integer, 0))",
         )
-        .bind(now)
+        .bind(now.to_sqlx())
         .execute(&self.pool)
         .await
         .map_err(failed("database.telemetry.expire.failed"))?;
@@ -342,7 +355,7 @@ fn series(rows: Vec<BucketRow>) -> Vec<Series> {
     let mut grouped: BTreeMap<String, Vec<Bucket>> = BTreeMap::new();
     for row in rows {
         grouped.entry(row.instance).or_default().push(Bucket {
-            start: row.start,
+            start: row.start.to_jiff(),
             minimum: row.minimum,
             maximum: row.maximum,
             average: row.average,
@@ -363,13 +376,13 @@ mod tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
-    use chrono::TimeDelta;
     use headquarter_core::testing::MemoryHubKeys;
     use headquarter_core::{
         BoxError, Caller, DeviceService, Enroll, FieldChange, History, Level, NewToken, Range,
         SharingUpdate, SystemClock, TelemetryService,
     };
     use headquarter_protocol::{DevicePolicy, KeyHash, Platform, Sample};
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::repositories::SqlxDeviceRepository;
@@ -458,11 +471,11 @@ mod tests {
         Ok(id)
     }
 
-    fn millis(time: DateTime<Utc>) -> u64 {
-        u64::try_from(time.timestamp_millis()).expect("positive")
+    fn millis(time: Timestamp) -> u64 {
+        u64::try_from(time.as_millisecond()).expect("positive")
     }
 
-    fn sample(time: DateTime<Utc>, cpu: f64) -> Sample {
+    fn sample(time: Timestamp, cpu: f64) -> Sample {
         Sample {
             time: millis(time),
             values: BTreeMap::from([
@@ -489,10 +502,10 @@ mod tests {
     async fn stores_rolls_up_and_forgets_telemetry() -> Result<(), BoxError> {
         let setup = setup().await?;
         let id = setup.device.id;
-        let now = Utc::now();
+        let now = Timestamp::now();
         let samples = vec![
-            sample(now - TimeDelta::minutes(20), 10.0),
-            sample(now - TimeDelta::minutes(10), 30.0),
+            sample(now - SignedDuration::from_mins(20), 10.0),
+            sample(now - SignedDuration::from_mins(10), 30.0),
         ];
         let counts = setup
             .telemetry
@@ -591,8 +604,8 @@ mod tests {
     async fn creates_and_drops_day_partitions() -> Result<(), BoxError> {
         let pool = create_pool(&DbConfig::parse(&Env::load())?);
         let repository = SqlxTelemetryRepository::new(pool.clone());
-        let old = NaiveDate::from_ymd_opt(2001, 1, 1).expect("valid");
-        repository.prepare(old, old + Days::new(1)).await?;
+        let old = jiff::civil::date(2001, 1, 1);
+        repository.prepare(old, old + 1.days()).await?;
         let exists = |name: &'static str| {
             let pool = pool.clone();
             async move {
@@ -603,11 +616,11 @@ mod tests {
             }
         };
         assert!(exists("telemetry_samples_20010101").await?);
-        let dropped = repository.drop_before(old + Days::new(1)).await?;
+        let dropped = repository.drop_before(old + 1.days()).await?;
         assert!(dropped >= 1);
         assert!(!exists("telemetry_samples_20010101").await?);
         assert!(exists("telemetry_samples_20010102").await?);
-        repository.drop_before(old + Days::new(2)).await?;
+        repository.drop_before(old + 2.days()).await?;
         assert!(!exists("telemetry_samples_20010102").await?);
         Ok(())
     }

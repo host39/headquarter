@@ -1,6 +1,6 @@
 //! An app's health as the hub measures it (#35).
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 /// Answers slower than this are Degraded.
 pub const SLOW_MS: u64 = 2_000;
@@ -38,13 +38,13 @@ pub struct Health {
     pub code: Option<u16>,
     pub millis: u64,
     pub error: Option<String>,
-    pub checked: DateTime<Utc>,
+    pub checked: Timestamp,
 }
 
 impl Health {
     /// Up: a 2xx or 3xx answer within [`SLOW_MS`]. Degraded: a slower 2xx or 3xx, or a 4xx, so the
     /// app answers but not as it should. Down: a 5xx or no answer.
-    pub fn judge(probe: Probe, checked: DateTime<Utc>) -> Self {
+    pub fn judge(probe: Probe, checked: Timestamp) -> Self {
         let status = match probe.code {
             Some(200..=399) if probe.millis <= SLOW_MS => HealthStatus::Up,
             Some(200..=499) => HealthStatus::Degraded,
@@ -71,7 +71,7 @@ mod tests {
                 millis,
                 error: None,
             },
-            DateTime::UNIX_EPOCH,
+            Timestamp::UNIX_EPOCH,
         )
         .status
     }

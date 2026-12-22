@@ -14,14 +14,15 @@ mod serializer;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use chrono::{DateTime, Utc};
 use headquarter_contracts::{
     ActivityDto, CommandDto, CreateCommandRequest, DetailsResponse, ErrorResponse, ListResponse,
 };
 use headquarter_core::{
     ActivityFilter, Command, DEFAULT_PAGE_SIZE, DomainError, Level, PaginationOptions,
+    parse_rfc3339,
 };
 use headquarter_middleware::{HttpError, Identity, JsonBody, QueryParams, RsAuth, guard};
+use jiff::Timestamp;
 use serde::Deserialize;
 use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
@@ -301,12 +302,10 @@ fn uuid(value: &str, field: &str) -> Result<Uuid, DomainError> {
     })
 }
 
-fn time(value: &str, field: &str) -> Result<DateTime<Utc>, DomainError> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|at| at.with_timezone(&Utc))
-        .map_err(|_| {
-            DomainError::validation(format!("`{field}` is not an RFC 3339 time.")).with_field(field)
-        })
+fn time(value: &str, field: &str) -> Result<Timestamp, DomainError> {
+    parse_rfc3339(value).ok_or_else(|| {
+        DomainError::validation(format!("`{field}` is not an RFC 3339 time.")).with_field(field)
+    })
 }
 
 #[cfg(test)]

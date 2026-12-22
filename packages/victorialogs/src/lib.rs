@@ -16,10 +16,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use chrono::{DateTime, SecondsFormat, Utc};
 use headquarter_core::{
     APP_FIELD, DomainError, DomainResult, LogFilter, LogKey, LogQuery, LogSelector, LogStore,
-    StoredLine,
+    StoredLine, parse_rfc3339,
 };
 use headquarter_protocol::{Level, Source};
 use http_body_util::{BodyExt, Full, Limited};
@@ -27,6 +26,7 @@ use hyper::{Method, Request, Uri};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
+use jiff::Timestamp;
 use url::Url;
 use url::form_urlencoded::Serializer;
 use uuid::Uuid;
@@ -246,13 +246,12 @@ impl LogStore for VictoriaLogs {
         Ok(data_size(&String::from_utf8_lossy(&body)))
     }
 
-    async fn oldest(&self) -> DomainResult<Option<DateTime<Utc>>> {
+    async fn oldest(&self) -> DomainResult<Option<Timestamp>> {
         let rows = self.select("* | stats min(_time) as oldest", None).await?;
         Ok(rows
             .first()
             .and_then(|row| row.get("oldest")?.as_str().map(str::to_owned))
-            .and_then(|oldest| DateTime::parse_from_rfc3339(&oldest).ok())
-            .map(|oldest| oldest.with_timezone(&Utc)))
+            .and_then(|oldest| parse_rfc3339(&oldest)))
     }
 }
 
@@ -262,12 +261,7 @@ fn document(line: &StoredLine) -> serde_json::Value {
     for (key, value) in &line.extra {
         document.insert(key.clone(), value.clone().into());
     }
-    document.insert(
-        "_time".to_owned(),
-        line.time
-            .to_rfc3339_opts(SecondsFormat::Millis, true)
-            .into(),
-    );
+    document.insert("_time".to_owned(), format!("{:.3}", line.time).into());
     document.insert("_msg".to_owned(), line.message.clone().into());
     document.insert("device".to_owned(), line.device.to_string().into());
     document.insert("source".to_owned(), line.source.id().into());
@@ -284,9 +278,7 @@ fn line(row: serde_json::Value) -> Option<StoredLine> {
     let row = row.as_object()?;
     let text = |key: &str| row.get(key).and_then(serde_json::Value::as_str);
     Some(StoredLine {
-        time: DateTime::parse_from_rfc3339(text("_time")?)
-            .ok()?
-            .with_timezone(&Utc),
+        time: parse_rfc3339(text("_time")?)?,
         device: Uuid::parse_str(text("device")?).ok()?,
         level: Level::parse(text("level")?)?,
         source: Source::parse(text("source")?)?,
@@ -400,8 +392,8 @@ fn quote(value: &str) -> String {
     serde_json::Value::String(value.to_owned()).to_string()
 }
 
-fn time(time: DateTime<Utc>) -> String {
-    time.to_rfc3339_opts(SecondsFormat::Secs, true)
+fn time(time: Timestamp) -> String {
+    format!("{time:.0}")
 }
 
 /// The sum of `vl_data_size_bytes` (stored lines and indexes) in a metrics page.
@@ -418,7 +410,6 @@ fn data_size(metrics: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
     use headquarter_core::{AppLines, LogMatch};
 
     use super::*;
@@ -447,10 +438,7 @@ mod tests {
 
     #[test]
     fn builds_retention_and_cap_filters() {
-        let before = Utc
-            .with_ymd_and_hms(2026, 12, 5, 0, 0, 0)
-            .single()
-            .expect("time");
+        let before = Timestamp::constant(1_796_428_800, 0);
         let filter = LogFilter {
             before: Some(before),
             selectors: Some(vec![LogSelector {
@@ -495,10 +483,7 @@ mod tests {
 
     #[test]
     fn builds_reads() {
-        let from = Utc
-            .with_ymd_and_hms(2026, 12, 18, 0, 0, 0)
-            .single()
-            .expect("time");
+        let from = Timestamp::constant(1_797_552_000, 0);
         let query = LogQuery {
             device: device(),
             keys: vec![
@@ -506,7 +491,7 @@ mod tests {
                 LogKey::Path("/var/log/nginx/*.log".to_owned()),
             ],
             from,
-            to: from + chrono::TimeDelta::days(1),
+            to: from + jiff::SignedDuration::from_hours(24),
             minimum: Level::Warning,
             search: Some("failed password".to_owned()),
             limit: 10,
@@ -538,10 +523,7 @@ mod tests {
     #[test]
     fn round_trips_a_line() {
         let stored = StoredLine {
-            time: Utc
-                .with_ymd_and_hms(2026, 12, 18, 1, 2, 3)
-                .single()
-                .expect("time"),
+            time: Timestamp::constant(1_797_555_723, 0),
             device: device(),
             level: Level::Error,
             source: Source::File,

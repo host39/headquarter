@@ -19,8 +19,8 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
 use headquarter_protocol::{Source, logs};
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_saphyr::{RenderOptions, SnippetMode, Spanned, UserMessageFormatter};
 use uuid::Uuid;
@@ -53,7 +53,7 @@ impl FileError {
 pub struct AppFile {
     /// `None` when the hub has no apps file.
     pub path: Option<String>,
-    pub loaded: Option<DateTime<Utc>>,
+    pub loaded: Option<Timestamp>,
     /// The error of the last read; the hub keeps the last good list meanwhile.
     pub error: Option<FileError>,
 }

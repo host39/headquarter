@@ -2,12 +2,13 @@
 //! repository since commands are deleted with their device.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use headquarter_core::{
     Audit, Command, CommandRepository, CommandState, DomainError, DomainResult, PaginatedResult,
     PaginationOptions,
 };
 use headquarter_protocol::{Action, CapabilityId};
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -20,11 +21,11 @@ const COLUMNS: &str = "created_at, approved_at, sent_at, finished_at, expires_at
 
 #[derive(sqlx::FromRow)]
 struct CommandRow {
-    created_at: DateTime<Utc>,
-    approved_at: Option<DateTime<Utc>>,
-    sent_at: Option<DateTime<Utc>>,
-    finished_at: Option<DateTime<Utc>>,
-    expires_at: Option<DateTime<Utc>>,
+    created_at: jiff_sqlx::Timestamp,
+    approved_at: Option<jiff_sqlx::Timestamp>,
+    sent_at: Option<jiff_sqlx::Timestamp>,
+    finished_at: Option<jiff_sqlx::Timestamp>,
+    expires_at: Option<jiff_sqlx::Timestamp>,
     id: Uuid,
     device_id: Uuid,
     requested_by: Uuid,
@@ -50,11 +51,11 @@ impl TryFrom<CommandRow> for Command {
             reason: row.reason,
             requested_by: row.requested_by,
             approved_by: row.approved_by,
-            created_at: row.created_at,
-            approved_at: row.approved_at,
-            sent_at: row.sent_at,
-            finished_at: row.finished_at,
-            expires_at: row.expires_at,
+            created_at: row.created_at.to_jiff(),
+            approved_at: row.approved_at.map(jiff_sqlx::Timestamp::to_jiff),
+            sent_at: row.sent_at.map(jiff_sqlx::Timestamp::to_jiff),
+            finished_at: row.finished_at.map(jiff_sqlx::Timestamp::to_jiff),
+            expires_at: row.expires_at.map(jiff_sqlx::Timestamp::to_jiff),
         })
     }
 }
@@ -76,10 +77,10 @@ async fn write(
     )
     .bind(command.id)
     .bind(from.id())
-    .bind(command.approved_at)
-    .bind(command.sent_at)
-    .bind(command.finished_at)
-    .bind(command.expires_at)
+    .bind(command.approved_at.map(ToSqlx::to_sqlx))
+    .bind(command.sent_at.map(ToSqlx::to_sqlx))
+    .bind(command.finished_at.map(ToSqlx::to_sqlx))
+    .bind(command.expires_at.map(ToSqlx::to_sqlx))
     .bind(command.approved_by)
     .bind(command.state.id())
     .bind(command.reason.as_deref())
@@ -100,11 +101,11 @@ impl CommandRepository for SqlxDeviceRepository {
                  expires_at, id, device_id, requested_by, approved_by, state, capability, reason, \
                  arguments) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
             )
-            .bind(command.created_at)
-            .bind(command.approved_at)
-            .bind(command.sent_at)
-            .bind(command.finished_at)
-            .bind(command.expires_at)
+            .bind(command.created_at.to_sqlx())
+            .bind(command.approved_at.map(ToSqlx::to_sqlx))
+            .bind(command.sent_at.map(ToSqlx::to_sqlx))
+            .bind(command.finished_at.map(ToSqlx::to_sqlx))
+            .bind(command.expires_at.map(ToSqlx::to_sqlx))
             .bind(command.id)
             .bind(command.device)
             .bind(command.requested_by)
@@ -214,13 +215,13 @@ impl CommandRepository for SqlxDeviceRepository {
         Ok(sent)
     }
 
-    async fn overdue(&self, now: DateTime<Utc>, limit: usize) -> DomainResult<Vec<Command>> {
+    async fn overdue(&self, now: Timestamp, limit: usize) -> DomainResult<Vec<Command>> {
         let sql = format!(
             "SELECT {COLUMNS} FROM commands WHERE state IN ('awaiting_owner', 'queued', 'sent') \
              AND expires_at < $1 ORDER BY created_at, id LIMIT $2"
         );
         let rows = sqlx::query_as::<_, CommandRow>(sqlx::AssertSqlSafe(sql))
-            .bind(now)
+            .bind(now.to_sqlx())
             .bind(i64::try_from(limit).unwrap_or(i64::MAX))
             .fetch_all(&self.pool)
             .await

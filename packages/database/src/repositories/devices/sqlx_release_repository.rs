@@ -4,9 +4,9 @@
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use headquarter_core::{DomainResult, Release, ReleaseRepository};
 use headquarter_protocol::Manifest;
+use jiff_sqlx::ToSqlx;
 
 use crate::repositories::devices::sqlx_device_repository::{
     SqlxDeviceRepository, commit, failed, invalid,
@@ -14,7 +14,7 @@ use crate::repositories::devices::sqlx_device_repository::{
 
 #[derive(sqlx::FromRow)]
 struct ReleaseRow {
-    imported_at: DateTime<Utc>,
+    imported_at: jiff_sqlx::Timestamp,
     manifest: Vec<u8>,
     signature: String,
     files: Vec<String>,
@@ -38,7 +38,7 @@ impl ReleaseRepository for SqlxDeviceRepository {
             "INSERT INTO releases (imported_at, version, manifest, signature) \
              VALUES ($1, $2, $3, $4)",
         )
-        .bind(release.imported)
+        .bind(release.imported.to_sqlx())
         .bind(release.version())
         .bind(&release.raw)
         .bind(&release.signature)
@@ -77,7 +77,7 @@ impl ReleaseRepository for SqlxDeviceRepository {
                     raw: row.manifest,
                     signature: row.signature,
                     files: row.files.into_iter().collect::<BTreeSet<_>>(),
-                    imported: row.imported_at,
+                    imported: row.imported_at.to_jiff(),
                 })
             })
             .collect()
@@ -110,6 +110,7 @@ mod tests {
 
     use super::*;
     use crate::{DbConfig, Env, create_pool};
+    use jiff::Timestamp;
 
     #[tokio::test]
     #[ignore = "requires Postgres: run `make test-db`"]
@@ -135,7 +136,7 @@ mod tests {
             manifest,
             signature: "signature".to_owned(),
             files: ["agent.tar.gz".to_owned()].into(),
-            imported: Utc::now(),
+            imported: Timestamp::now(),
         };
         let files = [("agent.tar.gz".to_owned(), vec![1, 2, 3])];
         repository.insert_release(&release, &files).await?;

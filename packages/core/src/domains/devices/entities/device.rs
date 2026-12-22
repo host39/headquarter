@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, TimeDelta, Utc};
 use headquarter_protocol::limits::DEFAULT_INTERVAL;
 use headquarter_protocol::{
     Background, CapabilityId, DevicePolicy, FieldId, KeyHash, Platform, Policy, Refusal, Settings,
     Source, State,
 };
+use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
 use crate::domains::devices::entities::sharing::{
@@ -91,16 +91,16 @@ pub struct Device {
     /// The key the agent announced with Rotate; it becomes the device key on its first use.
     pub next_key: Option<KeyHash>,
     /// When an administrator asked for a new device key, until the agent switches to it.
-    pub rotation_requested_at: Option<DateTime<Utc>>,
+    pub rotation_requested_at: Option<Timestamp>,
     /// When the hub saw the device key used from two addresses in turn (ADR-009, clone detection).
     /// A mark for administrators; the device keeps working.
-    pub key_conflict_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub last_seen_at: DateTime<Utc>,
-    pub approved_at: Option<DateTime<Utc>>,
+    pub key_conflict_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub last_seen_at: Timestamp,
+    pub approved_at: Option<Timestamp>,
     /// When the device was rejected or revoked.
-    pub archived_at: Option<DateTime<Utc>>,
+    pub archived_at: Option<Timestamp>,
     /// Counts writes: a repository stores a change only on top of the revision it was made from.
     pub revision: i32,
 }
@@ -198,17 +198,18 @@ impl Device {
 
     /// Online: a request within twice the long poll wait plus 15 seconds (ADR-008). A device that
     /// polls once per report (ADR-013) gets twice its report interval plus 15 seconds instead.
-    pub fn online(&self, now: DateTime<Utc>, wait: u32) -> bool {
+    pub fn online(&self, now: Timestamp, wait: u32) -> bool {
         let window = match self.wait(wait) {
             0 => self.interval,
             wait => wait,
         };
-        now - self.last_seen_at <= TimeDelta::seconds(2 * i64::from(window) + 15)
+        now.duration_since(self.last_seen_at)
+            <= SignedDuration::from_secs(2 * i64::from(window) + 15)
     }
 
     /// Whether a value sampled at `at` is stale: older than twice the report interval (ADR-008).
-    pub fn stale(&self, at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
-        now - at > TimeDelta::seconds(2 * i64::from(self.interval))
+    pub fn stale(&self, at: Timestamp, now: Timestamp) -> bool {
+        now.duration_since(at) > SignedDuration::from_secs(2 * i64::from(self.interval))
     }
 
     /// Whether `caller` owns the device. Only the owner edits what it shares (ADR-010).
@@ -280,7 +281,7 @@ impl Device {
     }
 
     /// This device after a write at `now`.
-    pub(crate) fn changed(self, now: DateTime<Utc>) -> Self {
+    pub(crate) fn changed(self, now: Timestamp) -> Self {
         Self {
             updated_at: now,
             revision: self.revision + 1,
@@ -288,7 +289,7 @@ impl Device {
         }
     }
 
-    pub(crate) fn approve(self, now: DateTime<Utc>) -> DomainResult<Self> {
+    pub(crate) fn approve(self, now: Timestamp) -> DomainResult<Self> {
         self.expect(
             DeviceState::Pending,
             "Only a pending device can be approved.",
@@ -300,7 +301,7 @@ impl Device {
         })
     }
 
-    pub(crate) fn reject(self, now: DateTime<Utc>) -> DomainResult<Self> {
+    pub(crate) fn reject(self, now: Timestamp) -> DomainResult<Self> {
         self.expect(
             DeviceState::Pending,
             "Only a pending device can be rejected.",
@@ -313,7 +314,7 @@ impl Device {
         })
     }
 
-    pub(crate) fn revoke(self, now: DateTime<Utc>) -> DomainResult<Self> {
+    pub(crate) fn revoke(self, now: Timestamp) -> DomainResult<Self> {
         self.expect(
             DeviceState::Active,
             "Only an active device can be revoked. Reject a pending device instead.",
@@ -326,7 +327,7 @@ impl Device {
     }
 
     /// Asks the agent for a new key on its next poll; drops a key it announced earlier.
-    pub(crate) fn request_rotation(self, now: DateTime<Utc>) -> DomainResult<Self> {
+    pub(crate) fn request_rotation(self, now: Timestamp) -> DomainResult<Self> {
         self.expect(
             DeviceState::Active,
             "Only an active device can rotate its key.",
@@ -343,7 +344,7 @@ impl Device {
 
     /// The device after its agent's first request with the announced key: the old key is retired.
     /// A key conflict stays marked: a copy of the old key may have announced the new one.
-    pub(crate) fn promote(self, now: DateTime<Utc>) -> Option<Self> {
+    pub(crate) fn promote(self, now: Timestamp) -> Option<Self> {
         let next = self.next_key?;
         Some(Self {
             key: next,
@@ -416,7 +417,7 @@ pub(crate) fn name(value: &str) -> DomainResult<String> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeDelta;
+    use jiff::SignedDuration;
 
     use super::*;
 
@@ -470,7 +471,7 @@ mod tests {
 
     #[test]
     fn moves_through_the_states() {
-        let now = Utc::now() + TimeDelta::minutes(1);
+        let now = Timestamp::now() + SignedDuration::from_mins(1);
         let approved = device(DeviceState::Pending, None)
             .approve(now)
             .expect("pending");
@@ -492,7 +493,7 @@ mod tests {
     fn rejecting_a_replacement_drops_the_link() {
         let mut pending = device(DeviceState::Pending, None);
         pending.replaces = Some(Uuid::now_v7());
-        let rejected = pending.reject(Utc::now()).expect("pending");
+        let rejected = pending.reject(Timestamp::now()).expect("pending");
         assert_eq!(rejected.state, DeviceState::Rejected);
         assert_eq!(rejected.replaces, None);
         assert!(rejected.archived_at.is_some());
@@ -559,28 +560,28 @@ mod tests {
 
     #[test]
     fn phones_poll_once_per_report() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut phone = Device {
             interval: 900,
             ..crate::testing::device(Platform::Android)
         };
         assert_eq!(phone.wire_settings(vec![], 45, true).wait, 0);
-        phone.last_seen_at = now - TimeDelta::seconds(1800);
+        phone.last_seen_at = now - SignedDuration::from_secs(1800);
         assert!(phone.online(now, 45));
-        phone.last_seen_at = now - TimeDelta::seconds(1816);
+        phone.last_seen_at = now - SignedDuration::from_secs(1816);
         assert!(!phone.online(now, 45));
 
         let mut server = device(DeviceState::Active, None);
         assert_eq!(server.wire_settings(vec![], 45, true).wait, 45);
-        server.last_seen_at = now - TimeDelta::seconds(105);
+        server.last_seen_at = now - SignedDuration::from_secs(105);
         assert!(server.online(now, 45));
-        server.last_seen_at = now - TimeDelta::seconds(106);
+        server.last_seen_at = now - SignedDuration::from_secs(106);
         assert!(!server.online(now, 45));
     }
 
     #[test]
     fn rotation_switches_to_the_announced_key() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let requested = device(DeviceState::Active, None)
             .request_rotation(now)
             .expect("active");

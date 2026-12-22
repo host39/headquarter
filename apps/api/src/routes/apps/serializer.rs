@@ -7,7 +7,7 @@ use headquarter_contracts::{
 };
 use headquarter_core::{
     App, AppView, Caller, Configuration, Container, Detected, HealthStatus, Icon, Level, Link,
-    LinkStatus, Links,
+    LinkStatus, Links, rfc3339,
 };
 
 /// `links` is every app's links for an administrator, and empty for everyone else.
@@ -20,7 +20,7 @@ pub fn app(view: AppView, caller: &Caller, links: &Links) -> AppDto {
             code: health.code,
             millis: u32::try_from(health.millis).unwrap_or(u32::MAX),
             error: health.error.clone(),
-            checked_at: health.checked.to_rfc3339(),
+            checked_at: rfc3339(health.checked),
         }),
         logs: view.app.logs.as_ref().map(|logs| AppLogsDto {
             device_id: logs.device.to_string(),
@@ -68,7 +68,7 @@ pub fn configuration(
     let file = configuration.file;
     AppConfigurationDto {
         path: file.path,
-        loaded_at: file.loaded.map(|loaded| loaded.to_rfc3339()),
+        loaded_at: file.loaded.map(rfc3339),
         error: file.error.map(|error| AppFileErrorDto {
             message: error.message,
             line: error

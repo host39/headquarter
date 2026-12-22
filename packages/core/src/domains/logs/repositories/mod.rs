@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::domains::logs::entities::{Deletion, LogFilter, LogQuery, StoredLine};
@@ -22,7 +22,7 @@ pub trait LogStore: Send + Sync {
     /// Bytes the stored lines and their indexes take on disk.
     async fn size(&self) -> DomainResult<u64>;
     /// The time of the oldest stored line.
-    async fn oldest(&self) -> DomainResult<Option<DateTime<Utc>>>;
+    async fn oldest(&self) -> DomainResult<Option<Timestamp>>;
 }
 
 /// Deletions recorded by sharing changes ([`DeviceRepository::share`](crate::DeviceRepository::share))

@@ -3,7 +3,7 @@
 //! device.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::domains::commands::entities::{Command, CommandState};
@@ -37,5 +37,5 @@ pub trait CommandRepository: Send + Sync {
     /// stored, so each command is handed out once.
     async fn send(&self, commands: &[Command]) -> DomainResult<Vec<Uuid>>;
     /// Waiting and sent commands whose time ran out before `now`, oldest first, at most `limit`.
-    async fn overdue(&self, now: DateTime<Utc>, limit: usize) -> DomainResult<Vec<Command>>;
+    async fn overdue(&self, now: Timestamp, limit: usize) -> DomainResult<Vec<Command>>;
 }

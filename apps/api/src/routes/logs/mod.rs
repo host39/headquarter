@@ -15,13 +15,15 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use chrono::{DateTime, Utc};
 use headquarter_contracts::{
     AddLogPathRequest, DetailsResponse, DeviceLogsDto, ErrorResponse, LogLevel, LogLineDto,
     LogStorageDto, LogsStatus, SharingDto,
 };
-use headquarter_core::{DeviceLogs, DomainError, Level, LogRequest, LogStatus, StoredLine};
+use headquarter_core::{
+    DeviceLogs, DomainError, Level, LogRequest, LogStatus, StoredLine, parse_rfc3339, rfc3339,
+};
 use headquarter_middleware::{HttpError, Identity, JsonBody, QueryParams, RsAuth, guard};
+use jiff::Timestamp;
 use serde::Deserialize;
 use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
@@ -221,7 +223,7 @@ pub fn status(status: LogStatus) -> LogsStatus {
 
 pub fn line(line: StoredLine) -> LogLineDto {
     LogLineDto {
-        time: line.time.to_rfc3339(),
+        time: rfc3339(line.time),
         device_id: line.device.to_string(),
         level: level(line.level),
         source: line.source.id().to_owned(),
@@ -232,12 +234,10 @@ pub fn line(line: StoredLine) -> LogLineDto {
     }
 }
 
-pub fn time(value: &str, field: &str) -> Result<DateTime<Utc>, DomainError> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|time| time.with_timezone(&Utc))
-        .map_err(|_| {
-            DomainError::validation(format!("{field} must be an RFC 3339 time.")).with_field(field)
-        })
+pub fn time(value: &str, field: &str) -> Result<Timestamp, DomainError> {
+    parse_rfc3339(value).ok_or_else(|| {
+        DomainError::validation(format!("{field} must be an RFC 3339 time.")).with_field(field)
+    })
 }
 
 /// A device id from the path; anything else is a device that does not exist.
@@ -366,7 +366,7 @@ mod tests {
                 .await
                 .expect("get")
                 .expect("device");
-            let now = u64::try_from(self.services.clock.now().timestamp_millis()).expect("time");
+            let now = u64::try_from(self.services.clock.now().as_millisecond()).expect("time");
             let lines = lines
                 .iter()
                 .map(|(source, path, message)| Line {

@@ -9,7 +9,6 @@ license.workspace = true
 
 [dependencies]
 axum = { workspace = true }
-chrono = { workspace = true }
 futures-util = { workspace = true }
 headquarter-contracts = { workspace = true }
 headquarter-core = { workspace = true }
@@ -22,6 +21,7 @@ hyper = { workspace = true, features = ["client", "http1", "server"] }
 # The apps' health checks (#35): HTTP and HTTPS, rustls with an explicit provider.
 hyper-rustls = { workspace = true, features = ["http1", "tls12"] }
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
+jiff = { workspace = true }
 ring = { workspace = true }
 rsauth = { workspace = true, features = ["axum", "password", "postgres"] }
 rustls = { workspace = true, features = ["tls12"] }

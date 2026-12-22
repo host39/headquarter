@@ -147,11 +147,11 @@ fn administrator(caller: &Caller) -> DomainResult<()> {
 mod tests {
     use std::collections::BTreeSet;
 
-    use chrono::TimeDelta;
     use headquarter_protocol::{
         CapabilityId, DevicePolicy, KeyHash, Level as LogLevel, Line, Logs, Platform, Sample,
         Source, Token,
     };
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::domains::apps::entities::LinkStatus;
@@ -290,7 +290,7 @@ mod tests {
         }
 
         fn sent(&self) -> u64 {
-            u64::try_from(self.clock.now().timestamp_millis()).expect("positive")
+            u64::try_from(self.clock.now().as_millisecond()).expect("positive")
         }
 
         /// Reports `containers` (name, label) as running Docker containers.
@@ -530,7 +530,7 @@ mod tests {
             ["wiki started"]
         );
 
-        setup.clock.advance(TimeDelta::minutes(1));
+        setup.clock.advance(SignedDuration::from_mins(1));
         let other = setup.device("pi", &[]).await;
         setup.share(&other, &[FieldId::Containers]).await;
         setup.report(&other, &[("wiki-2", Some("wiki"))]).await;

@@ -44,4 +44,5 @@ pub use crate::ports::logger::LogLevel;
 // Shared errors and types
 pub use crate::shared::constants::DEFAULT_PAGE_SIZE;
 pub use crate::shared::errors::{BoxError, Context, DomainError, DomainResult};
+pub use crate::shared::time::{parse_rfc3339, rfc3339};
 pub use crate::shared::types::{Caller, Environment, Level, PaginatedResult, PaginationOptions};

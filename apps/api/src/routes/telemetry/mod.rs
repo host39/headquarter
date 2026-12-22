@@ -251,7 +251,7 @@ mod tests {
             })
             .await
             .expect("enrolled");
-        let now = u64::try_from(services.clock.now().timestamp_millis()).expect("positive");
+        let now = u64::try_from(services.clock.now().as_millisecond()).expect("positive");
         services
             .telemetry
             .ingest(
@@ -490,7 +490,7 @@ mod tests {
             ]
             .map(|(column, cell)| (column.to_owned(), cell.to_owned())),
         );
-        let now = u64::try_from(world.services.clock.now().timestamp_millis()).expect("positive");
+        let now = u64::try_from(world.services.clock.now().as_millisecond()).expect("positive");
         world
             .services
             .telemetry

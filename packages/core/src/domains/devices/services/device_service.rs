@@ -7,9 +7,10 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use crate::shared::time::rfc3339;
 use headquarter_protocol::limits::DEFAULT_INTERVAL;
 use headquarter_protocol::{KeyHash, Platform, Secret, Token, TokenId};
+use jiff::Timestamp;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -75,8 +76,8 @@ pub struct ActivityFilter {
     pub device: Option<Uuid>,
     pub actor: Option<Uuid>,
     pub actions: Vec<AuditAction>,
-    pub from: Option<DateTime<Utc>>,
-    pub to: Option<DateTime<Utc>>,
+    pub from: Option<Timestamp>,
+    pub to: Option<Timestamp>,
 }
 
 #[derive(Clone)]
@@ -178,7 +179,7 @@ impl DeviceService {
                 "owner": record.owner,
                 "readOnly": record.read_only,
                 "requireApproval": record.require_approval,
-                "expiresAt": record.expires_at.to_rfc3339(),
+                "expiresAt": rfc3339(record.expires_at),
             }),
         );
         self.devices.insert_token(&record, &audit).await?;
@@ -735,7 +736,7 @@ fn random<const N: usize>() -> DomainResult<[u8; N]> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeDelta;
+    use jiff::SignedDuration;
 
     use headquarter_protocol::{DevicePolicy, FieldId};
 
@@ -882,7 +883,10 @@ mod tests {
         assert_eq!(token.to_string().parse::<Token>(), Ok(token));
         assert_eq!(record.owner, setup.admin.id().expect("account"));
         assert!(record.require_approval && !record.read_only);
-        assert_eq!(record.expires_at - record.created_at, TimeDelta::hours(1));
+        assert_eq!(
+            record.expires_at.duration_since(record.created_at),
+            SignedDuration::from_hours(1)
+        );
         assert!(record.matches(&token.secret));
 
         let audit = setup.repository.audit();
@@ -1004,7 +1008,7 @@ mod tests {
             "The token is for a openwrt device, but this agent runs on linux."
         );
 
-        setup.clock.advance(TimeDelta::hours(1));
+        setup.clock.advance(SignedDuration::from_hours(1));
         let error = setup
             .service
             .enroll(enroll(&token, 1))
@@ -1477,7 +1481,7 @@ mod tests {
             assert_eq!(error.expect_err("missing").code(), "ENTITY_NOT_FOUND");
         }
 
-        setup.clock.advance(TimeDelta::hours(1));
+        setup.clock.advance(SignedDuration::from_hours(1));
         assert!(
             setup
                 .service
@@ -1486,7 +1490,7 @@ mod tests {
                 .expect("tokens")
                 .is_empty()
         );
-        setup.clock.advance(TimeDelta::seconds(1));
+        setup.clock.advance(SignedDuration::from_secs(1));
         assert_eq!(setup.service.purge().await.expect("purged"), 1);
     }
 }

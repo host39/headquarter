@@ -10,12 +10,12 @@ license.workspace = true
 [dependencies]
 async-trait = { workspace = true }
 bytes = { workspace = true }
-chrono = { workspace = true }
 headquarter-core = { workspace = true }
 headquarter-protocol = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
+jiff = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }

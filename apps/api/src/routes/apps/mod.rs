@@ -610,7 +610,7 @@ mod tests {
             device.id
         );
         assert_eq!(services.apps.load(&file).await.expect("load"), None);
-        let now = u64::try_from(services.clock.now().timestamp_millis()).expect("time");
+        let now = u64::try_from(services.clock.now().as_millisecond()).expect("time");
         let containers = [
             ("jellyfin", None),
             ("wiki-1", Some("wiki")),

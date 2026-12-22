@@ -4,8 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use headquarter_core::{AppRepository, Audit, DomainResult, Level};
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use uuid::Uuid;
 
 use crate::repositories::devices::sqlx_device_repository::{
@@ -63,12 +64,12 @@ impl AppRepository for SqlxDeviceRepository {
         Ok(keys.into_iter().collect())
     }
 
-    async fn pin(&self, account: Uuid, app: &str, at: DateTime<Utc>) -> DomainResult<()> {
+    async fn pin(&self, account: Uuid, app: &str, at: Timestamp) -> DomainResult<()> {
         sqlx::query(
             "INSERT INTO app_pins (created_at, account_id, app_key) VALUES ($1, $2, $3) \
              ON CONFLICT DO NOTHING",
         )
-        .bind(at)
+        .bind(at.to_sqlx())
         .bind(account)
         .bind(app)
         .execute(&self.pool)
@@ -137,15 +138,15 @@ mod tests {
             serde_json::json!({ "app": key, "from": "public", "to": "managers" })
         );
 
-        repository.pin(account, &key, Utc::now()).await?;
-        repository.pin(account, &key, Utc::now()).await?;
+        repository.pin(account, &key, Timestamp::now()).await?;
+        repository.pin(account, &key, Timestamp::now()).await?;
         assert_eq!(
             repository.pins(account).await?,
             BTreeSet::from([key.clone()])
         );
         repository.unpin(account, &key).await?;
         assert!(repository.pins(account).await?.is_empty());
-        repository.pin(account, &key, Utc::now()).await?;
+        repository.pin(account, &key, Timestamp::now()).await?;
         sqlx::query("DELETE FROM auth.users WHERE id = $1")
             .bind(account)
             .execute(&pool)
