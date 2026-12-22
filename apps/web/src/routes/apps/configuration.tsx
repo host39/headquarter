@@ -86,7 +86,7 @@ const AppConfigurationPage: FC = () => {
                       onClick={() => setKey(app.key)}
                       className="flex items-center gap-3 text-sm font-medium"
                     >
-                      <AppIcon app={app} className="size-7" />
+                      <AppIcon warn app={app} className="size-7" />
                       {app.name}
                     </button>
                   ),
@@ -123,7 +123,7 @@ const AppConfigurationPage: FC = () => {
                   onClick={() => setKey(app.key)}
                   className="flex w-full items-center gap-3 text-left"
                 >
-                  <AppIcon app={app} className="size-9" />
+                  <AppIcon warn app={app} className="size-9" />
                   <span className="min-w-0 flex-1">
                     <span className="block font-medium">{app.name}</span>
                     <span className="block truncate text-[13px] text-muted">{app.address}</span>
