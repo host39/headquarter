@@ -51,6 +51,9 @@ android {
     lint {
         warningsAsErrors = true
         abortOnError = true
+        // The failure itself names only the first finding.
+        textReport = true
+        textOutput = file("stdout")
         // It targets the newest API level the pinned plugin knows.
         disable += setOf("OldTargetApi", "GradleDependency", "AndroidGradlePluginVersion")
     }

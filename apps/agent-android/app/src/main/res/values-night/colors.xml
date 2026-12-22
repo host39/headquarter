@@ -12,7 +12,6 @@
     <color name="accent_tint">#2c4353</color>
     <color name="accent_hover">#a9c8da</color>
     <color name="on_accent">#1a232b</color>
-    <color name="up">#6fa287</color>
     <color name="up_fg">#9cc9b0</color>
     <color name="up_tint">#263f36</color>
     <color name="degraded_fg">#e9c17a</color>
