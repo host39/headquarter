@@ -25,7 +25,7 @@ headquarter-api = { path = "apps/api" }
 
 # Authentication (https://github.com/atb00ker/rsauth): pinned to a commit until the first release.
 # Members enable only the features they use.
-rsauth = { git = "https://github.com/atb00ker/rsauth", rev = "a9a58dbf7df49645a9029dc4f34cbd503c69746e", default-features = false }
+rsauth = { git = "https://github.com/atb00ker/rsauth", rev = "2cf12dc00de6491a731037f6212d16d6ee1523e8", default-features = false }
 
 # External crates
 async-trait = "0.1.92"
