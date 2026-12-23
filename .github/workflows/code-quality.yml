@@ -359,15 +359,12 @@ jobs:
         run: cargo test -p headquarter-agent -p headquarter-os -p headquarter-protocol --locked
 
       - name: Build
-        if: ${{ !cancelled() }}
         run: echo "BINARY=$(bash scripts/agent-build.sh "$TARGET")" >> "$GITHUB_ENV"
 
       - name: Check the size budget
-        if: ${{ !cancelled() }}
         run: bash scripts/agent-size.sh "$TARGET" "$BINARY"
 
       - name: Install, enroll, update and uninstall
-        if: ${{ !cancelled() }}
         run: bash scripts/agent-computer-check.sh "$BINARY"
 
   # The Android agent library for each ABI (#89, ADR-013): Clippy and a size-optimized build with
