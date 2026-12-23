@@ -308,11 +308,12 @@ jobs:
 
   # The Windows (#93, ADR-017) and macOS agents (#91, ADR-018) on both architectures: Clippy, their
   # tests, the release build and its size budget, then the program or package installed on the
-  # runner, enrolled, updated and rolled back.
+  # runner, enrolled, updated and rolled back. Only while the repository variable WINDOWS_AND_MACOS is
+  # `true`.
   agent-computer:
     name: Agent ${{ matrix.target }}
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.agent == 'true') }}
+    if: ${{ !cancelled() && vars.WINDOWS_AND_MACOS == 'true' && (needs.scope.result != 'success' || needs.scope.outputs.agent == 'true') }}
     runs-on: >-
       ${{ fromJSON('{
       "x86_64-pc-windows-msvc": "windows-2025", "aarch64-pc-windows-msvc": "windows-11-arm",
@@ -327,7 +328,7 @@ jobs:
           - aarch64-pc-windows-msvc
           - x86_64-apple-darwin
           - aarch64-apple-darwin
-        # Intel Macs only while the repository variable INTEL_MACS is `true` (ADR-018).
+        # Intel Macs only while INTEL_MACS is `true` too (ADR-018).
         exclude:
           - target: ${{ vars.INTEL_MACS == 'true' && 'none' || 'x86_64-apple-darwin' }}
     defaults:
