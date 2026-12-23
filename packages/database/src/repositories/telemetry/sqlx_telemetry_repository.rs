@@ -13,6 +13,7 @@ use jiff_sqlx::ToSqlx;
 use sqlx::types::Json;
 use uuid::Uuid;
 
+use crate::repositories::devices::invalid;
 use crate::types::DbPool;
 
 /// Day partitions of `telemetry_samples` are named with this prefix and the day as `YYYYMMDD`.
@@ -149,18 +150,17 @@ impl TelemetryRepository for SqlxTelemetryRepository {
         .fetch_all(&self.pool)
         .await
         .map_err(failed(KEY))?;
-        // A field this build no longer knows is skipped.
-        Ok(rows
-            .into_iter()
-            .filter_map(|row| {
-                Some(Reading {
-                    field: FieldId::parse(&row.field)?,
+        rows.into_iter()
+            .map(|row| {
+                Ok(Reading {
+                    field: FieldId::parse(&row.field)
+                        .ok_or_else(|| invalid("telemetry_latest.field"))?,
                     value: row.value.0,
                     sampled_at: row.sampled_at.to_jiff(),
                     received_at: row.received_at.to_jiff(),
                 })
             })
-            .collect())
+            .collect()
     }
 
     async fn latest(&self, field: FieldId) -> DomainResult<Vec<(Uuid, Reading)>> {

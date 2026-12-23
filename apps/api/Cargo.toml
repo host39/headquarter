@@ -20,7 +20,7 @@ headquarter-victorialogs = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "server"] }
 # The apps' health checks (#35): HTTP and HTTPS, rustls with an explicit provider.
 hyper-rustls = { workspace = true, features = ["http1", "tls12"] }
-hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
+hyper-util = { workspace = true, features = ["client-legacy", "http1", "server-graceful", "service", "tokio"] }
 jiff = { workspace = true }
 ring = { workspace = true }
 rsauth = { workspace = true, features = ["axum", "password", "postgres"] }
@@ -31,7 +31,7 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true }
 tokio-rustls = { workspace = true, features = ["tls12"] }
-tower = { workspace = true }
+tower = { workspace = true, features = ["util"] }
 tower-http = { workspace = true, features = ["decompression-gzip", "fs", "limit"] }
 tracing = { workspace = true }
 utoipa = { workspace = true }
@@ -45,7 +45,6 @@ flate2 = { workspace = true }
 headquarter-core = { workspace = true, features = ["testing"] }
 http-body-util = { workspace = true }
 rsauth = { workspace = true, features = ["testing"] }
-tower = { workspace = true, features = ["util"] }
 
 [lints]
 workspace = true

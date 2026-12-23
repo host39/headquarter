@@ -1,6 +1,6 @@
 // The Activity log in words: what was done, how it ended, and why.
 
-import type { ActivityDto, CommandDto, CommandState } from "@headquarter/contracts";
+import type { ActivityDto, CommandState } from "@headquarter/contracts";
 import { fieldName } from "@web/lib/fields";
 import { z } from "zod";
 
@@ -182,9 +182,6 @@ export function tell({ action, details }: ActivityDto, person: (id: unknown) => 
     reason: action === "command.queued" ? "Waiting for the device" : reasonText(known.reason),
   };
 }
-
-export const isWaiting = ({ state }: CommandDto) =>
-  state === "queued" || state === "sent" || state === "awaitingOwner";
 
 /** What the Outcome filter offers, as the actions the hub filters by. */
 export const OUTCOME_FILTERS: Record<string, { name: string; action: string }> = {

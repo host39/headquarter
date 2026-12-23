@@ -178,21 +178,18 @@ fn version(value: i64, column: &str) -> DomainResult<u64> {
     u64::try_from(value).map_err(|_| invalid(column))
 }
 
-/// History by field from the stored days. Ids this build no longer knows are skipped, like the
-/// protocol does.
+/// History by field from the stored days.
 fn stored_history(stored: BTreeMap<String, u16>) -> DomainResult<BTreeMap<FieldId, History>> {
     let mut history = BTreeMap::new();
     for (id, days) in stored {
-        if let Some(field) = FieldId::parse(&id) {
-            let kept = History::parse(days).ok_or_else(|| invalid("devices.field-history"))?;
-            history.insert(field, kept);
-        }
+        let bad = || invalid("devices.field-history");
+        let field = FieldId::parse(&id).ok_or_else(bad)?;
+        history.insert(field, History::parse(days).ok_or_else(bad)?);
     }
     Ok(history)
 }
 
 /// Log settings as stored: `{"days": {"logs.journal": 30, "/var/log/x.log": 7}, "paths": [...]}`.
-/// Keys of log sources this build does not know are skipped.
 fn stored_logs(stored: serde_json::Value) -> DomainResult<LogSettings> {
     let bad = || invalid("devices.log-settings");
     let mut logs = LogSettings::default();
@@ -202,9 +199,7 @@ fn stored_logs(stored: serde_json::Value) -> DomainResult<LogSettings> {
                 .as_u64()
                 .and_then(|days| u16::try_from(days).ok())
                 .ok_or_else(bad)?;
-            if let Some(key) = LogKey::parse(id) {
-                logs.days.insert(key, days);
-            }
+            logs.days.insert(LogKey::parse(id).ok_or_else(bad)?, days);
         }
     }
     if let Some(paths) = stored.get("paths") {
