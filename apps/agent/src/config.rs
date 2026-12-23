@@ -390,7 +390,7 @@ mod tests {
     fn a_minimal_config_takes_the_defaults() {
         let config = parse(r#"{ "hub": "https://192.168.1.10:3443/" }"#).expect("valid");
         assert_eq!(config.address(), "192.168.1.10:3443");
-        assert_eq!(config.state, PathBuf::from("/var/lib/headquarter-agent"));
+        assert_eq!(config.state, places().state);
         assert!(config.capabilities.is_empty() && !config.read_only);
         assert_eq!(config.buffer(Platform::OpenWrt), 64 * 1024);
         assert_eq!(config.buffer(Platform::Linux), 1024 * 1024);
@@ -417,7 +417,7 @@ mod tests {
     fn lists_narrow_the_fields_to_the_platform() {
         let config = parse(
             r#"{ "hub": "hub:3443", "fields": ["device.hostname", "router.leases"],
-                 "capabilities": ["dns.servers"], "source": "10.0.0.2", "interface": "wg0",
+                 "capabilities": ["dns.servers"], "source": "10.0.0.2",
                  "interval": 600, "log": "debug" }"#,
         )
         .expect("valid");
@@ -458,6 +458,7 @@ mod tests {
         Ok(config)
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn reads_the_uci_form() {
         let config = uci("\
