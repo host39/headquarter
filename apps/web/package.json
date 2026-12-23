@@ -4,6 +4,9 @@
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
+  "imports": {
+    "#pwa": "./pwa/plugin.ts"
+  },
   "scripts": {
     "dev": "rsbuild dev --port 4000",
     "build": "rsbuild build",
@@ -11,7 +14,7 @@
     "check": "pnpm type-check && biome check .",
     "check:fix": "biome check --write .",
     "type-check": "tsc --noEmit",
-    "test": "rstest run",
+    "test": "rstest run && node --test pwa/worker.check.mjs",
     "format": "biome format --write ."
   },
   "dependencies": {

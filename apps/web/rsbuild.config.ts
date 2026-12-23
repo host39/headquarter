@@ -1,12 +1,19 @@
 import path from "node:path";
 import { defineConfig } from "@rsbuild/core";
 import { pluginReact } from "@rsbuild/plugin-react";
+import { pluginPwa } from "#pwa";
 
 // The web app calls its own origin. In development the dev server passes these on to the API.
 const api = process.env.API_PROXY_TARGET || "http://localhost:3000";
 
 export default defineConfig({
-  plugins: [pluginReact()],
+  plugins: [
+    pluginReact(),
+    pluginPwa({
+      serverPaths: ["/api", "/health", "/.well-known", "/mcp", "/authorize", "/token", "/register"],
+      publicFiles: ["/theme.js"],
+    }),
+  ],
   html: {
     template: "index.html",
     title: "Headquarter",
@@ -22,7 +29,7 @@ export default defineConfig({
       { tag: "link", attrs: { rel: "icon", href: "/favicon.ico", sizes: "any" } },
       { tag: "link", attrs: { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" } },
       { tag: "link", attrs: { rel: "apple-touch-icon", href: "/apple-touch-icon-180.png" } },
-      { tag: "link", attrs: { rel: "manifest", href: "/site.webmanifest" } },
+      { tag: "link", attrs: { rel: "manifest", href: "/manifest.webmanifest" } },
     ],
   },
   server: {
