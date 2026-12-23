@@ -19,13 +19,13 @@ ids! {
         ///
         /// [ADR-013]: https://github.com/host39/headquarter/blob/main/docs/adr/013-android-agent-without-ui.md
         Android => "android",
-        /// The agent runs as a Windows service ([ADR-016]).
+        /// The agent runs as a Windows service ([ADR-017]).
         ///
-        /// [ADR-016]: https://github.com/host39/headquarter/blob/main/docs/adr/016-windows-agent.md
+        /// [ADR-017]: https://github.com/host39/headquarter/blob/main/docs/adr/017-windows-agent.md
         Windows => "windows",
-        /// The agent runs as a launch daemon ([ADR-017]).
+        /// The agent runs as a launch daemon ([ADR-018]).
         ///
-        /// [ADR-017]: https://github.com/host39/headquarter/blob/main/docs/adr/017-macos-agent.md
+        /// [ADR-018]: https://github.com/host39/headquarter/blob/main/docs/adr/018-macos-agent.md
         MacOs => "macos",
     }
 }

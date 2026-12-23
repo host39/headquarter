@@ -19,7 +19,7 @@
 //! policy, and prints its outcome. `update-apply` is the updater: run as root by the update unit,
 //! it installs the release the agent asked for, waits for the new agent and rolls back when it
 //! does not come back (ADR-012). `install` and `uninstall` put the program and its services in
-//! place on Windows and take the services away again (ADR-016).
+//! place on Windows and take the services away again (ADR-017).
 
 use std::fs;
 use std::io::{self, Read, Write};

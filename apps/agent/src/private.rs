@@ -1,8 +1,8 @@
 //! Files only the agent may open. On Unix the mode of each file and folder says so. On Windows a
 //! file inherits the access rules of its folder, which `headquarter-agent install` sets on the
-//! agent's own folders ([ADR-016]), so nothing is set per file.
+//! agent's own folders ([ADR-017]), so nothing is set per file.
 //!
-//! [ADR-016]: https://github.com/host39/headquarter/blob/main/docs/adr/016-windows-agent.md
+//! [ADR-017]: https://github.com/host39/headquarter/blob/main/docs/adr/017-windows-agent.md
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;

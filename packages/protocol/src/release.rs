@@ -68,13 +68,13 @@ pub enum Package {
     ///
     /// [ADR-013]: https://github.com/host39/headquarter/blob/main/docs/adr/013-android-agent-without-ui.md
     Android,
-    /// The Windows program itself, which installs and replaces its own file ([ADR-016]).
+    /// The Windows program itself, which installs and replaces its own file ([ADR-017]).
     ///
-    /// [ADR-016]: https://github.com/host39/headquarter/blob/main/docs/adr/016-windows-agent.md
+    /// [ADR-017]: https://github.com/host39/headquarter/blob/main/docs/adr/017-windows-agent.md
     Exe,
-    /// A macOS installer package ([ADR-017]).
+    /// A macOS installer package ([ADR-018]).
     ///
-    /// [ADR-017]: https://github.com/host39/headquarter/blob/main/docs/adr/017-macos-agent.md
+    /// [ADR-018]: https://github.com/host39/headquarter/blob/main/docs/adr/018-macos-agent.md
     Pkg,
 }
 

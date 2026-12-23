@@ -2,12 +2,14 @@
 # Assembles an agent release (ADR-012) from built binaries: one tarball per ISA (with the
 # systemd unit and install.sh, #13), a .deb for amd64, arm64 and armhf, an OpenWrt .apk for
 # each OpenWrt architecture of each ISA (#14, signed when AGENT_APK_KEY is set), the manifest
-# `release.json` that the release key signs, and SHA256SUMS. Timestamps follow
+# `release.json` that the release key signs, and SHA256SUMS. Windows gets the bare .exe for x64
+# and arm64 (#93), which installs itself. Timestamps follow
 # SOURCE_DATE_EPOCH, the time of the tagged commit by default, so archives can be rebuilt.
 #
 #   scripts/agent-release.sh <version> <binaries> <output>
 #
-# <binaries> holds <target>/headquarter-agent for each of the five targets.
+# <binaries> holds <target>/headquarter-agent for each of the five Linux targets and
+# <target>/headquarter-agent.exe for the two Windows ones.
 set -euo pipefail
 
 version=${1-}
@@ -76,7 +78,17 @@ for pair in "${pairs[@]}"; do
     '{file: $file, kind: "deb", isa: $isa, arch: $arch, target: $target, sha256: $sha256, size: $size}')")
 done
 
+# The Windows architecture names of downloads, by target.
+for pair in x86_64-pc-windows-msvc:x86_64:x64 aarch64-pc-windows-msvc:aarch64:arm64; do
+  IFS=: read -r target isa arch <<< "$pair"
+  file="headquarter-agent-$version-$arch.exe"
+  install -m 0644 "$binaries/$target/headquarter-agent.exe" "$output/$file"
+  entries+=("$(jq -cn --arg file "$file" --arg isa "$isa" --arg target "$target" --arg arch "$arch" \
+    --arg sha256 "$(sha256sum "$output/$file" | cut -d' ' -f1)" --argjson size "$(stat -c %s "$output/$file")" \
+    '{file: $file, kind: "exe", isa: $isa, arch: $arch, target: $target, sha256: $sha256, size: $size}')")
+done
+
 printf '%s\n' "${entries[@]}" | jq -s --arg version "$version" \
   '{name: "headquarter-agent", version: $version, artifacts: .}' > "$output/release.json"
-(cd "$output" && sha256sum -- *.tar.gz *.deb *.apk *.json > SHA256SUMS)
+(cd "$output" && sha256sum -- *.tar.gz *.deb *.apk *.exe *.json > SHA256SUMS)
 echo "Assembled headquarter-agent $version in $output"

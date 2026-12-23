@@ -1,4 +1,4 @@
-//! The agent as a Windows program ([ADR-016]): `install` puts it in place with its two services,
+//! The agent as a Windows program ([ADR-017]): `install` puts it in place with its two services,
 //! `service` and `update-service` are what the service manager starts, and [`replace`] is the
 //! updater's installer.
 //!
@@ -6,7 +6,7 @@
 //! on the computer. `headquarter-agent-update` runs as the system, only while an update installs;
 //! the agent may start it and nothing more, and it trusts nothing the agent wrote.
 //!
-//! [ADR-016]: https://github.com/host39/headquarter/blob/main/docs/adr/016-windows-agent.md
+//! [ADR-017]: https://github.com/host39/headquarter/blob/main/docs/adr/017-windows-agent.md
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -444,8 +444,10 @@ mod tests {
         let hash = digest(&SHA1_FOR_LEGACY_USE_ONLY, &name);
         let parts: Vec<_> = hash
             .as_ref()
-            .chunks_exact(4)
-            .map(|part| u32::from_le_bytes(part.try_into().expect("four bytes")).to_string())
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|part| u32::from_le_bytes(*part).to_string())
             .collect();
         assert_eq!(SID, format!("S-1-5-80-{}", parts.join("-")));
     }
