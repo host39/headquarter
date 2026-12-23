@@ -107,10 +107,12 @@ jobs:
           retention-days: 3
 
   # The Windows programs (ADR-017) and the macOS packages (ADR-018), each built on its own system, and
-  # not code signed.
+  # not code signed. Only while the repository variable WINDOWS_AND_MACOS is `true`; a release without
+  # them has the Linux and OpenWrt files.
   build-computer:
     name: Build ${{ matrix.target }} (${{ matrix.copy }})
     needs: version
+    if: vars.WINDOWS_AND_MACOS == 'true'
     runs-on: >-
       ${{ fromJSON('{
       "x86_64-pc-windows-msvc": "windows-2025", "aarch64-pc-windows-msvc": "windows-11-arm",
@@ -126,7 +128,7 @@ jobs:
           - x86_64-apple-darwin
           - aarch64-apple-darwin
         copy: [first, second]
-        # Intel Macs only while the repository variable INTEL_MACS is `true` (ADR-018).
+        # Intel Macs only while INTEL_MACS is `true` too (ADR-018).
         exclude:
           - target: ${{ vars.INTEL_MACS == 'true' && 'none' || 'x86_64-apple-darwin' }}
     defaults:
@@ -183,6 +185,8 @@ jobs:
   publish:
     name: Sign and publish
     needs: [version, build, build-computer]
+    # A skipped build-computer would skip this job and the feed without a condition of their own.
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.build-computer.result == 'success' || (needs.build-computer.result == 'skipped' && vars.WINDOWS_AND_MACOS != 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
@@ -244,6 +248,7 @@ jobs:
       - name: Assemble
         env:
           AGENT_APK_KEY: ${{ secrets.AGENT_APK_KEY }}
+          WINDOWS_AND_MACOS: ${{ vars.WINDOWS_AND_MACOS }}
           INTEL_MACS: ${{ vars.INTEL_MACS }}
         run: |
           [ -n "$AGENT_APK_KEY" ] || { echo "AGENT_APK_KEY is not set" >&2; exit 1; }
@@ -299,7 +304,7 @@ jobs:
   feed:
     name: OpenWrt feed
     needs: [version, publish]
-    if: ${{ !contains(needs.version.outputs.version, '-') }}
+    if: ${{ !cancelled() && needs.publish.result == 'success' && !contains(needs.version.outputs.version, '-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
