@@ -24,11 +24,11 @@ headquarter-agent uninstall                      # Windows
 - `update-apply` is the updater (see Updates). The update unit runs it as root; it prints the outcome as JSON, or that no update was requested.
 - `install` and `uninstall` put the program and its services in place on Windows and take the services away (see Windows). The service manager starts `service` and `update-service`.
 
-The config path defaults to `/etc/headquarter-agent/config.json`, to `/etc/config/headquarter-agent` on OpenWrt (see OpenWrt Package) and to `C:\ProgramData\headquarter-agent\config.json` on Windows. Logs go to standard error as `LEVEL key field=value` lines; systemd and procd add the time. The Windows services write to a file. Secrets (the token secret, private keys) are never logged.
+The config path defaults to `/etc/headquarter-agent/config.json`, to `/etc/config/headquarter-agent` on OpenWrt (see OpenWrt Package) and to `C:\ProgramData\headquarter-agent\config.json` on Windows. Logs go to standard error as `LEVEL key field=value` lines; systemd and procd add the time. The Windows services write to a file, and so does the agent on macOS with `--log-file <path>` before the command. Secrets (the token secret, private keys) are never logged.
 
 ## Config File
 
-JSON on Linux and Windows, UCI on OpenWrt (below). On Linux the file is owned by root and readable by the agent's group (`root:headquarter-agent`, mode `0640`, see Linux Packages). Only `hub` is required. Unknown keys and unknown field or capability ids are refused, so a typo cannot widen or silently narrow the policy.
+JSON on Linux, Windows and macOS, UCI on OpenWrt (below). On Linux and macOS the file is owned by root and readable by the agent's group (`root:headquarter-agent`, mode `0640`, see Linux Packages). Only `hub` is required. Unknown keys and unknown field or capability ids are refused, so a typo cannot widen or silently narrow the policy.
 
 ```json
 {
@@ -49,8 +49,8 @@ JSON on Linux and Windows, UCI on OpenWrt (below). On Linux the file is owned by
 | --- | --- | --- |
 | `hub` | required | The hub's device listener, `host:port` (an `https://` prefix is accepted). A name is resolved on every connect |
 | `source` | none | Local address the connection leaves from |
-| `interface` | none | Interface the connection leaves through (`SO_BINDTODEVICE`, needs `CAP_NET_RAW` only before Linux 5.7). Linux and OpenWrt only: `source` picks the way out on Windows |
-| `state` | `/var/lib/headquarter-agent`; `/etc/headquarter-agent` on OpenWrt, where `/var` is in RAM; `C:\ProgramData\headquarter-agent\state` on Windows | State directory, created with mode `0700` |
+| `interface` | none | Interface the connection leaves through (`SO_BINDTODEVICE`, needs `CAP_NET_RAW` only before Linux 5.7). Linux and OpenWrt only: `source` picks the way out on Windows and macOS |
+| `state` | `/var/lib/headquarter-agent`; `/etc/headquarter-agent` on OpenWrt, where `/var` is in RAM; `C:\ProgramData\headquarter-agent\state` on Windows; `/var/db/headquarter-agent` on macOS | State directory, created with mode `0700` |
 | `interval` | none | Shortest report interval in seconds this device accepts (60 to 86400); a longer interval set by the owner applies as set |
 | `fields` | every field of the platform | Fields this device allows (the device policy) |
 | `capabilities` | none | Write capabilities this device allows |
@@ -107,7 +107,7 @@ A module implements `Collector` (reads catalog fields), `Tail` (reads new log li
 | `logs` (default) | `modules::journal`, `modules::logread`, `modules::files`, `modules::containers` | Log sources (see Logs): `logs.journal` (Linux), `logs.logread` (OpenWrt), `logs.docker` and `logs.podman` (Linux, with `containers`), and files at the paths of the policy |
 | `router` (default) | `modules::router`, `uci`, `wireguard` | OpenWrt only: `router.leases` (dnsmasq's lease file and odhcpd's, at the `leasefile` their UCI sections name; one row per address with MAC and hostname), `router.hosts` (`host` and `domain` sections of `/etc/config/dhcp` with a name and an address), `router.routes` (the main table from `/proc/net/route` and `/proc/net/ipv6_route`; rejected, local, loopback, link-local and multicast routes left out), `router.peers` (each WireGuard interface's peers over generic netlink: public key, endpoint, last handshake in Unix seconds; private and preshared keys are never parsed, and the buffer is zeroed), `router.firewall` (each zone's input, output and forward policy from `/etc/config/firewall`); the capabilities `dns.servers`, `hosts.entries` and `routes.static` (`modules::changes`, see OpenWrt Changes), and `tailnet.refresh` where ZTNET is installed (`modules::names`) |
 
-On Windows `modules::windows` reads the fields of `device`, `health`, `network` and `apps` through [`headquarter-os`](../../packages/os) (see Windows).
+On Windows `modules::windows` and on macOS `modules::macos` read the fields of `device`, `health`, `network` and `apps` through [`headquarter-os`](../../packages/os) (see Windows and macOS Package). Log files work on macOS as on Linux; the other log sources do not exist there.
 
 The Linux and OpenWrt collectors start no process and read under a root directory (`/` in the binary, a fixture tree under `fixtures/` in tests). Disk use covers ext2/3/4, xfs, btrfs, zfs, f2fs, vfat, exFAT, NTFS, jffs2 and ubifs; tmpfs, squashfs, overlays and network filesystems are left out, so a hung NFS mount cannot block the agent's thread. Temperatures outside -60 to 200 °C come from absent sensors and are dropped.
 
@@ -191,10 +191,10 @@ Release binaries follow ADR-007 and ADR-012. `scripts/agent-build.sh <target>` b
 
 | Script | Does |
 | --- | --- |
-| `scripts/agent-build.sh <target>` | Builds and prints the binary's path (a Windows target on Windows, in Git Bash); installs the pinned nightly with `rust-src` when missing |
+| `scripts/agent-build.sh <target>` | Builds and prints the binary's path (a Windows target on Windows, in Git Bash; a macOS target on a Mac); installs the pinned nightly with `rust-src` when missing |
 | `scripts/agent-size.sh <target> <binary>` | Fails when the binary is over its target's budget |
 | `scripts/agent-smoke.sh <target> <binary>` | Enrolls against a stand-in TLS hub under qemu-user: the handshake with the pinned key must work, and a wrong pin must be refused |
-| `scripts/agent-release.sh <version> <binaries> <output>` | One tarball per ISA (binary and LICENSE), the packages below, the Windows programs, `release.json` with each file's SHA-256 and size, `SHA256SUMS` |
+| `scripts/agent-release.sh <version> <binaries> <output>` | One tarball per ISA (binary and LICENSE), the packages below, the Windows programs and macOS packages, `release.json` with each file's SHA-256 and size, `SHA256SUMS` |
 | `scripts/agent-sign.sh <output>` | Signs `release.json` with minisign and checks the signature against a key in `packages/protocol/release.pub` |
 
 Locally they need rustup, `cargo install --locked cargo-zigbuild cargo-auditable`, Zig (`pip install ziglang` works), and for the smoke test `openssl`, `python3` and `qemu-user`.
@@ -209,7 +209,7 @@ Before the first release the owner sets up the key (ADR-012 leaves the choice be
 2. Replace the comment line in `packages/protocol/release.pub` with the key line of `release.pub` (one key per line; a second line during a key change). The agent and the hub compile it in, so only releases signed by it install. Until then an agent trusts no release and refuses every update.
 3. In the repository settings, create the `release` environment with required reviewers and tag rule `v*`, and add the text of `release.key` as its secret `AGENT_RELEASE_KEY`. Keep an offline copy of the key.
 
-Releases also carry the Linux packages and the OpenWrt packages below, built from the same binaries, and the Windows programs, built on Windows.
+Releases also carry the Linux packages and the OpenWrt packages below, built from the same binaries, and the Windows programs and macOS packages, each built on its own system.
 
 ## Linux Packages
 
@@ -357,7 +357,7 @@ The second line also deletes the device's identity.
 
 ### Checks and Measurements on Windows
 
-`scripts/agent-computer-check.sh <release binary>` installs the program on a throwaway Windows machine and tries it against a stand-in hub: enrollment, the shared fields and no others, who may open the data folder, a restart, a crash, an update, a rollback and the removal. The Windows jobs run it on pull requests, on Intel and ARM.
+`scripts/agent-computer-check.sh <release binary> <target>` installs the program on a throwaway Windows machine and tries it against a stand-in hub: enrollment, the shared fields and no others, who may open the data folder, a restart, a crash, an update, a rollback and the removal. The Windows jobs run it on pull requests, on Intel and ARM.
 
 The release build, idle for a minute after a report:
 
@@ -371,15 +371,54 @@ The release build, idle for a minute after a report:
 
 Not tried: a real computer, a laptop's battery, and what Windows shows for an unsigned download.
 
+## macOS Package
+
+[ADR-018](../../docs/adr/018-macos-agent.md) ships one package per architecture for macOS 13 and later, `headquarter-agent-<version>-arm64.pkg` (Apple silicon) and `-x86_64.pkg` (Intel). It is **not signed or notarized**, so a double-click on a downloaded package is refused. Install it in Terminal.
+
+### Install on macOS
+
+```sh
+shasum -a 256 headquarter-agent-<version>-arm64.pkg         # compare with SHA256SUMS of the release
+sudo installer -pkg headquarter-agent-<version>-arm64.pkg -target /
+echo '{ "hub": "192.168.1.10:3443" }' |
+  sudo install -m 0640 -g _headquarter-agent /dev/stdin /etc/headquarter-agent/config.json
+
+agent=/opt/headquarter-agent/bin/headquarter-agent
+sudo -u _headquarter-agent $agent sample                    # what this Mac would share
+sudo -u _headquarter-agent $agent enroll                    # paste the token, then Enter, Ctrl+D
+sudo launchctl kickstart system/com.host39.headquarter.agent
+```
+
+macOS shows once that a background item was added. Turning it off under System Settings, General, Login Items & Extensions stops the agent.
+
+| File from `packaging/pkg` | Installed as | Purpose |
+| --- | --- | --- |
+| `com.host39.headquarter.agent.plist` | `/Library/LaunchDaemons/` | The agent, as the hidden user `_headquarter-agent`; ends quietly until enrolled |
+| `com.host39.headquarter.agent.update.plist` | `/Library/LaunchDaemons/` | The root updater (see Updates), started when the agent leaves a request and with the Mac |
+| `scripts/preinstall`, `scripts/postinstall` | package scripts | Create the user, folders and log folder, load both daemons, restart the agent on an upgrade |
+| `uninstall.sh` | `/opt/headquarter-agent/bin/` | Removes the agent; with `--purge` also the config, identity, logs and user |
+
+The program is `/opt/headquarter-agent/bin/headquarter-agent` and its log `/var/log/headquarter-agent/agent.log`, in UTC; at 1 MiB it becomes `.old` and a new one starts. After a change of the config, run `sudo launchctl kickstart -k system/com.host39.headquarter.agent`.
+
+`health.temperature`, `net.tailnet`, `containers.list` and the system log are Not Supported on macOS. `apps.host39` lists the host39 apps in `/Applications`.
+
+### Checks and Measurements on macOS
+
+`scripts/agent-pkg.sh <version> <target> <binary> <output>` builds the package with `pkgbuild`, on a Mac. `scripts/agent-computer-check.sh <release binary> <target>` does on a throwaway Mac what it does on Windows, with the package.
+
+MACMEASUREMENTS
+
+Not tried: a real Mac, a MacBook's battery, and what macOS shows for an unsigned download.
+
 ## Updates
 
 `agent.update` (#31, [ADR-012](../../docs/adr/012-agent-packaging-signing-and-updates.md)) moves a device to a newer signed release. An administrator sends it like any command, so the device policy, the owner policy, Read Only and Ask Me apply; the hub refuses it unless the release is on the hub and newer than the agent's version.
 
 1. The operator imports a release into the hub: `server release <directory>` with `release.json`, `release.json.minisig` and the artifacts. The hub checks the signature against the compiled-in keys and every file against the manifest, stores it in Postgres and keeps the three newest releases. `GET /api/v1/releases` lists them; a device's details say `needsUpdate` when the latest release is newer than its agent.
-2. The agent fetches `release.json` and its signature from `/agent/update`, checks the signature with its own compiled-in keys (the hub holds no key and cannot forge one), picks the artifact for its install (the `.deb` for its Debian architecture, the `.apk` for its OpenWrt architecture, the `.exe` for its Windows architecture, else the tarball for its ISA), downloads it and checks its size and SHA-256. A package install also fetches the running release, the copy to roll back to. Then it writes `request.json` into its spool (`/var/lib/headquarter-agent/update`, `/tmp/headquarter-agent` on OpenWrt, `C:\ProgramData\headquarter-agent\update` on Windows), and on Windows starts the updater's service.
-3. The updater, a separate root unit that survives the agent's restart, checks the signature, the version and every hash again on its own, keeps the previous release, installs (`dpkg -i`, `apk add --no-network`, or replacing the binary and restarting the service, as on Windows), and waits up to ten minutes for the new agent's first successful poll. If it does not come, it installs the previous release again. It writes `outcome.json` into its state directory, and the agent reports it as the command's result.
+2. The agent fetches `release.json` and its signature from `/agent/update`, checks the signature with its own compiled-in keys (the hub holds no key and cannot forge one), picks the artifact for its install (the `.deb` for its Debian architecture, the `.apk` for its OpenWrt architecture, the `.exe` or `.pkg` for its Windows or macOS architecture, else the tarball for its ISA), downloads it and checks its size and SHA-256. A package install also fetches the running release, the copy to roll back to. Then it writes `request.json` into its spool (`/var/lib/headquarter-agent/update`, `/tmp/headquarter-agent` on OpenWrt, `C:\ProgramData\headquarter-agent\update` on Windows, `/var/db/headquarter-agent/update` on macOS), and on Windows starts the updater's service.
+3. The updater, a separate root unit that survives the agent's restart, checks the signature, the version and every hash again on its own, keeps the previous release, installs (`dpkg -i`, `apk add --no-network`, `installer -pkg`, or replacing the binary and restarting the service, as on Windows), and waits up to ten minutes for the new agent's first successful poll. If it does not come, it installs the previous release again. It writes `outcome.json` into its state directory, and the agent reports it as the command's result.
 
-A tampered artifact, a signature by another key, an older or equal version and a release without an artifact for the device are refused before anything is installed. The updater never downgrades. Updates are on Linux, OpenWrt and Windows; `spool` and `updater` in the config move the two directories (the Linux `.path` unit watches the default spool).
+A tampered artifact, a signature by another key, an older or equal version and a release without an artifact for the device are refused before anything is installed. The updater never downgrades. Updates are on Linux, OpenWrt, Windows and macOS; `spool` and `updater` in the config move the two directories (the Linux `.path` unit watches the default spool).
 
 ## Tests
 

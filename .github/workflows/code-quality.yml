@@ -306,9 +306,10 @@ jobs:
             bash scripts/agent-openwrt-check.sh dist-openwrt/*_mips_24kc.apk
           fi
 
-  # The Windows agent (#93, ADR-017) on both architectures: Clippy, its tests, the release build and
-  # its size budget, then the program installed on the runner, enrolled, updated and rolled back.
-  agent-windows:
+  # The Windows (#93, ADR-017) and macOS agents (#91, ADR-018) on both architectures: Clippy, their
+  # tests, the release build and its size budget, then the program or package installed on the
+  # runner, enrolled, updated and rolled back.
+  agent-computer:
     name: Agent ${{ matrix.target }}
     needs: scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.agent == 'true') }}
@@ -322,6 +323,10 @@ jobs:
             runner: windows-2025
           - target: aarch64-pc-windows-msvc
             runner: windows-11-arm
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+          - target: aarch64-apple-darwin
+            runner: macos-15
     defaults:
       run:
         shell: bash
@@ -365,7 +370,7 @@ jobs:
         run: bash scripts/agent-size.sh "$TARGET" "$BINARY"
 
       - name: Install, enroll, update and uninstall
-        run: bash scripts/agent-computer-check.sh "$BINARY"
+        run: bash scripts/agent-computer-check.sh "$BINARY" "$TARGET"
 
   # The Android agent library for each ABI (#89, ADR-013): Clippy and a size-optimized build with
   # the NDK's clang, checked against its size budget.

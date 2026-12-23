@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.host39.headquarter.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/headquarter-agent/bin/headquarter-agent</string>
+    <string>--log-file</string>
+    <string>/var/log/headquarter-agent/agent.log</string>
+    <string>run</string>
+  </array>
+  <key>UserName</key>
+  <string>_headquarter-agent</string>
+  <key>GroupName</key>
+  <string>_headquarter-agent</string>
+  <key>InitGroups</key>
+  <false/>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <!-- An agent that is not enrolled ends without a failure and stays down. -->
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>

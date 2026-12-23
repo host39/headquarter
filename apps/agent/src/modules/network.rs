@@ -11,7 +11,7 @@ use headquarter_protocol::{FieldId, Platform, Value};
 
 use crate::modules::Collector;
 use crate::netlink::Address;
-use crate::system::{clean, entries, link_local, read_number, tailscale};
+use crate::system::{clean, entries, link_local, read_number, servers, tailscale};
 
 /// The interface addresses, normally [`crate::netlink::addresses`].
 pub type Addresses = fn() -> Option<Vec<Address>>;
@@ -122,24 +122,6 @@ fn loopback(server: &str) -> bool {
         .next()
         .and_then(|address| address.parse::<IpAddr>().ok())
         .is_some_and(|ip| ip.is_loopback())
-}
-
-/// The `nameserver` entries of a resolv.conf file, in order, without repeats; `None` when the
-/// file is missing or lists none.
-fn servers(path: &Path) -> Option<Vec<String>> {
-    let text = fs::read_to_string(path).ok()?;
-    let mut servers = Vec::new();
-    for line in text.lines() {
-        let mut words = line.split_whitespace();
-        if words.next() == Some("nameserver")
-            && let Some(server) = words.next().and_then(clean)
-            && !servers.contains(&server)
-            && servers.len() < VALUE_ITEMS
-        {
-            servers.push(server);
-        }
-    }
-    (!servers.is_empty()).then_some(servers)
 }
 
 const FIELDS: [FieldId; 2] = [FieldId::Addresses, FieldId::Dns];

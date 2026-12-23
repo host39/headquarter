@@ -29,8 +29,10 @@ uuid = { workspace = true, features = ["serde"] }
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, optional = true }
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 headquarter-os = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
 windows-service = { workspace = true }
 
 [features]

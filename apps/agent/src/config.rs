@@ -60,6 +60,12 @@ fn places() -> Places {
             "/data/data/com.host39.headquarter/cache/update",
             "/data/data/com.host39.headquarter/cache/updater",
         ],
+        Platform::MacOs => [
+            "/etc/headquarter-agent/config.json",
+            "/var/db/headquarter-agent",
+            "/var/db/headquarter-agent/update",
+            "/var/db/headquarter-agent-update",
+        ],
         _ => [
             "/etc/headquarter-agent/config.json",
             "/var/lib/headquarter-agent",

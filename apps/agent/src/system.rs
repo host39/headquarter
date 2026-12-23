@@ -6,10 +6,10 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use headquarter_protocol::Platform;
-use headquarter_protocol::limits::TEXT_BYTES;
+use headquarter_protocol::limits::{TEXT_BYTES, VALUE_ITEMS};
 
-/// The platform of an Android, Windows or macOS build; otherwise OpenWrt when `/etc/openwrt_release` exists, plain
-/// Linux when it does not.
+/// The platform of an Android, Windows or macOS build; otherwise OpenWrt when
+/// `/etc/openwrt_release` exists, plain Linux when it does not.
 pub fn platform() -> Platform {
     if cfg!(target_os = "android") {
         Platform::Android
@@ -30,8 +30,17 @@ pub fn hostname() -> String {
     headquarter_os::windows::hostname().unwrap_or_else(|| "localhost".to_owned())
 }
 
+/// The computer's name without the `.local` macOS adds for its own network discovery, or
+/// `localhost` when it cannot be read.
+#[cfg(target_os = "macos")]
+pub fn hostname() -> String {
+    headquarter_os::macos::text("kern.hostname")
+        .and_then(|name| clean(name.strip_suffix(".local").unwrap_or(&name)))
+        .unwrap_or_else(|| "localhost".to_owned())
+}
+
 /// The kernel's host name, or `localhost` when it cannot be read.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn hostname() -> String {
     read_line(Path::new("/proc/sys/kernel/hostname")).unwrap_or_else(|| "localhost".to_owned())
 }
@@ -82,6 +91,24 @@ pub fn tailscale(ip: IpAddr) -> bool {
 
 pub fn link_local(ip: IpAddr) -> bool {
     matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local())
+}
+
+/// The `nameserver` entries of a resolv.conf file, in order, without repeats; `None` when the
+/// file is missing or lists none.
+pub fn servers(path: &Path) -> Option<Vec<String>> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut servers = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        if words.next() == Some("nameserver")
+            && let Some(server) = words.next().and_then(clean)
+            && !servers.contains(&server)
+            && servers.len() < VALUE_ITEMS
+        {
+            servers.push(server);
+        }
+    }
+    (!servers.is_empty()).then_some(servers)
 }
 
 /// A number read from the first line of a file.

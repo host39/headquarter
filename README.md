@@ -13,7 +13,7 @@
 
 **Headquarter (HQ)** is the central control plane for the homelab. Think of it as an office.com style portal for everything running at home: one place to launch your apps, manage your Docker containers, watch the health of every service, and get alerted when something goes wrong.
 
-> **Status:** Early development. The hub (API, web portal and MCP server) and the agents for Linux, OpenWrt, Android and Windows are built; container actions, uptime history and alerting are not.
+> **Status:** Early development. The hub (API, web portal and MCP server) and the agents for Linux, OpenWrt, Android, Windows and macOS are built; container actions, uptime history and alerting are not.
 >
 > A central hub (UI and API) manages the whole network through a small agent installed on each device (servers, Raspberry Pis, routers, phones), with device-specific capabilities and separate admin and user views. See [docs/multi-node-architecture.md](docs/multi-node-architecture.md).
 
@@ -172,7 +172,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | `packages/logger` | `headquarter-logger` | tracing subscriber (readable locally, JSON elsewhere) |
 | `packages/contracts` | `headquarter-contracts` + `@headquarter/contracts` | Shared DTOs: OpenAPI schemas, TypeScript bindings, Zod schemas |
 | `packages/victorialogs` | `headquarter-victorialogs` | The optional log store: inserts, LogsQL queries, delete tasks and the storage size over VictoriaLogs' HTTP API |
-| `packages/os` | `headquarter-os` | Operating system calls of the agent behind safe functions, the only crate with `unsafe` ([ADR-017](./docs/adr/017-windows-agent.md)) |
+| `packages/os` | `headquarter-os` | Operating system calls of the agent behind safe functions, the only crate with `unsafe` ([ADR-017](./docs/adr/017-windows-agent.md), [ADR-018](./docs/adr/018-macos-agent.md)) |
 | `packages/protocol` | `headquarter-protocol` | Agent to hub wire protocol ([README](./packages/protocol/README.md)): messages, field catalog, capabilities, validation; no IO, builds for every agent target |
 
 ### Environment Variables

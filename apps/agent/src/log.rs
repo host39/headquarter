@@ -1,13 +1,13 @@
 //! A small `tracing` subscriber: one line per event on standard error, `LEVEL key field=value`.
-//! systemd and procd add the time and the process; a Windows service has no standard error, so
-//! there the lines go to a file, with the time. It replaces `tracing-subscriber`, which would
+//! systemd and procd add the time and the process; a Windows service and a macOS daemon
+//! write to a file, with the time. It replaces `tracing-subscriber`, which would
 //! cost router flash for features the agent does not use.
 
 use std::fmt::{self, Write as _};
 use std::io::{self, Write as _};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use std::path::PathBuf;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -60,15 +60,15 @@ pub fn set(verbosity: Verbosity) {
 }
 
 /// Where a service's lines go.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 static FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// A log file is set aside as `<name>.old` once it is this large, so two of them are kept.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const FILE_BYTES: u64 = 1024 * 1024;
 
 /// Sends every further line to the end of the file at `path` instead of standard error.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn to_file(path: PathBuf) {
     if let Ok(mut file) = FILE.lock() {
         *file = Some(path);
@@ -76,7 +76,7 @@ pub fn to_file(path: PathBuf) {
 }
 
 /// Writes `line` to the log file, if there is one.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn append(line: &str) -> bool {
     use std::fs::{self, OpenOptions};
 
@@ -98,7 +98,7 @@ fn append(line: &str) -> bool {
 }
 
 /// `2026-12-23T10:24:40Z` for Unix seconds.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn timestamp(seconds: u64) -> String {
     let (days, second) = (seconds / 86_400, seconds % 86_400);
     // Days since 0000-03-01, in eras of 400 years, so a leap day ends its year.
@@ -156,7 +156,7 @@ impl Subscriber for &'static Lines {
         line.0.push_str(event.metadata().level().as_str());
         event.record(&mut line);
         line.0.push('\n');
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if append(&line.0) {
             return;
         }
