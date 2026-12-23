@@ -5,6 +5,7 @@ use headquarter_core::{
     TelemetryService,
 };
 use headquarter_database::DbPool;
+use headquarter_middleware::RsAuth;
 use tokio::sync::Semaphore;
 
 use crate::config::AppConfig;
@@ -15,6 +16,8 @@ use crate::helpers::polls::Polls;
 pub struct AppState {
     pub config: Arc<AppConfig>,
     pub db: DbPool,
+    /// For streams, which check their session again while they are open.
+    pub auth: RsAuth,
     pub devices: DeviceService,
     pub telemetry: TelemetryService,
     pub logs: LogService,

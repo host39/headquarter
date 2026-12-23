@@ -354,6 +354,7 @@ mod tests {
 
     struct World {
         app: Router,
+        auth: RsAuth,
         services: Services,
         admin: Account,
         manager: Account,
@@ -400,7 +401,8 @@ mod tests {
         );
         assert_eq!(services.apps.load(&file).await.expect("load"), None);
         World {
-            app: with_services(config(), auth, services.clone()),
+            app: with_services(config(), auth.clone(), services.clone()),
+            auth,
             services,
             admin,
             manager,
@@ -824,6 +826,40 @@ mod tests {
         let text = String::from_utf8(frame.into_data().expect("data").to_vec()).expect("utf-8");
         assert!(
             text.starts_with("event: status\ndata: {\"status\":\"collecting\"}"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stream_ends_with_its_session() {
+        let world = world().await;
+        running(&world).await;
+        let request = Request::builder()
+            .uri("/api/v1/apps/media/logs/stream")
+            .header(AUTHORIZATION, format!("Bearer {}", world.admin.token))
+            .body(Body::empty())
+            .expect("request");
+        let response = world.app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let service = world.auth.service();
+        let principal = service.verify(&world.admin.token).await.expect("session");
+        let sessions = world.auth.sessions().expect("sessions are on");
+        sessions.logout(&principal).await.expect("signed out");
+
+        let rest = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            response.into_body().collect(),
+        )
+        .await
+        .expect("the stream ends")
+        .expect("body")
+        .to_bytes();
+        let text = String::from_utf8(rest.to_vec()).expect("utf-8");
+        assert!(
+            text.ends_with(
+                "event: error\ndata: {\"message\":\"Your session has ended. Sign in again.\"}\n\n"
+            ),
             "{text}"
         );
     }

@@ -64,6 +64,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     let state = AppState {
         config: Arc::new(config),
         db,
+        auth: auth.clone(),
         devices,
         telemetry,
         logs,
