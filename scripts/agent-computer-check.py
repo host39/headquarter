@@ -133,6 +133,11 @@ class Mac:
 
     def configure(self, text):
         file = pathlib.Path("/etc", NAME, "config.json")
+        # launchd starts a failed daemon again after ten seconds.
+        time.sleep(15)
+        log = logs()
+        expect(log.count("agent.not-configured") == 1, "the agent waits quietly for its config")
+        expect("ERROR" not in log, "neither daemon failed without a config")
         file.write_text(text)
         shutil.chown(file, "root", self.user)
         file.chmod(0o640)

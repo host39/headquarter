@@ -157,6 +157,15 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
         Command::Service => return windows::service(),
         #[cfg(windows)]
         Command::UpdateService => return windows::update_service(),
+        // The package loads both daemons before the owner writes the config. Failing here would
+        // make launchd start the agent again and again (ADR-018).
+        #[cfg(target_os = "macos")]
+        Command::Run if !path.exists() => {
+            tracing::warn!("agent.not-configured");
+            return Ok(());
+        }
+        #[cfg(all(target_os = "macos", feature = "update"))]
+        Command::UpdateApply if !path.exists() => return Ok(()),
         _ => {}
     }
     let config = Config::load(&path).map_err(|error| error.to_string())?;

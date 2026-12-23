@@ -26,8 +26,8 @@ case "$target" in
   x86_64-pc-windows-msvc) budget_kib=1895 ;; # 1803 KiB on 2026-12-23 (#93)
   aarch64-pc-windows-msvc) budget_kib=1695 ;; # 1613 KiB
   # The macOS programs (#91).
-  x86_64-apple-darwin) budget_kib=3000 ;;
-  aarch64-apple-darwin) budget_kib=3000 ;;
+  x86_64-apple-darwin) budget_kib=1925 ;; # 1833 KiB on 2026-12-23 (#91)
+  aarch64-apple-darwin) budget_kib=1515 ;; # 1439 KiB
   *)
     echo "Usage: $0 <target> <binary>; no budget for target '$target'" >&2
     exit 2
