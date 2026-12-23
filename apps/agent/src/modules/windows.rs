@@ -1,7 +1,7 @@
-//! The fields of a Windows computer ([ADR-016]), through the Win32 calls of `headquarter-os` and
+//! The fields of a Windows computer ([ADR-017]), through the Win32 calls of `headquarter-os` and
 //! the registry: no WMI, no PowerShell, no process.
 //!
-//! [ADR-016]: https://github.com/host39/headquarter/blob/main/docs/adr/016-windows-agent.md
+//! [ADR-017]: https://github.com/host39/headquarter/blob/main/docs/adr/017-windows-agent.md
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;

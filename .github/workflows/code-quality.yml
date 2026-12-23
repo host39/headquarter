@@ -306,7 +306,7 @@ jobs:
             bash scripts/agent-openwrt-check.sh dist-openwrt/*_mips_24kc.apk
           fi
 
-  # The Windows agent (#93, ADR-016) on both architectures: Clippy, its tests, the release build and
+  # The Windows agent (#93, ADR-017) on both architectures: Clippy, its tests, the release build and
   # its size budget, then the program installed on the runner, enrolled, updated and rolled back.
   agent-windows:
     name: Agent ${{ matrix.target }}

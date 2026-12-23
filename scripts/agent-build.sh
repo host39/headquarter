@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds one agent release binary (ADR-007): a static musl binary on the pinned nightly with a
 # size-optimized standard library, linked by Zig through cargo-zigbuild, with the dependency list
-# embedded by cargo-auditable (ADR-012). The Windows programs (ADR-016) build the same way on
+# embedded by cargo-auditable (ADR-012). The Windows programs (ADR-017) build the same way on
 # Windows, in Git Bash, with Microsoft's linker. Prints the binary's path.
 #
 #   scripts/agent-build.sh <target>

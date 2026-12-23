@@ -90,7 +90,7 @@ utoipa-axum = "0.3.0"
 uuid = "1.18.1"
 # Mozilla's root certificates for the MCP server's HTTPS client.
 webpki-roots = "1.0.12"
-# The Windows agent (ADR-016): the service it runs as, and the Win32 calls of its collectors, on the
+# The Windows agent (ADR-017): the service it runs as, and the Win32 calls of its collectors, on the
 # version socket2 already brings.
 windows-service = "0.8.1"
 windows-sys = "0.61.2"
