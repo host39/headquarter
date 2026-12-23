@@ -10,7 +10,7 @@ use headquarter_protocol::limits::VALUE_ITEMS;
 use headquarter_protocol::{FieldId, Platform, Value};
 
 use crate::modules::Collector;
-use crate::system::{clean, entries, read_line, read_number};
+use crate::system::{clean, entries, percent, read_line, read_number, round};
 
 /// Filesystems that hold data on a local disk or flash. Pseudo filesystems, tmpfs, read-only
 /// images (squashfs), overlays (container layers, the OpenWrt root over `/overlay`) and network
@@ -274,15 +274,6 @@ fn insert(gauges: &mut BTreeMap<String, f64>, key: &str, value: f64) {
         number += 1;
     }
     gauges.insert(candidate, value);
-}
-
-/// A share as a percentage with one decimal, held to 0 to 100.
-fn percent(share: f64) -> f64 {
-    round(share * 100.0).clamp(0.0, 100.0)
-}
-
-fn round(value: f64) -> f64 {
-    (value * 10.0).round() / 10.0
 }
 
 /// The mount table's octal escapes (`\040` for a space) decoded.

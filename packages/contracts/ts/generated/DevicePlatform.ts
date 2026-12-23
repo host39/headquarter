@@ -3,4 +3,4 @@
 /**
  * The operating system family a device runs.
  */
-export type DevicePlatform = "linux" | "openwrt" | "android";
+export type DevicePlatform = "linux" | "openwrt" | "android" | "windows" | "macos";

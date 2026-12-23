@@ -3,6 +3,7 @@
 //! rotates its key when an administrator asks, and backs off once revoked. It also updates to a
 //! signed release the hub mirrors (with a stand-in installer), refuses a release whose bytes the
 //! hub changed, and a Read Only device refuses changes.
+#![cfg(unix)]
 
 use std::fs;
 use std::io::{Cursor, Write};

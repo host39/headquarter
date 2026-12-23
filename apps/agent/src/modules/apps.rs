@@ -10,11 +10,8 @@ use std::path::{Path, PathBuf};
 use headquarter_protocol::limits::VALUE_ITEMS;
 use headquarter_protocol::{FieldId, Platform, Value};
 
-use crate::modules::Collector;
+use crate::modules::{Collector, HOMEPAGE};
 use crate::system::clean;
-
-/// The homepage prefix of host39 packages.
-const HOMEPAGE: &str = "github.com/host39/";
 
 const DPKG: &str = "var/lib/dpkg/status";
 const APK: &[&str] = &["lib/apk/db/installed", "usr/lib/apk/db/installed"];

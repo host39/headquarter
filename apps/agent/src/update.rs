@@ -5,16 +5,15 @@
 //! artifact for its own installation (and, for packages, its own release as the rollback copy),
 //! checks every byte against the manifest, and leaves a request in its spool directory. The
 //! updater, `headquarter-agent update-apply`, runs as root in a unit of its own (a systemd unit
-//! started by a `.path` unit on Linux, a procd service on OpenWrt), so it survives the agent's
+//! started by a `.path` unit on Linux, a procd service on OpenWrt, a service on Windows), so it survives the agent's
 //! restart. It trusts nothing in the spool: it checks the signature, the version and every hash
 //! again, copies what it installs into its own directory first, installs, waits for the new agent
 //! to come back, and rolls back when it does not. Its outcome becomes the command's result.
 //!
 //! [ADR-012]: https://github.com/host39/headquarter/blob/main/docs/adr/012-agent-packaging-signing-and-updates.md
 
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,12 +27,12 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::VERSION;
+use crate::config::Config;
+use crate::private;
+#[cfg(unix)]
 use crate::process;
+use crate::system::platform;
 
-/// `O_NOFOLLOW | O_NONBLOCK`, which `std` does not name: a link is not followed and a FIFO does
-/// not block the open.
-const NOFOLLOW: i32 =
-    (rustix::fs::OFlags::NOFOLLOW.bits() | rustix::fs::OFlags::NONBLOCK.bits()) as i32;
 /// Largest request or health marker the updater reads from the spool.
 const SMALL_BYTES: usize = 64 * 1024;
 
@@ -41,6 +40,7 @@ const SMALL_BYTES: usize = 64 * 1024;
 pub const HEALTH: Duration = Duration::from_secs(10 * 60);
 
 /// How long an installer (`dpkg`, `apk`, `systemctl`) may run.
+#[cfg(unix)]
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// In the spool: the request the agent leaves for the updater.
@@ -74,6 +74,8 @@ pub enum Install {
     Apk { arch: String },
     /// The binary from a tarball, which replaces the file at `binary`.
     File { binary: PathBuf },
+    /// The Windows program for `arch`, which replaces the file at `binary`.
+    Exe { arch: String, binary: PathBuf },
 }
 
 impl Install {
@@ -98,11 +100,17 @@ impl Install {
                         arch: arch.to_owned(),
                     })
                 } else {
-                    let binary = std::env::current_exe()
-                        .map_err(|error| format!("the agent's own file is unknown: {error}"))?;
-                    Ok(Self::File { binary })
+                    Ok(Self::File { binary: own()? })
                 }
             }
+            Platform::Windows => {
+                let arch = windows_arch().ok_or("this CPU has no Windows release")?;
+                Ok(Self::Exe {
+                    arch: arch.to_owned(),
+                    binary: own()?,
+                })
+            }
+            Platform::MacOs => Err("this build does not update on macOS".to_owned()),
         }
     }
 
@@ -112,6 +120,7 @@ impl Install {
             Self::Deb { arch } => (Package::Deb, arch),
             Self::Apk { arch } => (Package::Apk, arch),
             Self::File { .. } => (Package::Tarball, ISA),
+            Self::Exe { arch, .. } => (Package::Exe, arch),
         }
     }
 
@@ -123,11 +132,18 @@ impl Install {
             Package::Deb => ".deb",
             Package::Apk => ".apk",
             Package::Android => "Android app",
+            Package::Exe => ".exe",
+            Package::Pkg => ".pkg",
         };
         manifest
             .artifact(kind, arch)
             .ok_or_else(|| format!("release {} has no {kind_name} for {arch}", manifest.version))
     }
+}
+
+/// The file this process runs from.
+fn own() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|error| format!("the agent's own file is unknown: {error}"))
 }
 
 /// The ISA of this build, as release file names spell it.
@@ -151,6 +167,15 @@ fn deb_arch() -> Option<&'static str> {
         "x86_64" => Some("amd64"),
         "aarch64" => Some("arm64"),
         "armv7" => Some("armhf"),
+        _ => None,
+    }
+}
+
+/// This build's architecture as Windows downloads spell it.
+fn windows_arch() -> Option<&'static str> {
+    match ISA {
+        "x86_64" => Some("x64"),
+        "aarch64" => Some("arm64"),
         _ => None,
     }
 }
@@ -192,7 +217,7 @@ pub fn prepare(
     command: Uuid,
     version: &str,
 ) -> Result<(), String> {
-    if paths.spool.join(REQUEST).exists() {
+    if pending(paths) {
         return Err("another update is running".to_owned());
     }
     if !newer(version, VERSION) {
@@ -223,7 +248,7 @@ pub fn prepare(
     };
     let target = bundle(version)?;
     let current = match install {
-        Install::File { .. } => None,
+        Install::File { .. } | Install::Exe { .. } => None,
         Install::Deb { .. } | Install::Apk { .. } => Some(bundle(VERSION).map_err(|error| {
             format!("no copy of the running release {VERSION} to roll back to: {error}")
         })?),
@@ -264,16 +289,44 @@ pub fn reported(paths: &Paths, command: Uuid) -> io::Result<()> {
     )
 }
 
+/// Agent side: whether a request waits for the updater.
+pub fn pending(paths: &Paths) -> bool {
+    paths.spool.join(REQUEST).exists()
+}
+
+/// The updater of this installation: carries out the request in the spool, if there is one.
+pub fn apply(config: &Config) -> Result<Option<Done>, String> {
+    let mut updater = Updater {
+        paths: config.updates(),
+        keys: Keys::builtin(),
+        install: Install::detect(platform(), Path::new("/"))?,
+        installer: &mut System,
+        health: HEALTH,
+    };
+    updater.run().map_err(|error| error.to_string())
+}
+
 /// Installs a file the updater checked, and restarts the agent.
 pub trait Installer {
-    /// `file` is a `.deb`, an `.apk`, or a bare binary for [`Install::File`].
+    /// `file` is a `.deb`, an `.apk`, or a bare binary for [`Install::File`] and [`Install::Exe`].
     fn install(&mut self, install: &Install, file: &Path) -> Result<(), String>;
 }
 
 /// The real installers. The packages' own scripts restart the agent; a replaced file is
-/// followed by a restart through systemd.
+/// followed by a restart through systemd, or between a stop and a start of the Windows service.
 pub struct System;
 
+#[cfg(windows)]
+impl Installer for System {
+    fn install(&mut self, install: &Install, file: &Path) -> Result<(), String> {
+        let Install::Exe { binary, .. } = install else {
+            return Err("this is not a Windows release".to_owned());
+        };
+        crate::windows::replace(file, binary)
+    }
+}
+
+#[cfg(unix)]
 impl Installer for System {
     fn install(&mut self, install: &Install, file: &Path) -> Result<(), String> {
         let path = file.to_str().ok_or("the file path is not text")?;
@@ -292,6 +345,7 @@ impl Installer for System {
                     INSTALL_TIMEOUT,
                 )?
             }
+            Install::Exe { .. } => return Err("this is a Windows release".to_owned()),
         };
         Ok(())
     }
@@ -363,7 +417,7 @@ impl Updater<'_> {
         }
         let (target, version) = self.take(&request.target)?;
         let previous = match &self.install {
-            Install::File { binary } => {
+            Install::File { binary } | Install::Exe { binary, .. } => {
                 let copy = self.paths.work.join(PREVIOUS);
                 fs::copy(binary, &copy)
                     .map_err(|error| format!("the running agent was not copied: {error}"))?;
@@ -433,7 +487,9 @@ impl Updater<'_> {
         check(artifact, &bytes)?;
         let (bytes, name) = match artifact.kind {
             Package::Tarball => (binary(&bytes)?, BINARY),
-            Package::Deb | Package::Apk | Package::Android => (bytes, artifact.file.as_str()),
+            Package::Deb | Package::Apk | Package::Android | Package::Exe | Package::Pkg => {
+                (bytes, artifact.file.as_str())
+            }
         };
         let copy = self.paths.work.join(format!("{}-{name}", manifest.version));
         write(&copy, &bytes, 0o600).map_err(|error| format!("the copy failed: {error}"))?;
@@ -469,13 +525,7 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
 /// Reads a regular file of at most `limit` bytes; a link, a FIFO, a device or a larger file is
 /// an error.
 fn bounded(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(NOFOLLOW)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("not a regular file"));
-    }
+    let file = private::open_regular(path)?;
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > limit {
@@ -523,6 +573,7 @@ fn binary(tarball: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// Replaces `binary` atomically with the file at `source`: a copy beside it, synced, renamed.
+#[cfg(unix)]
 fn replace(source: &Path, binary: &Path) -> io::Result<()> {
     let bytes = fs::read(source)?;
     let name = binary
@@ -534,19 +585,10 @@ fn replace(source: &Path, binary: &Path) -> io::Result<()> {
     fs::rename(&beside, binary)
 }
 
-/// Creates `directory` with `mode` if it is missing, and makes sure no one else controls it: a
-/// real directory, owned by this process's user, writable by no other. On OpenWrt the spool and
-/// the updater's directory are in `/tmp`, where another local user could create them first.
+/// Creates `directory` with `mode` if it is missing, and makes sure no one else controls it.
 fn open(directory: &Path, mode: u32) -> io::Result<()> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(mode)
-        .create(directory)?;
-    let meta = fs::symlink_metadata(directory)?;
-    if !meta.is_dir()
-        || meta.uid() != rustix::process::geteuid().as_raw()
-        || meta.mode() & 0o022 != 0
-    {
+    private::create_directory(directory, mode)?;
+    if !private::is_private(directory)? {
         return Err(io::Error::other(format!(
             "{} is not a private directory of this user",
             directory.display()
@@ -558,11 +600,7 @@ fn open(directory: &Path, mode: u32) -> io::Result<()> {
 /// Writes a new file: an existing file or link at `path` is removed first and never followed.
 fn write(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     remove(path);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(path)?;
+    let mut file = private::create_file(OpenOptions::new().create_new(true), path, mode)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -942,6 +980,7 @@ mod tests {
         assert!(fake.installed.is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn directories_and_files_from_others_are_refused() {
         use std::os::unix::fs::{PermissionsExt, symlink};

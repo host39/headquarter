@@ -17,7 +17,6 @@ path = "src/main.rs"
 aws-lc-rs = { workspace = true }
 flate2 = { workspace = true }
 headquarter-protocol = { workspace = true }
-rustix = { workspace = true, optional = true }
 rustls = { workspace = true }
 rustls-webpki = { workspace = true }
 serde = { workspace = true }
@@ -26,6 +25,13 @@ socket2 = { workspace = true, features = ["all"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true, features = ["serde"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+headquarter-os = { workspace = true }
+windows-service = { workspace = true }
 
 [features]
 default = ["device", "health", "network", "apps", "containers", "router", "logs", "update"]
@@ -55,13 +61,16 @@ update = ["dep:rustix"]
 [dev-dependencies]
 aws-lc-rs = { workspace = true }
 flate2 = { workspace = true }
-jiff = { workspace = true }
 minisign = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true, features = ["v7"] }
+
+# `tests/hub.rs` runs the hub's own listener, and the hub runs on Unix only.
+[target.'cfg(unix)'.dev-dependencies]
 headquarter-api = { workspace = true }
 headquarter-core = { workspace = true, features = ["testing"] }
-serde_json = { workspace = true }
+jiff = { workspace = true }
 tokio = { workspace = true }
-uuid = { workspace = true, features = ["v7"] }
 
 [lints]
 workspace = true

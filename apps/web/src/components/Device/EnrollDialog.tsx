@@ -5,7 +5,7 @@ import { useUser } from "@web/auth/session";
 import { Button } from "@web/components/Button/Button";
 import { QrCode } from "@web/components/Device/QrCode";
 import { Dialog } from "@web/components/Dialog/Dialog";
-import { Field, Segmented, Select, Setting, Switch } from "@web/components/Form/Controls";
+import { Field, Select, Setting, Switch } from "@web/components/Form/Controls";
 import { CopyText } from "@web/components/Form/CopyText";
 import { Problem } from "@web/components/Form/Problem";
 import { usePeople, usePersonName } from "@web/hooks/data";
@@ -20,18 +20,30 @@ const EXPIRIES: [TokenExpiry, string][] = [
   ["7d", "In 7 Days"],
 ];
 
-const GUIDES: Record<DevicePlatform, { command: string; guide: string }> = {
+const README = "https://github.com/host39/headquarter/blob/main/apps/agent/README.md";
+
+/** `end` is what ends the token on the device's command line, after Enter. */
+const GUIDES: Record<DevicePlatform, { command: string; guide: string; end?: string }> = {
   linux: {
     command: "sudo -u headquarter-agent headquarter-agent enroll",
-    guide: "https://github.com/host39/headquarter/blob/main/apps/agent/README.md#linux-packages",
+    guide: `${README}#linux-packages`,
   },
   openwrt: {
     command: "headquarter-agent enroll",
-    guide: "https://github.com/host39/headquarter/blob/main/apps/agent/README.md#openwrt",
+    guide: `${README}#openwrt-package`,
   },
   android: {
     command: "",
     guide: PHONE_GUIDE,
+  },
+  windows: {
+    command: '& "$env:ProgramFiles\\headquarter-agent\\headquarter-agent.exe" enroll',
+    guide: `${README}#windows`,
+    end: "Ctrl Z and Enter",
+  },
+  macos: {
+    command: "sudo -u _headquarter-agent /opt/headquarter-agent/bin/headquarter-agent enroll",
+    guide: `${README}#macos-package`,
   },
 };
 
@@ -44,7 +56,7 @@ type TokenDialogProps = {
 
 /** A new token, which is shown only now, and where to use it. */
 export const TokenDialog: FC<TokenDialogProps> = ({ token, name, platform, onClose }) => {
-  const { command, guide } = GUIDES[platform];
+  const { command, guide, end = "Ctrl D" } = GUIDES[platform];
   return (
     <Dialog
       title={`Token For ${name}`}
@@ -75,7 +87,10 @@ export const TokenDialog: FC<TokenDialogProps> = ({ token, name, platform, onClo
           <>
             <CopyText label="Command" text={command} />
             <p className="text-[13px] text-muted">
-              Run the command on the device, paste the token, then press Enter and Ctrl D.
+              {platform === "windows"
+                ? "Run the command in PowerShell as administrator"
+                : "Run the command on the device"}
+              , paste the token, then press Enter and {end}.
             </p>
           </>
         )}
@@ -123,15 +138,12 @@ export const EnrollDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
           maxLength={100}
           onChange={(event) => setName(event.currentTarget.value)}
         />
-        <div className="flex flex-col items-start gap-1.5">
-          <span className="field-label">Device Type</span>
-          <Segmented
-            label="Device Type"
-            value={platform}
-            options={PLATFORMS}
-            onChange={setPlatform}
-          />
-        </div>
+        <Select
+          label="Device Type"
+          value={platform}
+          options={Object.entries(PLATFORMS) as [DevicePlatform, string][]}
+          onChange={setPlatform}
+        />
         <div className="grid gap-4 md:grid-cols-2">
           <Select
             label="Owner"

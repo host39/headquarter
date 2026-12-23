@@ -171,6 +171,8 @@ export const devicePlatformSchema = z.enum([
   "linux",
   "openwrt",
   "android",
+  "windows",
+  "macos",
 ]) satisfies z.ZodType<DevicePlatform>;
 
 export const standbyBucketSchema = z.enum([
@@ -265,6 +267,8 @@ export const releasePackageSchema = z.enum([
   "deb",
   "apk",
   "android",
+  "exe",
+  "pkg",
 ]) satisfies z.ZodType<ReleasePackage>;
 
 export const releaseArtifactSchema = z.object({

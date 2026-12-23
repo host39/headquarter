@@ -22,18 +22,71 @@ use thiserror::Error;
 
 use crate::log::Verbosity;
 use crate::store::{Seal, Store};
+#[cfg(not(windows))]
 use crate::system::platform;
 use crate::uci;
 
 /// Where the agent looks for its config unless `--config` names another file: the UCI file on
-/// OpenWrt, the JSON file elsewhere. On Android every path is in the app's private storage
-/// (ADR-013), which the phone's user changes through the control provider.
+/// OpenWrt, the JSON file elsewhere.
 pub fn path() -> PathBuf {
-    PathBuf::from(match platform() {
-        Platform::OpenWrt => "/etc/config/headquarter-agent",
-        Platform::Linux => "/etc/headquarter-agent/config.json",
-        Platform::Android => "/data/data/com.host39.headquarter/files/config.json",
-    })
+    places().config
+}
+
+/// Where the agent keeps its files on this system.
+struct Places {
+    config: PathBuf,
+    state: PathBuf,
+    spool: PathBuf,
+    updater: PathBuf,
+}
+
+/// - Linux: `/etc` and `/var/lib`.
+/// - OpenWrt: the state is in `/etc/headquarter-agent`, since `/var` is in RAM and only `/etc`
+///   survives a reboot (and, through `keep.d`, a sysupgrade). Updates are in RAM: flash is small.
+/// - Android: the app's private storage. No backup or device-to-device transfer copies its
+///   `noBackupFilesDir`, where the state is (ADR-013).
+#[cfg(not(windows))]
+fn places() -> Places {
+    let [config, state, spool, updater] = match platform() {
+        Platform::OpenWrt => [
+            "/etc/config/headquarter-agent",
+            "/etc/headquarter-agent",
+            "/tmp/headquarter-agent",
+            "/tmp/headquarter-agent-update",
+        ],
+        Platform::Android => [
+            "/data/data/com.host39.headquarter/files/config.json",
+            "/data/data/com.host39.headquarter/no_backup",
+            "/data/data/com.host39.headquarter/cache/update",
+            "/data/data/com.host39.headquarter/cache/updater",
+        ],
+        _ => [
+            "/etc/headquarter-agent/config.json",
+            "/var/lib/headquarter-agent",
+            "/var/lib/headquarter-agent/update",
+            "/var/lib/headquarter-agent-update",
+        ],
+    }
+    .map(PathBuf::from);
+    Places {
+        config,
+        state,
+        spool,
+        updater,
+    }
+}
+
+/// Windows: all in `C:\ProgramData\headquarter-agent`, with the access rules of
+/// [`crate::windows::install`].
+#[cfg(windows)]
+fn places() -> Places {
+    let data = crate::windows::data();
+    Places {
+        config: data.join("config.json"),
+        state: data.join("state"),
+        spool: data.join("update"),
+        updater: data.join("updater"),
+    }
 }
 
 /// Smallest offline buffer the config may set.
@@ -139,33 +192,16 @@ impl fmt::Display for Endpoint {
     }
 }
 
-/// `/var/lib/headquarter-agent`, or `/etc/headquarter-agent` on OpenWrt, where `/var` is in RAM
-/// and only `/etc` survives a reboot (and, through `keep.d`, a sysupgrade). On Android the app's
-/// `noBackupFilesDir`, which no backup or device-to-device transfer copies (ADR-013).
 fn state() -> PathBuf {
-    PathBuf::from(match platform() {
-        Platform::OpenWrt => "/etc/headquarter-agent",
-        Platform::Linux => "/var/lib/headquarter-agent",
-        Platform::Android => "/data/data/com.host39.headquarter/no_backup",
-    })
+    places().state
 }
 
-/// `/var/lib/headquarter-agent/update`, or RAM on OpenWrt, where flash is small.
 fn spool() -> PathBuf {
-    PathBuf::from(match platform() {
-        Platform::OpenWrt => "/tmp/headquarter-agent",
-        Platform::Linux => "/var/lib/headquarter-agent/update",
-        Platform::Android => "/data/data/com.host39.headquarter/cache/update",
-    })
+    places().spool
 }
 
-/// The update unit's state directory, or RAM on OpenWrt.
 fn updater() -> PathBuf {
-    PathBuf::from(match platform() {
-        Platform::OpenWrt => "/tmp/headquarter-agent-update",
-        Platform::Linux => "/var/lib/headquarter-agent-update",
-        Platform::Android => "/data/data/com.host39.headquarter/cache/updater",
-    })
+    places().updater
 }
 
 #[derive(Debug, Error)]
@@ -240,6 +276,11 @@ impl Config {
         }) {
             return Err(ConfigError::Value("interface is not an interface name"));
         }
+        if self.interface.is_some() && !cfg!(any(target_os = "linux", target_os = "android")) {
+            return Err(ConfigError::Value(
+                "interface works on Linux only; source picks the way out by address",
+            ));
+        }
         if self.buffer.is_some_and(|buffer| buffer < MIN_BUFFER) {
             return Err(ConfigError::Value("buffer must be at least 4096 bytes"));
         }
@@ -282,7 +323,7 @@ impl Config {
         self.buffer.unwrap_or(match platform {
             // Routers have little RAM; a phone keeps the buffer in a file between runs (ADR-013).
             Platform::OpenWrt | Platform::Android => 64 * 1024,
-            Platform::Linux => 1024 * 1024,
+            Platform::Linux | Platform::Windows | Platform::MacOs => 1024 * 1024,
         })
     }
 
@@ -290,7 +331,7 @@ impl Config {
     pub fn log_buffer(&self, platform: Platform) -> usize {
         self.log_buffer.unwrap_or(match platform {
             Platform::OpenWrt | Platform::Android => 64 * 1024,
-            Platform::Linux => 1024 * 1024,
+            Platform::Linux | Platform::Windows | Platform::MacOs => 1024 * 1024,
         })
     }
 }

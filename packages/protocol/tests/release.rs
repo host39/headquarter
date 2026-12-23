@@ -29,7 +29,11 @@ fn manifest(version: &str) -> Vec<u8> {
             {"file": "headquarter-agent_0.2.0_mips_24kc.apk", "kind": "apk", "isa": "mips",
              "arch": "mips_24kc", "target": "mips-unknown-linux-musl", "sha256": "c".repeat(64), "size": 30},
             {"file": "headquarter-agent-0.2.0-arm64-v8a.apk", "kind": "android", "isa": "aarch64",
-             "arch": "arm64-v8a", "target": "aarch64-linux-android", "sha256": "d".repeat(64), "size": 40}
+             "arch": "arm64-v8a", "target": "aarch64-linux-android", "sha256": "d".repeat(64), "size": 40},
+            {"file": "headquarter-agent-0.2.0-x64.exe", "kind": "exe", "isa": "x86_64",
+             "arch": "x64", "target": "x86_64-pc-windows-msvc", "sha256": "e".repeat(64), "size": 50},
+            {"file": "headquarter-agent-0.2.0-arm64.pkg", "kind": "pkg", "isa": "aarch64",
+             "arch": "arm64", "target": "aarch64-apple-darwin", "sha256": "f".repeat(64), "size": 60}
         ]
     }))
     .expect("json")
@@ -57,6 +61,14 @@ fn verifies_with_either_algorithm_and_only_with_a_trusted_key() {
             Some(40)
         );
         assert!(release.artifact(Package::Apk, "arm64-v8a").is_none());
+        assert_eq!(
+            release.artifact(Package::Exe, "x64").map(|a| a.size),
+            Some(50)
+        );
+        assert_eq!(
+            release.artifact(Package::Pkg, "arm64").map(|a| a.size),
+            Some(60)
+        );
 
         let mut tampered = bytes.clone();
         let at = tampered.len() - 5;

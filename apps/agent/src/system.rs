@@ -1,17 +1,22 @@
 //! What the agent reads about the machine it runs on before any module does.
 
 use std::fs;
+use std::net::IpAddr;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use headquarter_protocol::Platform;
 use headquarter_protocol::limits::TEXT_BYTES;
 
-/// Android for an Android build; otherwise OpenWrt when `/etc/openwrt_release` exists, plain
+/// The platform of an Android, Windows or macOS build; otherwise OpenWrt when `/etc/openwrt_release` exists, plain
 /// Linux when it does not.
 pub fn platform() -> Platform {
     if cfg!(target_os = "android") {
         Platform::Android
+    } else if cfg!(windows) {
+        Platform::Windows
+    } else if cfg!(target_os = "macos") {
+        Platform::MacOs
     } else if Path::new("/etc/openwrt_release").exists() {
         Platform::OpenWrt
     } else {
@@ -19,7 +24,14 @@ pub fn platform() -> Platform {
     }
 }
 
+/// The computer's name, or `localhost` when it cannot be read.
+#[cfg(windows)]
+pub fn hostname() -> String {
+    headquarter_os::windows::hostname().unwrap_or_else(|| "localhost".to_owned())
+}
+
 /// The kernel's host name, or `localhost` when it cannot be read.
+#[cfg(not(windows))]
 pub fn hostname() -> String {
     read_line(Path::new("/proc/sys/kernel/hostname")).unwrap_or_else(|| "localhost".to_owned())
 }
@@ -45,6 +57,31 @@ pub fn clean(text: &str) -> Option<String> {
         end -= 1;
     }
     Some(text[..end].to_owned())
+}
+
+/// A share as a percentage with one decimal, held to 0 to 100.
+pub fn percent(share: f64) -> f64 {
+    round(share * 100.0).clamp(0.0, 100.0)
+}
+
+/// One decimal.
+pub fn round(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
+}
+
+/// Tailscale's CGNAT range `100.64.0.0/10` and its ULA prefix `fd7a:115c:a1e0::/48`.
+pub fn tailscale(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            a == 100 && (64..128).contains(&b)
+        }
+        IpAddr::V6(ip) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    }
+}
+
+pub fn link_local(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local())
 }
 
 /// A number read from the first line of a file.

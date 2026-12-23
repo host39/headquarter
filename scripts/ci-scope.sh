@@ -26,9 +26,9 @@ classify() (
         rust=true image=true
         [[ "$path" != packages/contracts/* ]] || ts=true
         case "$path" in
-          Cargo.lock|Cargo.toml|.cargo/*|apps/agent/Cargo.toml|apps/agent-android/Cargo.toml|packages/protocol/Cargo.toml) agent=true ;;
+          Cargo.lock|Cargo.toml|.cargo/*|apps/agent/Cargo.toml|apps/agent-android/Cargo.toml|packages/os/Cargo.toml|packages/protocol/Cargo.toml) agent=true ;;
         esac ;;
-      apps/agent/*|apps/agent-android/*|packages/protocol/*) rust=true agent=true ;;
+      apps/agent/*|apps/agent-android/*|packages/os/*|packages/protocol/*) rust=true agent=true ;;
       apps/api/*|apps/mcp/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*|\
       packages/victorialogs/*)
         rust=true ;;

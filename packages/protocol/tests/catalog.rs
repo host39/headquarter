@@ -85,6 +85,23 @@ fn phones_have_no_cpu_or_load_and_report_their_lock() {
 }
 
 #[test]
+fn computers_report_what_their_system_gives() {
+    let windows = |field: FieldId| field.field().supports(Platform::Windows);
+    let macos = |field: FieldId| field.field().supports(Platform::MacOs);
+    for field in [FieldId::Cpu, FieldId::Memory, FieldId::Disk, FieldId::Dns] {
+        assert!(windows(field) && macos(field));
+    }
+    assert!(!windows(FieldId::Load) && macos(FieldId::Load));
+    assert!(!windows(FieldId::Temperature) && !macos(FieldId::Temperature));
+    assert!(!windows(FieldId::Lock) && !macos(FieldId::Journal));
+    assert!(!Platform::Windows.log_files() && Platform::MacOs.log_files());
+    assert!(CapabilityId::AgentUpdate.supports(Platform::Windows));
+    assert!(CapabilityId::AgentUpdate.supports(Platform::MacOs));
+    assert_eq!(Platform::parse("windows"), Some(Platform::Windows));
+    assert_eq!(Platform::parse("macos"), Some(Platform::MacOs));
+}
+
+#[test]
 fn values_are_checked_against_the_catalog() {
     assert_eq!(Value::Number(100.0).check(FieldId::Cpu), Ok(()));
     assert_eq!(

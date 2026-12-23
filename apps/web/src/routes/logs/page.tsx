@@ -12,6 +12,7 @@ import { Loaded } from "@web/components/Suspense/Loaded";
 import { useApps, useDevices } from "@web/hooks/data";
 import { useChange } from "@web/hooks/useChange";
 import { useQueryState } from "@web/hooks/useQueryState";
+import { hasLogs } from "@web/lib/devices";
 import { download, fileName } from "@web/lib/download";
 import { DEFAULT_TIME, LOG_TIMES, LOGS_EMPTY, MINIMUMS, timeName } from "@web/lib/logs";
 import { useRowKeys } from "@web/lib/shortcuts";
@@ -141,7 +142,7 @@ const LogsPage: FC = () => {
             value={get("source")}
             options={[
               ...devices
-                .filter(({ platform }) => platform !== "android")
+                .filter(hasLogs)
                 .map(({ id, name }): [string, string] => [`device:${id}`, name]),
               ...apps
                 .filter(({ details }) => details && (details.logs || details.containers.length > 0))

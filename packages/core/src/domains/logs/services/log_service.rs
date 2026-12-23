@@ -455,11 +455,11 @@ impl LogService {
         logs::pattern(pattern).map_err(|error| {
             DomainError::validation(format!("{pattern}: {error}.")).with_field("pattern")
         })?;
-        if device.platform == headquarter_protocol::Platform::Android {
-            return Err(
-                DomainError::validation("Phones have no log files the agent can read.")
-                    .with_field("pattern"),
-            );
+        if !device.platform.log_files() {
+            return Err(DomainError::validation(
+                "The agent reads no log files on this type of device.",
+            )
+            .with_field("pattern"));
         }
         if device.logs.paths.contains(pattern) {
             return Ok(device);

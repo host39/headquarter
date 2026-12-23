@@ -8,6 +8,8 @@
 //! headquarter-agent [--config <path>] apply <capability> <arguments>
 //! headquarter-agent [--config <path>] update-apply
 //! headquarter-agent --version
+//! headquarter-agent install [--hub <host:port>]    (Windows)
+//! headquarter-agent uninstall                      (Windows)
 //! ```
 //!
 //! `enroll` reads the token from the file, or from standard input, so it stays out of shell
@@ -16,7 +18,8 @@
 //! `apply` runs one change on this machine as a command from the hub would, within the device
 //! policy, and prints its outcome. `update-apply` is the updater: run as root by the update unit,
 //! it installs the release the agent asked for, waits for the new agent and rolls back when it
-//! does not come back (ADR-012).
+//! does not come back (ADR-012). `install` and `uninstall` put the program and its services in
+//! place on Windows and take the services away again (ADR-016).
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -28,6 +31,8 @@ use std::time::Duration;
 
 use headquarter_agent::store::KEY;
 use headquarter_agent::system::platform;
+#[cfg(windows)]
+use headquarter_agent::windows;
 use headquarter_agent::{Agent, Config, Modules, Timing, VERSION, enroll, log};
 use headquarter_protocol::{Keys, Outcome, Policy, Token};
 
@@ -45,6 +50,17 @@ enum Command {
     #[cfg(feature = "update")]
     UpdateApply,
     Version,
+    #[cfg(windows)]
+    Install {
+        hub: Option<String>,
+    },
+    #[cfg(windows)]
+    Uninstall,
+    /// What the service manager starts.
+    #[cfg(windows)]
+    Service,
+    #[cfg(windows)]
+    UpdateService,
 }
 
 fn main() -> ExitCode {
@@ -78,6 +94,21 @@ fn arguments(mut words: impl Iterator<Item = String>) -> Result<(PathBuf, Comman
             "sample" => command = Some(Command::Sample),
             #[cfg(feature = "update")]
             "update-apply" => command = Some(Command::UpdateApply),
+            #[cfg(windows)]
+            "install" => command = Some(Command::Install { hub: None }),
+            #[cfg(windows)]
+            "--hub" => match &mut command {
+                Some(Command::Install { hub }) => {
+                    *hub = Some(words.next().ok_or("--hub needs host:port")?);
+                }
+                _ => return Err("--hub belongs to install".to_owned()),
+            },
+            #[cfg(windows)]
+            "uninstall" => command = Some(Command::Uninstall),
+            #[cfg(windows)]
+            "service" => command = Some(Command::Service),
+            #[cfg(windows)]
+            "update-service" => command = Some(Command::UpdateService),
             "apply" => {
                 let capability = words.next().ok_or("apply needs a capability")?;
                 let arguments = words.next().ok_or("apply needs the arguments as JSON")?;
@@ -98,8 +129,30 @@ fn arguments(mut words: impl Iterator<Item = String>) -> Result<(PathBuf, Comman
 }
 
 fn execute(path: PathBuf, command: Command) -> Result<(), String> {
-    if let Command::Version = command {
-        return say(&format!("headquarter-agent {VERSION}"));
+    match &command {
+        Command::Version => return say(&format!("headquarter-agent {VERSION}")),
+        #[cfg(windows)]
+        Command::Install { hub } => {
+            windows::install(hub.as_deref())?;
+            return say(&format!(
+                "Installed {}\nEnroll with: enroll\nThen start the service: Start-Service headquarter-agent",
+                windows::binary()?.display()
+            ));
+        }
+        #[cfg(windows)]
+        Command::Uninstall => {
+            windows::uninstall()?;
+            return say(&format!(
+                "Removed the services\nDelete {} and {} to remove the program and this device's identity",
+                windows::binary()?.display(),
+                windows::data().display()
+            ));
+        }
+        #[cfg(windows)]
+        Command::Service => return windows::service(),
+        #[cfg(windows)]
+        Command::UpdateService => return windows::update_service(),
+        _ => {}
     }
     let config = Config::load(&path).map_err(|error| error.to_string())?;
     log::set(config.log);
@@ -202,25 +255,13 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
             }
         }
         #[cfg(feature = "update")]
-        Command::UpdateApply => {
-            use headquarter_agent::update::{HEALTH, Install, System, Updater};
-
-            let install = Install::detect(platform(), std::path::Path::new("/"))?;
-            let mut updater = Updater {
-                paths: config.updates(),
-                keys: Keys::builtin(),
-                install,
-                installer: &mut System,
-                health: HEALTH,
-            };
-            match updater.run().map_err(|error| error.to_string())? {
-                Some(done) => {
-                    say(&serde_json::to_string(&done.outcome).map_err(|error| error.to_string())?)
-                }
-                None => say("No update requested"),
+        Command::UpdateApply => match headquarter_agent::update::apply(&config)? {
+            Some(done) => {
+                say(&serde_json::to_string(&done.outcome).map_err(|error| error.to_string())?)
             }
-        }
-        Command::Version => unreachable!("handled above"),
+            None => say("No update requested"),
+        },
+        _ => unreachable!("handled above"),
     }
 }
 

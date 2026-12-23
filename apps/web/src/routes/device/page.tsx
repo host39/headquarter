@@ -114,6 +114,8 @@ const TABS: Record<DeviceDto["platform"], Tab[]> = {
     ACTIVITY,
   ],
   android: [OVERVIEW, HISTORY, PERMISSIONS, ACTIVITY],
+  windows: [OVERVIEW, HISTORY, PERMISSIONS, ACTIVITY],
+  macos: [OVERVIEW, HISTORY, LOGS, PERMISSIONS, ACTIVITY],
 };
 
 const TabBar: FC<{ device: DeviceDto; tabs: Tab[] }> = ({ device, tabs }) => {
