@@ -1,0 +1,5 @@
+misconfigurations:
+  - id: DS-0031
+    paths:
+      - apps/api/Dockerfile
+    statement: DEVICE_KEY_FILE is a path, the key itself is made at the first start
