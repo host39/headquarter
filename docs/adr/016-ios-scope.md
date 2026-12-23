@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (recommended default from the #12 research; the owner may still change it)
+Accepted (decided by the owner)
 
 ## Context
 
@@ -16,7 +16,7 @@ That sets these bounds:
 
 ## Decision
 
-**Defer the iOS agent and app.** An iPhone uses the hub's web portal in Safari, added to the Home Screen. The hub already serves the icon and the web manifest for that.
+**There is no iOS agent or app, and none is planned.** Installing an app without a paid developer account is too hard for most people, so the effort is not worth it. An iPhone uses the hub's web portal in Safari, added to the Home Screen. The hub already serves the icon and the web manifest for that.
 
 What each part of Headquarter would get on an iPhone:
 
@@ -30,23 +30,7 @@ What each part of Headquarter would get on an iPhone:
 | Change DNS, hosts or routes | **No** | No access for an app, and a VPN or DNS app needs network extensions |
 | Manage the phone itself (lock, restart, installed apps) | **No** | This is Apple's device management. It is [for enterprise use, with a capability to request](https://developer.apple.com/documentation/devicemanagement/commands-and-queries), and [needs Apple's push service](https://support.apple.com/guide/deployment/intro-to-device-management-profiles-depc0aadd3fe/web) with a certificate |
 
-What an app could read of the phone it runs on, by catalog id. This comes from Apple's public interfaces and was not tried on a phone:
-
-| Field | On iOS |
-| --- | --- |
-| `device.os`, `device.model`, `device.kernel`, `device.uptime` | Yes |
-| `device.hostname` | Only "iPhone": the name a person gave the phone needs an entitlement [granted by Apple](https://developer.apple.com/documentation/uikit/uidevice/name) |
-| `device.lock` | Yes, whether a passcode is set |
-| `health.battery`, `health.disk`, `health.memory` | Yes |
-| `net.addresses` | Yes |
-| `health.temperature` | No, only a level from nominal to critical |
-| `health.cpu`, `health.load`, `net.dns` | No supported source for the whole phone |
-| `apps.host39` | Only whether an app with a known link scheme is installed, not its version |
-| `containers.list`, `router.*`, `logs.*` | No |
-
-The readable fields are not the problem. A monitoring agent that reports at times iOS picks, and goes silent after a week when a computer was off, would show a healthy phone as Offline and teach people to ignore that state. It would also take one of the two free places for apps on the phone.
-
-**Revisit** when the owner joins the Apple Developer Program, or when Apple lets a free account sign for longer. The agent core is Rust and already runs as a library on Android ([ADR-013](./013-android-agent-without-ui.md)), so an iOS shell can reuse it then.
+A monitoring agent that reports at times iOS picks, and goes silent after a week when a computer was off, would show a healthy phone as Offline and teach people to ignore that state.
 
 ## Consequences
 
@@ -63,7 +47,7 @@ The readable fields are not the problem. A monitoring agent that reports at time
 
 ### Neutral
 
-- R38 stays open for iOS as Later, with this decision as the reason.
+- Android, Linux, macOS and Windows stay in scope.
 
 ## Alternatives Considered
 
