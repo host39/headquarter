@@ -75,7 +75,7 @@ The statuses below are from that day, before the hub, the agents and the web por
 | ID | Requirement | Covered by | Status |
 | --- | --- | --- | --- |
 | R37 | Start with Android, Linux and OpenWrt; include the main x86 server | #11, #13, #14, #32 | Planned |
-| R38 | Later: macOS, Windows and other router systems such as TP-Link; no iOS ([ADR-016](../adr/016-ios-scope.md)) | #15 | Later |
+| R38 | Later: macOS, Windows and other router systems such as TP-Link; no iOS ([ADR-016](../adr/016-ios-scope.md)) | #93 (Windows, built), #91 (macOS), #15 | Partly built |
 | R39 | System component needs no AI; central data and actions exposed through MCP | #9 | Planned |
 | R40 | Footprint near 8 or 16 MB flash and 128 MB RAM alongside WireGuard | #18, #14, #29 | Planned |
 | R41 | Lightest appropriate implementation; Rust not mandatory on routers | #18 | Open |
