@@ -3,13 +3,14 @@
 # systemd unit and install.sh, #13), a .deb for amd64, arm64 and armhf, an OpenWrt .apk for
 # each OpenWrt architecture of each ISA (#14, signed when AGENT_APK_KEY is set), the manifest
 # `release.json` that the release key signs, and SHA256SUMS. Windows gets the bare .exe for x64
-# and arm64 (#93), which installs itself, and macOS one .pkg for each (#91). Timestamps follow
-# SOURCE_DATE_EPOCH, the time of the tagged commit by default, so archives can be rebuilt.
+# and arm64 (#93), which installs itself, and macOS a .pkg for arm64, and
+# with INTEL_MACS=true for x86_64 (#91). Timestamps follow SOURCE_DATE_EPOCH, the time of the
+# tagged commit by default, so archives can be rebuilt.
 #
 #   scripts/agent-release.sh <version> <binaries> <output>
 #
 # <binaries> holds <target>/headquarter-agent for each of the five Linux targets and
-# <target>/headquarter-agent.exe for the two Windows ones. <output> already holds the two .pkg files
+# <target>/headquarter-agent.exe for the two Windows ones. <output> already holds the .pkg files
 # that scripts/agent-pkg.sh made on a Mac.
 set -euo pipefail
 
@@ -80,8 +81,10 @@ for pair in "${pairs[@]}"; do
 done
 
 # The architecture names of Windows and macOS downloads, by target.
-for row in x86_64-pc-windows-msvc:x86_64:x64:exe aarch64-pc-windows-msvc:aarch64:arm64:exe \
-  x86_64-apple-darwin:x86_64:x86_64:pkg aarch64-apple-darwin:aarch64:arm64:pkg; do
+rows=(x86_64-pc-windows-msvc:x86_64:x64:exe aarch64-pc-windows-msvc:aarch64:arm64:exe
+  aarch64-apple-darwin:aarch64:arm64:pkg)
+[[ "${INTEL_MACS-}" != true ]] || rows+=(x86_64-apple-darwin:x86_64:x86_64:pkg)
+for row in "${rows[@]}"; do
   IFS=: read -r target isa arch kind <<< "$row"
   file="headquarter-agent-$version-$arch.$kind"
   [[ "$kind" != exe ]] || install -m 0644 "$binaries/$target/headquarter-agent.exe" "$output/$file"

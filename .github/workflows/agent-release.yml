@@ -111,22 +111,24 @@ jobs:
   build-computer:
     name: Build ${{ matrix.target }} (${{ matrix.copy }})
     needs: version
-    runs-on: ${{ matrix.runner }}
+    runs-on: >-
+      ${{ fromJSON('{
+      "x86_64-pc-windows-msvc": "windows-2025", "aarch64-pc-windows-msvc": "windows-11-arm",
+      "x86_64-apple-darwin": "macos-15-intel", "aarch64-apple-darwin": "macos-15"
+      }')[matrix.target] }}
     timeout-minutes: 30
     strategy:
       fail-fast: true
       matrix:
-        runner: [windows-2025, windows-11-arm, macos-15-intel, macos-15]
+        target:
+          - x86_64-pc-windows-msvc
+          - aarch64-pc-windows-msvc
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
         copy: [first, second]
-        include:
-          - runner: windows-2025
-            target: x86_64-pc-windows-msvc
-          - runner: windows-11-arm
-            target: aarch64-pc-windows-msvc
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
-          - runner: macos-15
-            target: aarch64-apple-darwin
+        # Intel Macs only while the repository variable INTEL_MACS is `true` (ADR-018).
+        exclude:
+          - target: ${{ vars.INTEL_MACS == 'true' && 'none' || 'x86_64-apple-darwin' }}
     defaults:
       run:
         shell: bash
@@ -164,13 +166,13 @@ jobs:
 
       # Apple's package format holds times, so only the programs inside are compared.
       - name: Package for macOS
-        if: matrix.copy == 'first' && startsWith(matrix.runner, 'macos')
+        if: matrix.copy == 'first' && endsWith(matrix.target, '-apple-darwin')
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: bash scripts/agent-pkg.sh "$VERSION" "$TARGET" "dist/$TARGET/headquarter-agent" package
 
       - name: Upload the package
-        if: matrix.copy == 'first' && startsWith(matrix.runner, 'macos')
+        if: matrix.copy == 'first' && endsWith(matrix.target, '-apple-darwin')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-package-${{ matrix.target }}
@@ -242,6 +244,7 @@ jobs:
       - name: Assemble
         env:
           AGENT_APK_KEY: ${{ secrets.AGENT_APK_KEY }}
+          INTEL_MACS: ${{ vars.INTEL_MACS }}
         run: |
           [ -n "$AGENT_APK_KEY" ] || { echo "AGENT_APK_KEY is not set" >&2; exit 1; }
           bash scripts/agent-release.sh "$VERSION" first release

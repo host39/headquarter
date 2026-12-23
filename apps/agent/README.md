@@ -373,7 +373,7 @@ Not tried: a real computer, a laptop's battery, and what Windows shows for an un
 
 ## macOS Package
 
-[ADR-018](../../docs/adr/018-macos-agent.md) ships one package per architecture for macOS 13 and later, `headquarter-agent-<version>-arm64.pkg` (Apple silicon) and `-x86_64.pkg` (Intel). It is **not signed or notarized**, so a double-click on a downloaded package is refused. Install it in Terminal.
+[ADR-018](../../docs/adr/018-macos-agent.md) ships one package per architecture for macOS 13 and later, `headquarter-agent-<version>-arm64.pkg` (Apple silicon) and `-x86_64.pkg` (Intel, only while the repository variable `INTEL_MACS` is `true`). It is **not signed or notarized**, so a double-click on a downloaded package is refused. Install it in Terminal.
 
 ### Install on macOS
 
@@ -406,7 +406,7 @@ The program is `/opt/headquarter-agent/bin/headquarter-agent` and its log `/var/
 
 `scripts/agent-pkg.sh <version> <target> <binary> <output>` builds the package with `pkgbuild`, on a Mac. `scripts/agent-computer-check.sh <release binary> <target>` does on a throwaway Mac what it does on Windows, with the package.
 
-The macOS jobs run it on pull requests, on Intel and Apple silicon. The release build, idle for a minute after a report:
+The macOS jobs run it on pull requests, on Apple silicon and, with `INTEL_MACS`, on Intel. The release build, idle for a minute after a report:
 
 | Measured on 2026-12-23 | Intel, macOS 15 | Apple silicon, macOS 15 |
 | --- | --- | --- |
