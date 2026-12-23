@@ -25,3 +25,4 @@ To add a new ADR:
 - [013 - The Android Agent Without a UI](./013-android-agent-without-ui.md)
 - [014 - No Network Traffic Logs](./014-no-traffic-logs.md)
 - [015 - One Android App With Screens](./015-android-app-screens.md)
+- [016 - No iOS App, the Portal in Safari Instead](./016-ios-scope.md)
