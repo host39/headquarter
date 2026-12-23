@@ -4,42 +4,67 @@
 //! a tail only with the effective policy, and an actuator only for a command the policy permits;
 //! whatever a module returns outside the policy is dropped.
 
-#[cfg(feature = "apps")]
+#[cfg(all(target_os = "linux", feature = "apps"))]
 pub mod apps;
-#[cfg(feature = "router")]
+#[cfg(all(target_os = "linux", feature = "router"))]
 pub mod changes;
-#[cfg(feature = "containers")]
+#[cfg(all(target_os = "linux", feature = "containers"))]
 pub mod containers;
-#[cfg(feature = "device")]
+#[cfg(all(target_os = "linux", feature = "device"))]
 pub mod device;
-#[cfg(feature = "logs")]
+#[cfg(all(unix, feature = "logs"))]
 pub mod files;
-#[cfg(feature = "health")]
+#[cfg(all(target_os = "linux", feature = "health"))]
 pub mod health;
-#[cfg(feature = "logs")]
+#[cfg(all(target_os = "linux", feature = "logs"))]
 pub mod journal;
-#[cfg(feature = "logs")]
+#[cfg(all(target_os = "linux", feature = "logs"))]
 pub mod logread;
-#[cfg(feature = "router")]
+#[cfg(all(target_os = "linux", feature = "router"))]
 pub mod names;
-#[cfg(feature = "network")]
+#[cfg(all(target_os = "linux", feature = "network"))]
 pub mod network;
-#[cfg(feature = "router")]
+#[cfg(all(target_os = "linux", feature = "router"))]
 pub mod router;
-#[cfg(feature = "network")]
+#[cfg(all(target_os = "linux", feature = "network"))]
 pub mod tailnet;
+#[cfg(windows)]
+pub mod windows;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-#[cfg(feature = "logs")]
+#[cfg(all(unix, feature = "logs"))]
 use headquarter_protocol::Level;
 use headquarter_protocol::{
     Action, CapabilityId, DevicePolicy, FieldId, Line, Outcome, Platform, Policy, Refusal, Value,
     logs,
 };
 
-use crate::agent::clean;
+use crate::agent;
 use crate::config::Config;
+use crate::system::clean;
+
+/// The homepage of a host39 app starts with this, after the scheme.
+pub const HOMEPAGE: &str = "github.com/host39/";
+
+/// DMI strings firmware vendors leave in place of a real name.
+const PLACEHOLDERS: &[&str] = &[
+    "To Be Filled By O.E.M.",
+    "To be filled by O.E.M.",
+    "System Product Name",
+    "System manufacturer",
+    "Default string",
+    "Not Specified",
+    "Not Applicable",
+    "None",
+    "Unknown",
+    "OEM",
+];
+
+/// A maker or model the firmware names, unless the vendor left a placeholder.
+pub fn real_name(value: &str) -> Option<String> {
+    clean(value).filter(|value| !PLACEHOLDERS.contains(&value.as_str()))
+}
 
 /// Reads catalog fields.
 pub trait Collector {
@@ -80,7 +105,7 @@ pub trait Tail {
 
 /// The level a line names near its start (`ERROR`, `warn`, `[debug]`), for sources without
 /// their own: `None` when it names none.
-#[cfg(feature = "logs")]
+#[cfg(all(unix, feature = "logs"))]
 pub fn level(message: &str) -> Option<Level> {
     let start = message.get(..message.len().min(80)).unwrap_or(message);
     start
@@ -114,7 +139,17 @@ pub struct Modules {
 }
 
 impl Modules {
+    /// The modules of the enabled features, reading this computer.
+    #[cfg(windows)]
+    pub fn builtin(_config: &Config) -> Self {
+        Self {
+            collectors: crate::modules::windows::collectors(),
+            ..Self::default()
+        }
+    }
+
     /// The modules of the enabled features, reading the machine under `/`.
+    #[cfg(not(windows))]
     #[cfg_attr(
         not(any(feature = "containers", feature = "logs")),
         expect(
@@ -277,7 +312,7 @@ impl Modules {
             Some(actuator) => match actuator.apply(action) {
                 Ok(()) => Outcome::Applied,
                 Err(reason) => Outcome::Failed {
-                    reason: clean(&reason),
+                    reason: agent::clean(&reason),
                 },
             },
         }
@@ -315,8 +350,7 @@ impl Modules {
                 .copied()
                 .collect()
         };
-        // Phones have no log files the agent may read (ADR-013).
-        let paths = if platform != Platform::Android && self.tails.iter().any(|tail| tail.files()) {
+        let paths = if platform.log_files() && self.tails.iter().any(|tail| tail.files()) {
             config.paths.clone()
         } else {
             BTreeSet::new()

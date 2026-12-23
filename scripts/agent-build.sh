@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Builds one agent release binary (ADR-007): a static musl binary on the pinned nightly with a
 # size-optimized standard library, linked by Zig through cargo-zigbuild, with the dependency list
-# embedded by cargo-auditable (ADR-012). Prints the binary's path.
+# embedded by cargo-auditable (ADR-012). The Windows programs (ADR-016) build the same way on
+# Windows, in Git Bash, with Microsoft's linker. Prints the binary's path.
 #
 #   scripts/agent-build.sh <target>
 #
-# Needs rustup, cargo-zigbuild, cargo-auditable and Zig (`zig` or the `ziglang` Python package).
+# Needs rustup and cargo-auditable; for Linux also cargo-zigbuild and Zig (`zig` or the `ziglang`
+# Python package), for Windows the Visual Studio build tools (with clang for arm64).
 set -euo pipefail
 
 # The one pinned nightly of every agent release build; the hub stays on stable.
@@ -16,6 +18,8 @@ TARGETS=(
   armv7-unknown-linux-musleabihf
   mipsel-unknown-linux-musl
   mips-unknown-linux-musl
+  x86_64-pc-windows-msvc
+  aarch64-pc-windows-msvc
 )
 
 target=${1-}
@@ -35,21 +39,36 @@ sysroot=$(rustup run "$NIGHTLY" rustc --print sysroot)
 # creating the empty one keeps the linker from warning about it.
 mkdir -p "$sysroot/lib/rustlib/$target/lib"
 
+# Paths as the compiler sees them, which on Windows are not Git Bash's.
+native() { if [[ "$target" == *-windows-* ]]; then cygpath -w "$1"; else echo "$1"; fi; }
+
 flags=(
   # Abort on panic without formatting the message (ADR-007's "immediate abort").
   -Zunstable-options -Cpanic=immediate-abort
-  # Zig brings musl's start files; the toolchain has none for a target without a prebuilt std.
-  -Clink-self-contained=no
   # The same bytes from any checkout path, home directory or toolchain location (ADR-012).
-  "--remap-path-prefix=$ROOT=/headquarter"
-  "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
-  "--remap-path-prefix=$sysroot=/rustc"
+  "--remap-path-prefix=$(native "$ROOT")=/headquarter"
+  "--remap-path-prefix=$(native "${CARGO_HOME:-$HOME/.cargo}")=/cargo"
+  "--remap-path-prefix=$(native "$sysroot")=/rustc"
 )
+build=zigbuild
+suffix=
+case "$target" in
+  # The C runtime inside the program, so it runs on a Windows without Visual C++'s, and no
+  # timestamp in its header. aws-lc brings its assembly built, so no NASM is needed.
+  *-windows-msvc)
+    flags+=(-Ctarget-feature=+crt-static -Clink-arg=/Brepro)
+    export AWS_LC_SYS_PREBUILT_NASM=1
+    build=build
+    suffix=.exe
+    ;;
+  # Zig brings musl's start files; the toolchain has none for a target without a prebuilt std.
+  *) flags+=(-Clink-self-contained=no) ;;
+esac
 # MIPS static PIE binaries crashed at TLS setup in the ADR-007 spike: link them as static non-PIE.
 [[ "$target" != mips* ]] || flags+=(-Crelocation-model=static)
 
-CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; echo "${flags[*]}")" rustup run "$NIGHTLY" cargo auditable zigbuild \
+CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; echo "${flags[*]}")" rustup run "$NIGHTLY" cargo auditable "$build" \
   --locked -p headquarter-agent --profile agent --target "$target" \
   -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size >&2
 
-echo "${CARGO_TARGET_DIR:-$ROOT/target}/$target/agent/headquarter-agent"
+echo "${CARGO_TARGET_DIR:-$ROOT/target}/$target/agent/headquarter-agent$suffix"

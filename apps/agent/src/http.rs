@@ -191,6 +191,8 @@ fn connect(address: SocketAddr, route: Route<'_>) -> io::Result<TcpStream> {
         Type::STREAM,
         Some(Protocol::TCP),
     )?;
+    // The config refuses an interface elsewhere.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     if let Some(interface) = route.interface {
         socket.bind_device(Some(interface.as_bytes()))?;
     }

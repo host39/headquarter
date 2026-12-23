@@ -6,6 +6,8 @@ export const PLATFORMS: Record<DevicePlatform, string> = {
   linux: "Linux",
   openwrt: "OpenWrt Router",
   android: "Android",
+  windows: "Windows",
+  macos: "macOS",
 };
 
 /** How the Android app gets onto a phone. */
@@ -22,10 +24,16 @@ export function kindOf(device: DeviceDto, telemetry?: TelemetryDto): DeviceKind 
   return typeof field(telemetry, "health.battery")?.value === "number" ? "laptop" : "server";
 }
 
+const LAPTOPS: Partial<Record<DevicePlatform, string>> = {
+  linux: "Linux Laptop",
+  windows: "Windows Laptop",
+  macos: "MacBook",
+};
+
 export function kindName(device: DeviceDto, telemetry?: TelemetryDto): string {
   const kind = kindOf(device, telemetry);
   if (kind === "pi") return "Raspberry Pi";
-  if (kind === "laptop") return "Linux Laptop";
+  if (kind === "laptop") return LAPTOPS[device.platform] ?? PLATFORMS[device.platform];
   return PLATFORMS[device.platform];
 }
 
@@ -46,6 +54,11 @@ export function statusOf(device: DeviceDto, now = Date.now()): DeviceStatus {
   if (device.online) return "online";
   const quiet = now - Date.parse(device.lastSeenAt);
   return device.platform === "android" && quiet < DAY ? "stale" : "offline";
+}
+
+/** Whether the agent sends log lines from this device. */
+export function hasLogs({ platform }: DeviceDto): boolean {
+  return platform !== "android" && platform !== "windows";
 }
 
 /** What Headquarter asks people to look at when a mount reaches it, in percent. */

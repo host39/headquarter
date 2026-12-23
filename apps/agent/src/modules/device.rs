@@ -7,22 +7,8 @@ use std::path::PathBuf;
 
 use headquarter_protocol::{FieldId, Platform, Value};
 
-use crate::modules::Collector;
+use crate::modules::{Collector, real_name};
 use crate::system::{clean, read_line};
-
-/// DMI strings firmware vendors leave in place of a real name.
-const PLACEHOLDERS: &[&str] = &[
-    "To Be Filled By O.E.M.",
-    "To be filled by O.E.M.",
-    "System Product Name",
-    "System manufacturer",
-    "Default string",
-    "Not Specified",
-    "Not Applicable",
-    "None",
-    "Unknown",
-    "OEM",
-];
 
 pub struct Device {
     root: PathBuf,
@@ -74,10 +60,8 @@ impl Device {
         if let Some(model) = read_line(&self.root.join("sys/firmware/devicetree/base/model")) {
             return Some(model);
         }
-        let dmi = |name: &str| {
-            read_line(&self.root.join("sys/class/dmi/id").join(name))
-                .filter(|value| !PLACEHOLDERS.contains(&value.as_str()))
-        };
+        let dmi =
+            |name: &str| real_name(&read_line(&self.root.join("sys/class/dmi/id").join(name))?);
         let product = dmi("product_name")?;
         match dmi("sys_vendor") {
             Some(vendor) if !product.starts_with(&vendor) => clean(&format!("{vendor} {product}")),

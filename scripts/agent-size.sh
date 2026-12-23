@@ -22,6 +22,9 @@ case "$target" in
   aarch64-linux-android) budget_kib=2280 ;; # 2170 KiB on 2026-12-19 (#89)
   armv7-linux-androideabi) budget_kib=1360 ;; # 1295 KiB
   x86_64-linux-android) budget_kib=2760 ;; # 2629 KiB
+  # The Windows programs (#93): the C runtime inside, no log sources.
+  x86_64-pc-windows-msvc) budget_kib=3000 ;;
+  aarch64-pc-windows-msvc) budget_kib=3000 ;;
   *)
     echo "Usage: $0 <target> <binary>; no budget for target '$target'" >&2
     exit 2

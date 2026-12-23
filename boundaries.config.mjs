@@ -96,6 +96,31 @@ export default {
       ],
     },
     {
+      name: "os-no-workspace",
+      severity: "error",
+      comment:
+        "packages/os wraps operating system calls for the agent, the one crate that may use unsafe: no workspace crate and nothing but the system's own bindings",
+      from: "headquarter-os",
+      to: [
+        "headquarter-agent",
+        "headquarter-api",
+        "headquarter-contracts",
+        "headquarter-core",
+        "headquarter-database",
+        "headquarter-logger",
+        "headquarter-middleware",
+        "headquarter-protocol",
+        "rsauth",
+        "axum",
+        "hyper",
+        "reqwest",
+        "sqlx",
+        "tokio",
+        "tracing-subscriber",
+        "utoipa",
+      ],
+    },
+    {
       name: "victorialogs-adapter",
       severity: "error",
       comment:
@@ -116,7 +141,7 @@ export default {
       name: "agent-no-hub",
       severity: "error",
       comment:
-        "apps/agent runs on routers (ADR-007): only the protocol crate from the workspace, one blocking thread, no async runtime, HTTP client or server, database or OpenAPI crate",
+        "apps/agent runs on routers (ADR-007): only the protocol and operating system crates from the workspace, one blocking thread, no async runtime, HTTP client or server, database or OpenAPI crate",
       from: "headquarter-agent",
       to: [
         "headquarter-api",

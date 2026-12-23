@@ -19,9 +19,12 @@ pub mod http;
 pub mod identity;
 pub mod log;
 pub mod modules;
-#[cfg(any(feature = "network", feature = "router"))]
+#[cfg(all(target_os = "linux", any(feature = "network", feature = "router")))]
 pub mod netlink;
-#[cfg(any(feature = "router", feature = "update", feature = "logs"))]
+#[cfg(all(windows, not(feature = "update")))]
+compile_error!("the Windows agent installs its updater, so it needs the `update` feature");
+mod private;
+#[cfg(any(windows, feature = "router", feature = "update", feature = "logs"))]
 pub mod process;
 pub mod store;
 pub mod system;
@@ -29,7 +32,9 @@ pub mod tls;
 pub mod uci;
 #[cfg(feature = "update")]
 pub mod update;
-#[cfg(feature = "router")]
+#[cfg(windows)]
+pub mod windows;
+#[cfg(all(target_os = "linux", feature = "router"))]
 pub mod wireguard;
 
 pub use crate::agent::{Agent, Cycle, Timing};

@@ -80,6 +80,8 @@ fn platform(platform: Platform) -> DevicePlatform {
         Platform::Linux => DevicePlatform::Linux,
         Platform::OpenWrt => DevicePlatform::OpenWrt,
         Platform::Android => DevicePlatform::Android,
+        Platform::Windows => DevicePlatform::Windows,
+        Platform::MacOs => DevicePlatform::MacOs,
     }
 }
 
@@ -88,6 +90,8 @@ pub fn to_platform(platform: DevicePlatform) -> Platform {
         DevicePlatform::Linux => Platform::Linux,
         DevicePlatform::OpenWrt => Platform::OpenWrt,
         DevicePlatform::Android => Platform::Android,
+        DevicePlatform::Windows => Platform::Windows,
+        DevicePlatform::MacOs => Platform::MacOs,
     }
 }
 

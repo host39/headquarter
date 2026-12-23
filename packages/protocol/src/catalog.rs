@@ -19,6 +19,14 @@ ids! {
         ///
         /// [ADR-013]: https://github.com/host39/headquarter/blob/main/docs/adr/013-android-agent-without-ui.md
         Android => "android",
+        /// The agent runs as a Windows service ([ADR-016]).
+        ///
+        /// [ADR-016]: https://github.com/host39/headquarter/blob/main/docs/adr/016-windows-agent.md
+        Windows => "windows",
+        /// The agent runs as a launch daemon ([ADR-017]).
+        ///
+        /// [ADR-017]: https://github.com/host39/headquarter/blob/main/docs/adr/017-macos-agent.md
+        MacOs => "macos",
     }
 }
 
@@ -30,11 +38,28 @@ impl Platform {
     pub const fn long_polls(self) -> bool {
         !matches!(self, Self::Android)
     }
+
+    /// Whether the agent reads log files at the paths of the policies. Phones have none it may
+    /// read, and Windows programs log to the Event Log, which is no source yet.
+    pub const fn log_files(self) -> bool {
+        matches!(self, Self::Linux | Self::OpenWrt | Self::MacOs)
+    }
 }
 
-const ALL: &[Platform] = &[Platform::Linux, Platform::OpenWrt, Platform::Android];
-/// Where a system-wide CPU and load source exists: apps on Android cannot read `/proc/stat`.
-const UNIX: &[Platform] = &[Platform::Linux, Platform::OpenWrt];
+const ALL: &[Platform] = Platform::ALL;
+/// Where a system-wide CPU source exists: apps on Android cannot read `/proc/stat`.
+const CPU: &[Platform] = &[
+    Platform::Linux,
+    Platform::OpenWrt,
+    Platform::Windows,
+    Platform::MacOs,
+];
+/// Windows has no load average.
+const LOAD: &[Platform] = &[Platform::Linux, Platform::OpenWrt, Platform::MacOs];
+/// Windows and macOS give temperatures only to drivers and private interfaces.
+const SENSORS: &[Platform] = &[Platform::Linux, Platform::OpenWrt, Platform::Android];
+/// Where ZTNET installs its network component beside the agent.
+const TAILNET: &[Platform] = &[Platform::Linux, Platform::OpenWrt];
 const LINUX: &[Platform] = &[Platform::Linux];
 const OPENWRT: &[Platform] = &[Platform::OpenWrt];
 const ANDROID: &[Platform] = &[Platform::Android];
@@ -183,11 +208,11 @@ impl FieldId {
             Self::Uptime => (Device, Standard, Number(Seconds), false, ALL),
             // `Secured` when a PIN, pattern, password or SIM lock is set, else `Not Secured`.
             Self::Lock => (Device, Standard, Text, false, ANDROID),
-            Self::Cpu => (Health, Standard, Number(Percent), true, UNIX),
+            Self::Cpu => (Health, Standard, Number(Percent), true, CPU),
             Self::Memory | Self::Battery => (Health, Standard, Number(Percent), true, ALL),
-            Self::Load => (Health, Standard, Number(Load), true, UNIX),
+            Self::Load => (Health, Standard, Number(Load), true, LOAD),
             Self::Disk => (Health, Standard, Gauges(Percent), true, ALL),
-            Self::Temperature => (Health, Standard, Gauges(Celsius), true, ALL),
+            Self::Temperature => (Health, Standard, Gauges(Celsius), true, SENSORS),
             Self::Addresses => (
                 Network,
                 Standard,
@@ -204,7 +229,7 @@ impl FieldId {
                 Standard,
                 Records(&["state", "name", "version", "exit", "exit_state", "health"]),
                 false,
-                UNIX,
+                TAILNET,
             ),
             Self::Apps => (Apps, Standard, Records(&["name", "version"]), false, ALL),
             Self::Containers => (

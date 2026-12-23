@@ -686,6 +686,11 @@ impl Agent {
                 .map(drop),
                 // The `.path` unit starts the update unit when the request appears.
                 Platform::Linux => Ok(()),
+                #[cfg(windows)]
+                Platform::Windows => crate::windows::start_updater(),
+                #[cfg(not(windows))]
+                Platform::Windows => Err("this is not a Windows build".to_owned()),
+                Platform::MacOs => Err("this build does not update on macOS".to_owned()),
                 // Not reached: `Install::detect` refuses Android, where the app updates itself.
                 Platform::Android => Err("Android updates go through the app".to_owned()),
             });

@@ -143,7 +143,7 @@ impl DevicePolicy {
         {
             return Err(Invalid::FieldPlatform(*field, platform));
         }
-        if !self.paths.is_empty() && platform == Platform::Android {
+        if !self.paths.is_empty() && !platform.log_files() {
             return Err(Invalid::Path);
         }
         if self

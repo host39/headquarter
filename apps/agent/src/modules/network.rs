@@ -11,7 +11,7 @@ use headquarter_protocol::{FieldId, Platform, Value};
 
 use crate::modules::Collector;
 use crate::netlink::Address;
-use crate::system::{clean, entries, read_number};
+use crate::system::{clean, entries, link_local, read_number, tailscale};
 
 /// The interface addresses, normally [`crate::netlink::addresses`].
 pub type Addresses = fn() -> Option<Vec<Address>>;
@@ -114,21 +114,6 @@ fn kind(link: &Path, name: &str, ip: IpAddr) -> &'static str {
     } else {
         "local"
     }
-}
-
-/// Tailscale's CGNAT range `100.64.0.0/10` and its ULA prefix `fd7a:115c:a1e0::/48`.
-fn tailscale(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, ..] = ip.octets();
-            a == 100 && (64..128).contains(&b)
-        }
-        IpAddr::V6(ip) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
-    }
-}
-
-fn link_local(ip: IpAddr) -> bool {
-    matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local())
 }
 
 fn loopback(server: &str) -> bool {

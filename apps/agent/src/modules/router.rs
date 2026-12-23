@@ -356,7 +356,7 @@ impl Collector for Router {
     fn fields(&self, platform: Platform) -> Vec<FieldId> {
         match platform {
             Platform::OpenWrt => FIELDS.to_vec(),
-            Platform::Linux | Platform::Android => Vec::new(),
+            _ => Vec::new(),
         }
     }
 

@@ -12,6 +12,8 @@ pub enum DevicePlatform {
     #[serde(rename = "openwrt")]
     OpenWrt,
     Android,
+    Windows,
+    MacOs,
 }
 
 /// Android's App Standby bucket, from least to most limited.
@@ -198,10 +200,12 @@ mod tests {
             serde_json::to_value([
                 DevicePlatform::Linux,
                 DevicePlatform::OpenWrt,
-                DevicePlatform::Android
+                DevicePlatform::Android,
+                DevicePlatform::Windows,
+                DevicePlatform::MacOs
             ])
             .expect("json"),
-            json!(["linux", "openwrt", "android"])
+            json!(["linux", "openwrt", "android", "windows", "macos"])
         );
         assert_eq!(
             serde_json::to_value([TokenExpiry::Hour, TokenExpiry::Day, TokenExpiry::Week])

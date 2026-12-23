@@ -19,6 +19,7 @@ headquarter-database = { path = "packages/database" }
 headquarter-logger = { path = "packages/logger" }
 headquarter-middleware = { path = "packages/middleware" }
 headquarter-agent = { path = "apps/agent", default-features = false }
+headquarter-os = { path = "packages/os" }
 headquarter-protocol = { path = "packages/protocol" }
 headquarter-victorialogs = { path = "packages/victorialogs" }
 headquarter-api = { path = "apps/api" }
@@ -89,6 +90,10 @@ utoipa-axum = "0.3.0"
 uuid = "1.18.1"
 # Mozilla's root certificates for the MCP server's HTTPS client.
 webpki-roots = "1.0.12"
+# The Windows agent (ADR-016): the service it runs as, and the Win32 calls of its collectors, on the
+# version socket2 already brings.
+windows-service = "0.8.1"
+windows-sys = "0.61.2"
 zeroize = "1.9.2"
 
 [workspace.lints.rust]

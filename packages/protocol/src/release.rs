@@ -44,7 +44,8 @@ pub struct Artifact {
     /// `x86_64`, `aarch64`, `armv7`, `mipsel` or `mips`.
     pub isa: String,
     /// The Debian or OpenWrt package architecture, or the Android ABI (`arm64-v8a`,
-    /// `armeabi-v7a`, `x86_64`); none for a tarball.
+    /// `armeabi-v7a`, `x86_64`), `x64` or `arm64` for Windows, `x86_64` or `arm64` for macOS; none
+    /// for a tarball.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arch: Option<String>,
     /// The Rust target the binary was built for.
@@ -67,6 +68,14 @@ pub enum Package {
     ///
     /// [ADR-013]: https://github.com/host39/headquarter/blob/main/docs/adr/013-android-agent-without-ui.md
     Android,
+    /// The Windows program itself, which installs and replaces its own file ([ADR-016]).
+    ///
+    /// [ADR-016]: https://github.com/host39/headquarter/blob/main/docs/adr/016-windows-agent.md
+    Exe,
+    /// A macOS installer package ([ADR-017]).
+    ///
+    /// [ADR-017]: https://github.com/host39/headquarter/blob/main/docs/adr/017-macos-agent.md
+    Pkg,
 }
 
 /// Why a release was not accepted.
@@ -166,15 +175,17 @@ impl Manifest {
     }
 
     /// The artifact of `kind` for `arch`: the ISA for a tarball, the package architecture for a
-    /// `.deb` or OpenWrt `.apk`, the ABI for an Android app.
+    /// `.deb`, OpenWrt `.apk`, `.exe` or `.pkg`, the ABI for an Android app.
     pub fn artifact(&self, kind: Package, arch: &str) -> Option<&Artifact> {
         self.artifacts.iter().find(|artifact| {
             artifact.kind == kind
                 && match kind {
                     Package::Tarball => artifact.isa == arch,
-                    Package::Deb | Package::Apk | Package::Android => {
-                        artifact.arch.as_deref() == Some(arch)
-                    }
+                    Package::Deb
+                    | Package::Apk
+                    | Package::Android
+                    | Package::Exe
+                    | Package::Pkg => artifact.arch.as_deref() == Some(arch),
                 }
         })
     }

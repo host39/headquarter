@@ -1,5 +1,6 @@
 //! The state directory ([ADR-009], "Enrollment Flow"): mode `0700`, every file `0600`, written
-//! by replacing the whole file so a crash leaves the old or the new content.
+//! by replacing the whole file so a crash leaves the old or the new content. On Windows the
+//! directory's access rules stand in for the modes ([`private`]).
 //!
 //! - `key.der`: the device's Ed25519 private key (PKCS#8).
 //! - `key.next.der`: the next key during a rotation, until the hub accepts it.
@@ -15,15 +16,16 @@
 //! [ADR-013]: https://github.com/host39/headquarter/blob/main/docs/adr/013-android-agent-without-ui.md
 
 use std::fmt;
-use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
 use headquarter_protocol::{KeyHash, Settings};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::private;
 
 pub const KEY: &str = "key.der";
 pub const NEXT_KEY: &str = "key.next.der";
@@ -103,11 +105,8 @@ impl Store {
     /// Opens the state directory, creating it with mode `0700`, and tightens its mode if it was
     /// created more open.
     pub fn open(directory: &Path, seal: Option<Seal>) -> io::Result<Self> {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(directory)?;
-        fs::set_permissions(directory, Permissions::from_mode(0o700))?;
+        private::create_directory(directory, 0o700)?;
+        private::restrict(directory, 0o700)?;
         Ok(Self {
             directory: directory.to_owned(),
             seal,
@@ -151,13 +150,12 @@ impl Store {
             None => bytes,
         };
         let temporary = self.directory.join(format!(".{name}.tmp"));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&temporary)?;
-        file.set_permissions(Permissions::from_mode(0o600))?;
+        let mut file = private::create_file(
+            OpenOptions::new().create(true).truncate(true),
+            &temporary,
+            0o600,
+        )?;
+        private::restrict(&temporary, 0o600)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         fs::rename(&temporary, self.directory.join(name))
@@ -178,7 +176,10 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::MetadataExt;
+    #[cfg(unix)]
+    use std::fs::Permissions;
+    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     use headquarter_protocol::Policy;
 
@@ -190,6 +191,7 @@ mod tests {
             .join(format!("hq-agent-store-{}", Uuid::now_v7()))
             .join("state");
         let store = Store::open(&directory, None).expect("open");
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(&directory).expect("directory").mode() & 0o777,
             0o700
@@ -209,18 +211,24 @@ mod tests {
         store.save(&saved).expect("save");
         assert_eq!(store.load().expect("load"), Some(saved));
         store.write(KEY, b"secret").expect("key");
-        let mode = fs::metadata(directory.join(KEY)).expect("key").mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        assert_eq!(
+            fs::metadata(directory.join(KEY)).expect("key").mode() & 0o777,
+            0o600
+        );
         store.rename(KEY, NEXT_KEY).expect("rename");
         assert_eq!(store.read(KEY).expect("read"), None);
         store.remove(NEXT_KEY).expect("remove");
         store.remove(NEXT_KEY).expect("missing is fine");
-        fs::set_permissions(&directory, Permissions::from_mode(0o755)).expect("loosen");
-        Store::open(&directory, None).expect("reopen");
-        assert_eq!(
-            fs::metadata(&directory).expect("directory").mode() & 0o777,
-            0o700
-        );
+        #[cfg(unix)]
+        {
+            fs::set_permissions(&directory, Permissions::from_mode(0o755)).expect("loosen");
+            Store::open(&directory, None).expect("reopen");
+            assert_eq!(
+                fs::metadata(&directory).expect("directory").mode() & 0o777,
+                0o700
+            );
+        }
         fs::remove_dir_all(directory.parent().expect("parent")).expect("cleanup");
     }
 
