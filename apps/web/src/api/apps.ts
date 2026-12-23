@@ -8,7 +8,6 @@ import {
 } from "@headquarter/contracts";
 import { apiFetch, send, withQuery } from "@web/api/client";
 
-const app = detailsResponseSchema(appSchema);
 const apps = listResponseSchema(appSchema);
 const configuration = detailsResponseSchema(appConfigurationSchema);
 const containers = listResponseSchema(detectedContainerSchema);
@@ -18,10 +17,6 @@ const at = (key: string) => `/api/v1/apps/${encodeURIComponent(key)}`;
 
 export async function fetchApps() {
   return (await apiFetch("/api/v1/apps", apps)).items;
-}
-
-export async function fetchApp(key: string) {
-  return (await apiFetch(at(key), app)).data;
 }
 
 export async function pinApp(key: string, pinned: boolean): Promise<void> {

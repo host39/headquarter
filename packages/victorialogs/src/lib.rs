@@ -32,8 +32,9 @@ use url::Url;
 use url::form_urlencoded::Serializer;
 use uuid::Uuid;
 
-/// Time one request may take.
-const TIMEOUT: Duration = Duration::from_secs(30);
+/// Time one request may take: below the 30 seconds a request to the hub gets, so the caller learns
+/// that the log store failed.
+const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Largest answer read: a query of 1,000 lines of 4 KiB with their fields fits.
 const ANSWER_BYTES: usize = 16 * 1024 * 1024;

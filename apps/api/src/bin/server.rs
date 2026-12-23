@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::Router;
 use headquarter_api::AppConfig;
 use headquarter_api::helpers::bootstrap::{self, Accounts, ApiContext, purge};
-use headquarter_api::helpers::serve::{SHUTDOWN, serve as serve_app};
+use headquarter_api::helpers::serve::{Limits, serve as serve_app};
 use headquarter_api::helpers::{apps, listener};
 use headquarter_core::BoxError;
 use headquarter_database::operations::migrate;
@@ -19,7 +19,7 @@ use rustls::ServerConfig;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-/// Time the pool has to close, after [`SHUTDOWN`] and still before `docker stop` kills the process.
+/// Time the pool has to close, after `Limits::shutdown` and still before `docker stop` kills the process.
 const CLOSE: Duration = Duration::from_secs(1);
 
 #[tokio::main]
@@ -138,7 +138,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     let storage = tokio::spawn(bootstrap::logs(logs, catalog.clone()));
     let health = tokio::spawn(apps::check(catalog.clone()));
     let watcher = apps_file.map(|(path, seen)| tokio::spawn(apps::watch(catalog, path, seen)));
-    let served = serve_app(listener, app, SHUTDOWN, shutdown()).await;
+    let served = serve_app(listener, app, Limits::default(), shutdown()).await;
     cleanup.abort();
     jobs.abort();
     expiry.abort();

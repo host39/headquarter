@@ -18,7 +18,7 @@ use headquarter_core::{
 };
 use headquarter_database::DbPool;
 use headquarter_middleware::{
-    CorsOptions, RsAuth, catch_panics, cors, method_not_allowed, not_found, request_id,
+    CorsOptions, RsAuth, catch_panics, cors, deadline, method_not_allowed, not_found, request_id,
     request_logger, security_headers,
 };
 use tokio::sync::Semaphore;
@@ -90,6 +90,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
 
     // `layer` wraps everything added before it, so the last layer is the outermost.
     router
+        .layer(from_fn(deadline))
         .layer(catch_panics())
         .layer(from_fn(request_logger))
         .layer(from_fn(request_id))
