@@ -82,7 +82,7 @@ An app's logs are the lines of the containers it links to, from devices whose ow
 | `notLinked` | The app links to no container |
 | `off` | Logs Storage Off: the hub has no VictoriaLogs ([ADR-011](./adr/011-metric-and-log-storage.md)) |
 
-`GET /api/v1/apps/{appKey}/logs/stream` sends new lines live as server-sent events: `status` first and when it changes, a `line` for each new line oldest first, and `error` before it ends. Agents send lines about once a minute with the time each was written, so the stream reads the last three minutes every two seconds and sends each line once. A stream stays open for an hour; the hub allows 16 at a time. Each read repeats the access checks, so a sharing change or a reloaded file takes effect on the next one.
+`GET /api/v1/apps/{appKey}/logs/stream` sends new lines live as server-sent events: `status` first and when it changes, a `line` for each new line oldest first, and `error` before it ends. Agents send lines about once a minute with the time each was written, so the stream reads the last three minutes every two seconds and sends each line once. A stream stays open for an hour; the hub allows 16 at a time. Each read checks the session again and repeats the access checks, so signing out, a lost role, a sharing change or a reloaded file takes effect on the next one.
 
 Only administrators see where apps run and read app logs, since logs carry personal data. Anyone else gets `403`, and an app hidden from them by its access level answers `404` as everywhere else. The MCP server's `app_logs` tool reads the same lines ([mcp.md](./mcp.md)).
 

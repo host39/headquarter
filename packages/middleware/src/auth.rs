@@ -5,12 +5,13 @@
 //! [`Identity`], so no handler names an RSAuth type.
 
 use axum::extract::FromRequestParts;
+use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
-use headquarter_core::{BoxError, Caller, Level};
+use headquarter_core::{BoxError, Caller, DomainError, Level};
 pub use rsauth::opaque::generate_setup;
 use rsauth::opaque::{ClientError, Login, Registration};
 pub use rsauth::{AuthConfig, Guard, RsAuth};
-use rsauth::{ClientInfo, OptionalAuthUser, Role, SignedIn};
+use rsauth::{AuthError, ClientInfo, OptionalAuthUser, Role, SignedIn, bearer};
 
 use crate::HttpError;
 
@@ -41,6 +42,43 @@ impl<S: Send + Sync> FromRequestParts<S> for Identity {
             id: user.user_id.as_uuid(),
             level: level(user.role),
         })))
+    }
+}
+
+/// The session behind an [`Identity`], for an answer that outlives the guard's check.
+pub struct Session(String);
+
+impl<S: Send + Sync> FromRequestParts<S> for Session {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(bearer)
+            .map(|token| Self(token.to_owned()))
+            .ok_or_else(|| HttpError::Auth(Box::new(AuthError::Unauthorized.into())))
+    }
+}
+
+impl Session {
+    /// The caller as they are now. Fails once the session or the account has ended.
+    pub async fn caller(&self, auth: &RsAuth) -> Result<Caller, DomainError> {
+        let principal = auth
+            .service()
+            .verify(&self.0)
+            .await
+            .map_err(|error| match error {
+                AuthError::Internal { .. } => {
+                    DomainError::internal("middleware.auth.verify.failed", error)
+                }
+                _ => DomainError::forbidden("Your session has ended. Sign in again."),
+            })?;
+        Ok(Caller::Account {
+            id: principal.user_id.as_uuid(),
+            level: level(principal.role),
+        })
     }
 }
 

@@ -2,9 +2,10 @@
 //!
 //! Agents send their lines about once a minute, each with the time it was written, so a line can
 //! arrive after newer ones. The stream reads the last few minutes again every couple of seconds
-//! and sends each line it has not sent yet, oldest first. Every read goes through the same checks
-//! as `GET /api/v1/apps/{appKey}/logs`, so a sharing change or a reloaded apps file takes effect
-//! on the next read, and an error ends the stream.
+//! and sends each line it has not sent yet, oldest first. Every read checks the session again and
+//! goes through the same checks as `GET /api/v1/apps/{appKey}/logs`, so signing out, a lost role,
+//! a sharing change or a reloaded apps file takes effect on the next read, and an error ends the
+//! stream.
 //!
 //! | Event | Data |
 //! | --- | --- |
@@ -24,8 +25,8 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::Stream;
 use futures_util::stream::unfold;
 use headquarter_contracts::{ErrorResponse, LogLevel, LogsStatus};
-use headquarter_core::{Caller, DeviceLogs, DomainError, LogRequest, LogStatus, StoredLine};
-use headquarter_middleware::{HttpError, Identity, PathParams, QueryParams};
+use headquarter_core::{DeviceLogs, DomainError, LogRequest, LogStatus, StoredLine};
+use headquarter_middleware::{HttpError, PathParams, QueryParams, Session};
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde_json::json;
@@ -75,7 +76,7 @@ pub struct StreamQuery {
 )]
 pub async fn stream_app_logs(
     State(state): State<AppState>,
-    Identity(caller): Identity,
+    session: Session,
     PathParams(key): PathParams<String>,
     QueryParams(query): QueryParams<StreamQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, HttpError> {
@@ -89,7 +90,7 @@ pub async fn stream_app_logs(
         })?;
     let mut tail = Tail {
         state,
-        caller,
+        session,
         key,
         query,
         seen: HashMap::new(),
@@ -117,7 +118,7 @@ pub async fn stream_app_logs(
 
 struct Tail {
     state: AppState,
-    caller: Caller,
+    session: Session,
     key: String,
     query: StreamQuery,
     /// Lines sent in the window, by fingerprint, with their time.
@@ -159,6 +160,7 @@ impl Tail {
     }
 
     async fn read(&self) -> Result<DeviceLogs, DomainError> {
+        let caller = self.session.caller(&self.state.auth).await?;
         let now = Timestamp::now();
         let request = LogRequest {
             from: Some(now - WINDOW),
@@ -170,7 +172,7 @@ impl Tail {
         };
         self.state
             .containers
-            .logs(&self.caller, &self.key, request)
+            .logs(&caller, &self.key, request)
             .await
     }
 
