@@ -18,7 +18,7 @@ Start with the [DotMCP development working agreement](https://github.com/atb00ke
 | Product and brand | [Product requirements](docs/product/requirements.md), [multi-node architecture](docs/multi-node-architecture.md) and [brand assets](.claude/skills/brand-kit/SKILL.md) |
 | Maintenance | [Version files and migration hook](.claude/skills/version-bump/SKILL.md), [dependency updates](docs/dependency-updates.md) and [template conventions](https://github.com/atb00ker/template-rust-init/blob/main/docs/template/README.md) |
 
-The [package map](README.md#package-map) describes the checkout. Read applicable [path rules](.claude/rules/) for the files you touch. The API uses port 3000 and the web dev server uses 4000 by default. The Android app shows the web portal in a WebView ([ADR-015](docs/adr/015-android-app-screens.md)). There is no iOS app: iPhones use the portal in Safari ([ADR-016](docs/adr/016-ios-scope.md)). Desktop clients come later.
+The [package map](README.md#package-map) describes the checkout. Read applicable [path rules](.claude/rules/) for the files you touch. The API uses port 3000 and the web dev server uses 4000 by default. The Android app shows the web portal in a WebView ([ADR-015](docs/adr/015-android-app-screens.md)). There is no iOS app and none is planned: iPhones use the portal in Safari ([ADR-016](docs/adr/016-ios-scope.md)). Desktop clients come later.
 
 ## Local Checks
 

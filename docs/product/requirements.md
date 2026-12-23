@@ -30,7 +30,7 @@ Headquarter is an Intune-like operator console for a self-hosted lab. One author
 
 ### Additional project details
 
-- Start with Android, Linux and OpenWrt system components. Test them before extending to macOS, Windows, iOS and possibly other router OSes such as TP-Link where third-party installs are supported. Include the main x86 server. The system component does not need AI; expose central administration data and applicable actions via MCP for use from Copilot.
+- Start with Android, Linux and OpenWrt system components. Test them before extending to macOS, Windows and possibly other router OSes such as TP-Link where third-party installs are supported. Include the main x86 server. The system component does not need AI; expose central administration data and applicable actions via MCP for use from Copilot.
 - Target roughly 8 or 16 MB flash and 128 MB RAM, alongside a VPN such as WireGuard without degrading routing. Use the lightest appropriate implementation; Rust is not mandatory on routers.
 - Resolve the shared device component before starting either project, even if Headquarter starts first. Options: separate Headquarter component for monitoring-only users and ZTNET component supporting both; Headquarter hosts the common capability; or a third shared component. A single install for both was the favored direction, not final. Evaluate end-device setup as well as router footprint.
 
