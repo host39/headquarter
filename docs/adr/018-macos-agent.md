@@ -12,7 +12,7 @@ Issue #86 asks how the agent runs on a Mac. The constraints are those of [ADR-01
 
 ### Shape: A Package per Architecture
 
-- **Targets** `aarch64-apple-darwin` and `x86_64-apple-darwin`, built on GitHub's Macs for **macOS 13 or later**. One package each instead of a universal one, so a Mac downloads and updates half as much.
+- **Targets** `aarch64-apple-darwin` and `x86_64-apple-darwin`, built on GitHub's Macs for **macOS 13 or later**. One package each instead of a universal one, so a Mac downloads and updates half as much. **Intel is switched off for now** (owner, 2026-12-23): its checks and release package run only while the GitHub repository variable `INTEL_MACS` is `true`, which the owner sets shortly before the first release.
 - **An unsigned `.pkg` made with Apple's `pkgbuild`,** `headquarter-agent-<version>-arm64.pkg` and `-x86_64.pkg`, listed in `release.json` as kind `pkg`. A package can carry a daemon, create its user and be installed from the command line. A disk image or an app bundle can do none of that, and Homebrew would put the program where the Mac's user can change it.
 - **The program is in `/opt/headquarter-agent/bin`,** owned by root. `/usr/local/bin` and `/opt/homebrew` belong to the person who installed Homebrew, and the updater runs this program as root.
 

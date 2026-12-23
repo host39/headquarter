@@ -313,20 +313,23 @@ jobs:
     name: Agent ${{ matrix.target }}
     needs: scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.agent == 'true') }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: >-
+      ${{ fromJSON('{
+      "x86_64-pc-windows-msvc": "windows-2025", "aarch64-pc-windows-msvc": "windows-11-arm",
+      "x86_64-apple-darwin": "macos-15-intel", "aarch64-apple-darwin": "macos-15"
+      }')[matrix.target] }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: x86_64-pc-windows-msvc
-            runner: windows-2025
-          - target: aarch64-pc-windows-msvc
-            runner: windows-11-arm
-          - target: x86_64-apple-darwin
-            runner: macos-15-intel
-          - target: aarch64-apple-darwin
-            runner: macos-15
+        target:
+          - x86_64-pc-windows-msvc
+          - aarch64-pc-windows-msvc
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
+        # Intel Macs only while the repository variable INTEL_MACS is `true` (ADR-018).
+        exclude:
+          - target: ${{ vars.INTEL_MACS == 'true' && 'none' || 'x86_64-apple-darwin' }}
     defaults:
       run:
         shell: bash
