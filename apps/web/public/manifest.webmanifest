@@ -1,9 +1,13 @@
 {
+  "id": "/",
   "name": "Headquarter",
   "short_name": "HQ",
-  "theme_color": "#23303A",
-  "background_color": "#F7F5F0",
+  "description": "Devices and apps of a home lab in one place.",
+  "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "background_color": "#F7F5F0",
+  "theme_color": "#23303A",
   "icons": [
     {
       "src": "/android-chrome-192.png",
