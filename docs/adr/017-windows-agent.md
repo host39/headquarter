@@ -70,7 +70,15 @@ Win32 calls and the registry only: no WMI, no PowerShell, no other process. The 
 
 From the release build on GitHub's Windows runners, against a stand-in hub, idle for a minute after a report:
 
-MEASUREMENTS
+| Measured on 2026-12-23 | x64, Windows Server 2025 | arm64, Windows 11 |
+| --- | --- | --- |
+| Program | 1803 KiB (739 KiB with `xz -9e`) | 1613 KiB (647 KiB) |
+| Memory, private | 1.9 MiB | 2.4 MiB |
+| Memory, working set | 10.9 MiB | 12.9 MiB |
+| Processor time in the minute | 16 ms | 16 ms |
+| Threads | 6 | 7 |
+
+The working set counts the system's libraries, which other programs share. The threads are the agent's one, the service control's, and those Windows keeps in every program.
 
 Not measured: a real computer, a laptop's battery use, and sleep and resume.
 

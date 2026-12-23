@@ -359,7 +359,15 @@ The second line also deletes the device's identity.
 
 `scripts/agent-computer-check.sh <release binary>` installs the program on a throwaway Windows machine and tries it against a stand-in hub: enrollment, the shared fields and no others, who may open the data folder, a restart, a crash, an update, a rollback and the removal. The Windows jobs run it on pull requests, on Intel and ARM.
 
-MEASUREMENTS
+The release build, idle for a minute after a report:
+
+| Measured on 2026-12-23 | x64, Windows Server 2025 | arm64, Windows 11 |
+| --- | --- | --- |
+| Program | 1803 KiB (739 KiB with `xz -9e`) | 1613 KiB (647 KiB) |
+| Memory, private | 1.9 MiB | 2.4 MiB |
+| Memory, working set | 10.9 MiB | 12.9 MiB |
+| Processor time in the minute | 16 ms | 16 ms |
+| Threads | 6 | 7 |
 
 Not tried: a real computer, a laptop's battery, and what Windows shows for an unsigned download.
 
