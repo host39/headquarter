@@ -186,6 +186,7 @@ See [docs/env.md](./docs/env.md) for the full reference. `make setup` creates `a
 - **Migrations and seed**: [docs/adr/002-database-migrations-and-seed.md](./docs/adr/002-database-migrations-and-seed.md)
 - **Authentication**: [docs/adr/005-authentication-with-rsauth.md](./docs/adr/005-authentication-with-rsauth.md) (use rsauth, never hand-rolled auth)
 - **Environment variables**: [docs/env.md](./docs/env.md)
+- **Data on the server**: [docs/server-data.md](./docs/server-data.md) (every stored field, who reads it and for how long)
 - **OpenAPI / Swagger**: [docs/openapi.md](./docs/openapi.md)
 - **Apps**: [docs/apps.md](./docs/apps.md) (the apps file, access levels, health checks, per-app log retention)
 - **MCP**: [docs/mcp.md](./docs/mcp.md) (Headquarter's tools for AI clients and Copilot, `headquarter-mcp`)
