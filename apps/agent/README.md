@@ -393,7 +393,7 @@ macOS shows once that a background item was added. Turning it off under System S
 
 | File from `packaging/pkg` | Installed as | Purpose |
 | --- | --- | --- |
-| `com.host39.headquarter.agent.plist` | `/Library/LaunchDaemons/` | The agent, as the hidden user `_headquarter-agent`; ends quietly until enrolled |
+| `com.host39.headquarter.agent.plist` | `/Library/LaunchDaemons/` | The agent, as the hidden user `_headquarter-agent`; ends quietly until configured and enrolled |
 | `com.host39.headquarter.agent.update.plist` | `/Library/LaunchDaemons/` | The root updater (see Updates), started when the agent leaves a request and with the Mac |
 | `scripts/preinstall`, `scripts/postinstall` | package scripts | Create the user, folders and log folder, load both daemons, restart the agent on an upgrade |
 | `uninstall.sh` | `/opt/headquarter-agent/bin/` | Removes the agent; with `--purge` also the config, identity, logs and user |
@@ -406,7 +406,14 @@ The program is `/opt/headquarter-agent/bin/headquarter-agent` and its log `/var/
 
 `scripts/agent-pkg.sh <version> <target> <binary> <output>` builds the package with `pkgbuild`, on a Mac. `scripts/agent-computer-check.sh <release binary> <target>` does on a throwaway Mac what it does on Windows, with the package.
 
-MACMEASUREMENTS
+The macOS jobs run it on pull requests, on Intel and Apple silicon. The release build, idle for a minute after a report:
+
+| Measured on 2026-12-23 | Intel, macOS 15 | Apple silicon, macOS 15 |
+| --- | --- | --- |
+| Program | 1833 KiB (654 KiB with `xz -9e`) | 1439 KiB (612 KiB) |
+| Memory, resident | 3.5 MiB | 5.2 MiB |
+| Processor time in the minute | under 10 ms | 20 ms |
+| Threads | 1 | 1 |
 
 Not tried: a real Mac, a MacBook's battery, and what macOS shows for an unsigned download.
 

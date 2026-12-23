@@ -25,7 +25,7 @@ Issue #86 asks how the agent runs on a Mac. The constraints are those of [ADR-01
 
 ### Two Daemons
 
-- **`com.host39.headquarter.agent`** runs as `_headquarter-agent`, a hidden user with no password, shell or home folder, which the package creates. launchd starts it with the Mac and again after a failure. An agent that is not enrolled ends without a failure.
+- **`com.host39.headquarter.agent`** runs as `_headquarter-agent`, a hidden user with no password, shell or home folder, which the package creates. launchd starts it with the Mac and again after a failure. An agent that is not configured or not enrolled ends without a failure, so launchd leaves it down.
 - **`com.host39.headquarter.agent.update`** runs as root when the agent leaves an update request, and at startup, so an update that a restart cut off is finished. It checks the signature, the version and the hashes again, installs with `installer`, and waits for the new agent to reach the hub. When it does not, the updater installs the release before it. Like for a `.deb`, that release must still be on the hub.
 - **The agent writes its own log file** and starts a new one at 1 MiB. launchd keeps the log of a daemon open for as long as it runs, so the system's log rotation would leave it writing to a deleted file.
 
@@ -63,7 +63,14 @@ System calls and three kinds of files every user may read. No other process star
 
 From the release build on GitHub's Macs, against a stand-in hub, idle for a minute after a report:
 
-MACMEASUREMENTS
+| Measured on 2026-12-23 | Intel, macOS 15 | Apple silicon, macOS 15 |
+| --- | --- | --- |
+| Program | 1833 KiB (654 KiB with `xz -9e`) | 1439 KiB (612 KiB) |
+| Memory, resident | 3.5 MiB | 5.2 MiB |
+| Processor time in the minute | under 10 ms | 20 ms |
+| Threads | 1 | 1 |
+
+The agent is a single thread. macOS counts processor time in steps of 10 ms here.
 
 Not measured: a real Mac, a MacBook's battery use, and sleep and wake.
 

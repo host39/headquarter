@@ -21,7 +21,7 @@
   <integer>63</integer>
   <key>RunAtLoad</key>
   <true/>
-  <!-- An agent that is not enrolled ends without a failure and stays down. -->
+  <!-- An agent that is not configured or not enrolled ends without a failure and stays down. -->
   <key>KeepAlive</key>
   <dict>
     <key>SuccessfulExit</key>
