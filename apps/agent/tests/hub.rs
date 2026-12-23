@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use headquarter_agent::store::{KEY, Seal};
+use headquarter_agent::system::platform;
 use headquarter_agent::update::{ISA, Install, Installer, Updater};
 use headquarter_agent::{Agent, Config, Modules, Timing, enroll};
 use headquarter_api::create_device_app;
@@ -128,7 +129,7 @@ impl Hub {
     fn token(&self) -> Token {
         let input = NewToken {
             name: Some("Server".to_owned()),
-            platform: Some(Platform::Linux),
+            platform: Some(platform()),
             ..NewToken::default()
         };
         self.block_on(self.devices.create_token(&self.admin, input))
@@ -158,16 +159,25 @@ impl Hub {
         )
     }
 
-    /// Signs release `version` with a tarball for this ISA holding `agent <version>` and imports
-    /// it. With `tamper`, the hub then serves other bytes than the release signed.
+    /// Signs release `version` with the artifact this computer installs, holding
+    /// `agent <version>`, and imports it. With `tamper`, the hub then serves other bytes than the release signed.
     fn publish(&self, version: &str, tamper: bool) {
-        let tarball = tarball(version, format!("agent {version}").as_bytes());
-        let file = format!("headquarter-agent-{version}-{ISA}.tar.gz");
+        let agent = format!("agent {version}").into_bytes();
+        let (kind, arch, file, bytes) = match install(Path::new("")) {
+            Install::Pkg { arch } => {
+                let file = format!("headquarter-agent-{version}-{arch}.pkg");
+                ("pkg", Some(arch), file, agent)
+            }
+            _ => {
+                let file = format!("headquarter-agent-{version}-{ISA}.tar.gz");
+                ("tarball", None, file, tarball(version, &agent))
+            }
+        };
         let manifest = serde_json::to_vec(&serde_json::json!({
             "name": "headquarter-agent",
             "version": version,
-            "artifacts": [{"file": file, "kind": "tarball", "isa": ISA, "target": "t",
-                           "sha256": sha256(&tarball), "size": tarball.len()}]
+            "artifacts": [{"file": file, "kind": kind, "isa": ISA, "arch": arch, "target": "t",
+                           "sha256": sha256(&bytes), "size": bytes.len()}]
         }))
         .expect("json");
         let signature = minisign::sign(
@@ -183,11 +193,11 @@ impl Hub {
             .block_on(self.releases().import(
                 manifest,
                 signature,
-                vec![(file.clone(), tarball.clone())],
+                vec![(file.clone(), bytes.clone())],
             ))
             .expect("imported");
         if tamper {
-            let mut bytes = tarball;
+            let mut bytes = bytes;
             let last = bytes.len() - 1;
             bytes[last] ^= 1;
             self.block_on(self.repository.insert_release(&release, &[(file, bytes)]))
@@ -257,6 +267,16 @@ fn run_with(
         agent.run(&flag);
     });
     Running { stop, thread }
+}
+
+/// How the updater installs on this computer: the package on a Mac, the file at `binary` elsewhere.
+fn install(binary: &Path) -> Install {
+    match platform() {
+        Platform::MacOs => Install::detect(Platform::MacOs, Path::new("/")).expect("a Mac"),
+        _ => Install::File {
+            binary: binary.to_owned(),
+        },
+    }
 }
 
 fn temporary() -> PathBuf {
@@ -411,6 +431,10 @@ fn updates_through_the_hub_refuses_a_tampered_artifact_and_a_read_only_device() 
             .expect("command")
     };
 
+    // A Mac rolls back with the package of the running release, so the hub has that one too.
+    if platform() == Platform::MacOs {
+        hub.publish(headquarter_agent::VERSION, false);
+    }
     // The hub has 0.1.0: the agent downloads and checks it and asks the updater to install it.
     hub.publish("0.1.0", false);
     let sent = hub
@@ -431,9 +455,7 @@ fn updates_through_the_hub_refuses_a_tampered_artifact_and_a_read_only_device() 
     let done = Updater {
         paths: paths.clone(),
         keys: keys.clone(),
-        install: Install::File {
-            binary: directory.join("installed-agent"),
-        },
+        install: install(&directory.join("installed-agent")),
         installer: &mut installer,
         health: Duration::from_secs(5),
     }
