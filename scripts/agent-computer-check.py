@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Installs the agent on this Windows computer, runs it against a stand-in hub, updates it and
-removes it (#93). For CI runners: it changes the computer and needs an elevated prompt.
+"""Installs the agent on this Windows computer (#93) or Mac (#91), runs it against a stand-in hub,
+updates it and removes it. For CI runners: it changes the computer, and needs an elevated prompt
+or root.
 
-    python3 -I scripts/agent-computer-check.py <release binary> <key> <old> <new>
+    python3 -I scripts/agent-computer-check.py <release> <key> <old> <new>
 
-<release binary> is the size-optimized build, whose idle cost is measured. <old> and <new> are two
-builds that trust the Ed25519 key in the PEM file <key>, <new> with version 0.0.1;
+<release> is the size-optimized program or package, whose idle cost is measured. <old> and <new>
+are two of them that trust the Ed25519 key in the PEM file <key>, <new> with version 0.0.1;
 `scripts/agent-computer-check.sh` makes all three. The stand-in hub checks no client certificate;
-`apps/agent/tests/hub.rs` runs the agent against the real one on Linux.
+`apps/agent/tests/hub.rs` runs the agent against the real one.
 """
 
 import base64
@@ -29,10 +30,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 NAME = "headquarter-agent"
 DEVICE = "00000000-0000-4000-8000-000000000001"
-SID = "S-1-5-80-871087501-1996672157-3821804642-1357960056-4111862939"
-PROGRAM = pathlib.Path(os.environ["ProgramFiles"], NAME, f"{NAME}.exe")
-DATA = pathlib.Path(os.environ["ProgramData"], NAME)
-ARCH = {"AMD64": "x64", "ARM64": "arm64"}[os.environ["PROCESSOR_ARCHITECTURE"]]
 # What the hub's owner shares. `net.dns` is left out, so a report that has it breaks consent.
 SHARED = [
     "device.hostname",
@@ -46,6 +43,147 @@ SHARED = [
     "net.addresses",
     "apps.host39",
 ]
+
+
+class Windows:
+    kind = "exe"
+    sid = "S-1-5-80-871087501-1996672157-3821804642-1357960056-4111862939"
+
+    def __init__(self):
+        self.program = pathlib.Path(os.environ["ProgramFiles"], NAME, f"{NAME}.exe")
+        self.data = pathlib.Path(os.environ["ProgramData"], NAME)
+        self.logs = [self.data / "log" / "agent.log", self.data / "update.log"]
+        self.arch = {"AMD64": "x64", "ARM64": "arm64"}[os.environ["PROCESSOR_ARCHITECTURE"]]
+        self.isa = {"x64": "x86_64", "arm64": "aarch64"}[self.arch]
+
+    def install(self, program, hub):
+        print(run(program, "install", "--hub", hub))
+
+    def configure(self, text):
+        (self.data / "config.json").write_text(text)
+
+    def enroll(self, token):
+        file = pathlib.Path(tempfile.gettempdir(), "headquarter-token")
+        file.write_text(token)
+        print(run(self.program, "enroll", "--token-file", file))
+        return file
+
+    def start(self):
+        powershell(f"Start-Service {NAME}")
+
+    def restart(self):
+        powershell(f"Restart-Service {NAME}")
+
+    def kill(self):
+        run("taskkill", "/F", "/IM", f"{NAME}.exe")
+
+    def check_access(self):
+        state, updater = self.data / "state", self.data / "updater"
+        for folder in [self.data, state, state / "key.der", updater]:
+            rules = json.loads(
+                powershell(
+                    f"(Get-Acl '{folder}').GetAccessRules($true, $true, "
+                    "[Security.Principal.SecurityIdentifier]) | ForEach-Object "
+                    "{ @{ who = $_.IdentityReference.Value; may = [int]$_.FileSystemRights } } "
+                    "| ConvertTo-Json"
+                )
+            )
+            who = {rule["who"] for rule in rules}
+            # The system, the administrators and the agent's account.
+            expect(who == {"S-1-5-18", "S-1-5-32-544", self.sid}, f"{folder} is closed to users")
+            writes = any(rule["who"] == self.sid and rule["may"] & 2 for rule in rules)
+            expect(writes == ("state" in folder.parts), f"what the agent may write in {folder}")
+        script = f"(Get-CimInstance Win32_Service -Filter \"Name='{NAME}'\").StartName"
+        account = powershell(script).strip().lower()
+        expect(account == rf"nt service\{NAME}", "the service runs as its own account")
+
+    def usage(self):
+        script = (
+            f"$p = Get-Process {NAME}; @{{ cpu = $p.TotalProcessorTime.TotalMilliseconds; "
+            "memory = $p.WorkingSet64 / 1MB; threads = $p.Threads.Count } | ConvertTo-Json"
+        )
+        return json.loads(powershell(script))
+
+    def remove(self):
+        print(run(self.program, "uninstall"))
+        services = powershell(f"Get-Service {NAME}* | Measure-Object | ForEach-Object Count")
+        expect(services.strip() == "0", "both services are gone")
+        shutil.rmtree(self.program.parent)
+        shutil.rmtree(self.data)
+
+
+class Mac:
+    kind = "pkg"
+    user = f"_{NAME}"
+    label = "system/com.host39.headquarter.agent"
+
+    def __init__(self):
+        self.program = pathlib.Path("/opt", NAME, "bin", NAME)
+        self.data = pathlib.Path("/var/db", NAME)
+        self.logs = [
+            pathlib.Path("/var/log", NAME, "agent.log"),
+            pathlib.Path(f"/var/log/{NAME}-update.log"),
+            pathlib.Path("/var/log/install.log"),
+        ]
+        self.arch = os.uname().machine
+        self.isa = {"x86_64": "x86_64", "arm64": "aarch64"}[self.arch]
+
+    def install(self, package, _hub):
+        print(run("installer", "-pkg", package, "-target", "/"))
+
+    def configure(self, text):
+        file = pathlib.Path("/etc", NAME, "config.json")
+        file.write_text(text)
+        shutil.chown(file, "root", self.user)
+        file.chmod(0o640)
+
+    def enroll(self, token):
+        file = self.data / "token"
+        file.write_text(token)
+        shutil.chown(file, self.user)
+        print(run("sudo", "-u", self.user, self.program, "enroll", "--token-file", file))
+        return file
+
+    def start(self):
+        run("launchctl", "kickstart", self.label)
+
+    def restart(self):
+        run("launchctl", "kickstart", "-k", self.label)
+
+    def kill(self):
+        run("kill", "-9", self.process())
+
+    def process(self):
+        return run("pgrep", "-u", self.user, "-x", NAME).strip()
+
+    def check_access(self):
+        def mode(path):
+            return run("stat", "-f", "%Sp %Su", path).strip()
+
+        for path, expected in {
+            self.program: "-rwxr-xr-x root",
+            f"/etc/{NAME}": "drwxr-x--- root",
+            self.data: f"drwx------ {self.user}",
+            self.data / "key.der": f"-rw------- {self.user}",
+            f"{self.data}-update": "drwxr-xr-x root",
+        }.items():
+            expect(mode(path) == expected, f"{path} is {expected}")
+
+    def usage(self):
+        process = self.process()
+        words = run("ps", "-o", "rss=,cputime=", "-p", process).split()
+        minutes, seconds = words[1].rsplit(":", 1)
+        cpu = (int(minutes.rsplit(":", 1)[-1]) * 60 + float(seconds)) * 1000
+        threads = len(run("ps", "-M", "-p", process).splitlines()) - 1
+        return {"cpu": cpu, "memory": int(words[0]) / 1024, "threads": threads}
+
+    def remove(self):
+        run(self.program.with_name("uninstall.sh"), "--purge")
+        left = [self.program, self.data, pathlib.Path("/etc", NAME)]
+        expect(not any(path.exists() for path in left), "the program and its data are gone")
+        for label in [self.label, f"{self.label}.update"]:
+            found = subprocess.run(["launchctl", "print", label], capture_output=True)
+            expect(found.returncode != 0, f"{label} is gone")
 
 
 class Hub:
@@ -133,36 +271,36 @@ class Hub:
             time.sleep(0.2)
         raise SystemExit(f"No {name} within {seconds} s\n{logs()}")
 
-    def update(self, version, binary, key):
-        """Publishes a release, tells the device to install it and returns the outcome."""
-        file = f"{NAME}-{version}-{ARCH}.exe"
-        manifest = json.dumps(
-            {
-                "name": NAME,
-                "version": version,
-                "artifacts": [
-                    {
-                        "file": file,
-                        "kind": "exe",
-                        "isa": {"x64": "x86_64", "arm64": "aarch64"}[ARCH],
-                        "arch": ARCH,
-                        "target": "test",
-                        "sha256": hashlib.sha256(binary).hexdigest(),
-                        "size": len(binary),
-                    }
-                ],
-            }
-        ).encode()
-        self.releases[version, "release.json"] = manifest
-        self.releases[version, "release.json.minisig"] = sign(key, manifest)
-        self.releases[version, file] = binary
+    def publish(self, version, program, key):
+        """Puts a signed release with one program or package on the hub."""
+        file = f"{NAME}-{version}-{COMPUTER.arch}.{COMPUTER.kind}"
+        artifact = {
+            "file": file,
+            "kind": COMPUTER.kind,
+            "isa": COMPUTER.isa,
+            "arch": COMPUTER.arch,
+            "target": "test",
+            "sha256": hashlib.sha256(program).hexdigest(),
+            "size": len(program),
+        }
+        manifest = {"name": NAME, "version": version, "artifacts": [artifact]}
+        text = json.dumps(manifest).encode()
+        self.releases[version, "release.json"] = text
+        self.releases[version, "release.json.minisig"] = sign(key, text)
+        self.releases[version, file] = program
+
+    def update(self, version):
+        """Tells the device to install a release and returns the outcome."""
         command = str(uuid.uuid4())
         start = len(self.received)
         self.commands.append(
             {"id": command, "capability": "agent.update", "arguments": {"version": version}}
         )
-        ours = lambda message: any(result["id"] == command for result in message["results"])
-        results = self.wait("results", start, 120, ours)["results"]
+
+        def ours(message):
+            return any(result["id"] == command for result in message["results"])
+
+        results = self.wait("results", start, 180, ours)["results"]
         return next(result for result in results if result["id"] == command), start
 
 
@@ -203,123 +341,92 @@ def powershell(script):
 
 
 def logs():
-    files = [DATA / "log" / "agent.log", DATA / "update.log"]
-    return "\n".join(f"{file}:\n{file.read_text()}" for file in files if file.exists())
+    texts = {file: file.read_text(errors="replace") for file in COMPUTER.logs if file.exists()}
+    return "\n".join(f"{file}:\n{text[-8000:]}" for file, text in texts.items())
 
 
 def expect(condition, message):
     if not condition:
-        raise SystemExit(f"{message}\n{logs()}")
-    print(f"ok: {message}")
-
-
-def install(hub, binary):
-    """Installs `binary`, allows updates in its config and enrolls."""
-    print(run(binary, "install", "--hub", hub.address))
-    config = DATA / "config.json"
-    config.write_text(json.dumps({"hub": hub.address, "capabilities": ["agent.update"]}))
-    token = pathlib.Path(tempfile.gettempdir(), "headquarter-token")
-    token.write_text(hub.token())
-    print(run(PROGRAM, "enroll", "--token-file", token))
-    expect(not token.exists(), "the token file is gone after enrollment")
-
-
-def check_access():
-    # icacls names the accounts; the system's own names are English on the runners.
-    for folder in [DATA, DATA / "state", DATA / "state" / "key.der", DATA / "updater"]:
-        rules = json.loads(
-            powershell(
-                f"(Get-Acl '{folder}').GetAccessRules($true, $true, "
-                "[Security.Principal.SecurityIdentifier]) | ForEach-Object "
-                "{ @{ who = $_.IdentityReference.Value; may = [int]$_.FileSystemRights } } "
-                "| ConvertTo-Json"
-            )
-        )
-        who = {rule["who"] for rule in rules}
-        expect(who == {"S-1-5-18", "S-1-5-32-544", SID}, f"only the agent and administrators open {folder}")
-        writes = any(rule["who"] == SID and rule["may"] & 2 for rule in rules)
-        expect(writes == ("state" in folder.parts), f"the agent's write access to {folder} is right")
-    account = powershell(f"(Get-CimInstance Win32_Service -Filter \"Name='{NAME}'\").StartName")
-    expect(account.strip().lower() == rf"nt service\{NAME}", "the service runs as its own account")
+        raise SystemExit(f"Not true: {message}\n{logs()}")
+    print(f"ok: {message}", flush=True)
 
 
 def cost():
     """Processor time, memory and threads of the idle agent over a minute."""
-    script = (
-        f"$p = Get-Process {NAME}; @{{ cpu = $p.TotalProcessorTime.TotalMilliseconds; "
-        "memory = $p.WorkingSet64; private = $p.PrivateMemorySize64; threads = $p.Threads.Count } "
-        "| ConvertTo-Json"
-    )
-    before = json.loads(powershell(script))
+    before = COMPUTER.usage()
     time.sleep(60)
-    after = json.loads(powershell(script))
+    after = COMPUTER.usage()
     line = (
-        f"Idle for 60 s with one report: {after['cpu'] - before['cpu']:.0f} ms of processor time, "
-        f"{after['memory'] / 2**20:.1f} MiB working set, {after['private'] / 2**20:.1f} MiB private, "
-        f"{after['threads']} threads"
+        f"{COMPUTER.kind} {COMPUTER.arch}, idle for 60 s: "
+        f"{after['cpu'] - before['cpu']:.0f} ms of processor time, "
+        f"{after['memory']:.1f} MiB resident, {after['threads']} threads"
     )
-    print(line)
+    print(line, flush=True)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a") as file:
-            file.write(f"{ARCH}: {line}\n\n")
+            file.write(f"{line}\n\n")
 
 
 def check_running(hub):
-    powershell(f"Start-Service {NAME}")
-    report = hub.wait("reports")
-    values = report["samples"][0]["values"]
+    COMPUTER.start()
+    values = hub.wait("reports")["samples"][0]["values"]
     print(json.dumps(values, indent=2))
     first = set(values)
-    # A virtual machine may have no model; the first sample may come before processor time passed.
     expect(first <= set(SHARED), "the report has only shared fields")
-    expect(set(SHARED) - first <= {"device.model", "health.cpu"}, "the report has every shared field")
-    check_access()
+    # A virtual machine may have no model; the first sample may come before processor time passed.
+    missing = set(SHARED) - first - {"device.model", "health.cpu"}
+    expect(not missing, f"the report has every shared field but {missing or 'none'}")
+    COMPUTER.check_access()
 
     start = len(hub.received)
-    powershell(f"Restart-Service {NAME}")
+    COMPUTER.restart()
     hub.wait("capabilities", start)
     expect(True, "the agent is back after a restart")
 
     start = len(hub.received)
-    run("taskkill", "/F", "/IM", f"{NAME}.exe")
+    COMPUTER.kill()
     hub.wait("capabilities", start)
-    expect(True, "Windows starts the agent again after a crash")
+    expect(True, "the system starts the agent again after a crash")
 
 
-def check_updates(hub, key, new):
-    result, start = hub.update("0.0.1", new.read_bytes(), key)
+def check_updates(hub, key, old, new):
+    hub.publish("0.0.0", old.read_bytes(), key)
+    hub.publish("0.0.1", new.read_bytes(), key)
+    hub.publish("0.0.2", b"not a program", key)
+    result, start = hub.update("0.0.1")
     print(result, logs())
     expect(result["outcome"] == "applied", "the agent updated itself")
     agent = hub.wait("capabilities", start)["agent"]
     expect(agent == "0.0.1", "the new version announced itself")
-    # A file Windows cannot run: the new agent does not start and the updater goes back.
-    result, _ = hub.update("0.0.2", b"not a program", key)
+    # A file the system can neither run nor install: the updater goes back at once.
+    result, _ = hub.update("0.0.2")
     print(result)
     expect(
         result["outcome"] == "failed" and "rolled back to 0.0.1" in result["reason"],
-        "a release that does not start is rolled back",
+        "a release that does not install is rolled back",
     )
-    expect("0.0.1" in run(PROGRAM, "--version"), "the previous program is in place")
+    expect("0.0.1" in run(COMPUTER.program, "--version"), "the previous program is in place")
 
 
 def main():
     release, key, old, new = (pathlib.Path(argument).resolve() for argument in sys.argv[1:])
-    folder = pathlib.Path(tempfile.mkdtemp())
-    hub = Hub(folder, 38443)
-    install(hub, release)
+    hub = Hub(pathlib.Path(tempfile.mkdtemp()), 38443)
+    COMPUTER.install(release, hub.address)
+    COMPUTER.configure(json.dumps({"hub": hub.address, "capabilities": ["agent.update"]}))
+    token = COMPUTER.enroll(hub.token())
+    expect(not token.exists(), "the token file is gone after enrollment")
     check_running(hub)
     cost()
     # Installing over a running agent brings it back with the new program.
     start = len(hub.received)
-    print(run(old, "install"))
+    COMPUTER.install(old, hub.address)
     hub.wait("capabilities", start)
     expect(True, "installing again keeps the enrollment")
-    check_updates(hub, key, new)
-    print(run(PROGRAM, "uninstall"))
-    gone = powershell("Get-Service headquarter-agent* | Measure-Object | ForEach-Object Count")
-    expect(gone.strip() == "0", "both services are gone")
-    shutil.rmtree(PROGRAM.parent)
-    shutil.rmtree(DATA)
+    check_updates(hub, key, old, new)
+    COMPUTER.remove()
 
 
+COMPUTER = Windows() if os.name == "nt" else Mac()
+if isinstance(COMPUTER, Mac):
+    SHARED.append("health.load")
 main()

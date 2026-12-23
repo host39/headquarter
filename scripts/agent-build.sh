@@ -2,12 +2,14 @@
 # Builds one agent release binary (ADR-007): a static musl binary on the pinned nightly with a
 # size-optimized standard library, linked by Zig through cargo-zigbuild, with the dependency list
 # embedded by cargo-auditable (ADR-012). The Windows programs (ADR-017) build the same way on
-# Windows, in Git Bash, with Microsoft's linker. Prints the binary's path.
+# Windows, in Git Bash, with Microsoft's linker. The macOS ones (ADR-018) do on a Mac, with
+# Apple's. Prints the binary's path.
 #
 #   scripts/agent-build.sh <target>
 #
 # Needs rustup and cargo-auditable; for Linux also cargo-zigbuild and Zig (`zig` or the `ziglang`
-# Python package), for Windows the Visual Studio build tools (with clang for arm64).
+# Python package), for Windows the Visual Studio build tools (with clang for arm64), for macOS
+# Xcode's command line tools.
 set -euo pipefail
 
 # The one pinned nightly of every agent release build; the hub stays on stable.
@@ -20,6 +22,8 @@ TARGETS=(
   mips-unknown-linux-musl
   x86_64-pc-windows-msvc
   aarch64-pc-windows-msvc
+  x86_64-apple-darwin
+  aarch64-apple-darwin
 )
 
 target=${1-}
@@ -60,6 +64,11 @@ case "$target" in
     export AWS_LC_SYS_PREBUILT_NASM=1
     build=build
     suffix=.exe
+    ;;
+  # The oldest macOS a release runs on, for Rust and for aws-lc's C code.
+  *-apple-darwin)
+    export MACOSX_DEPLOYMENT_TARGET=13.0
+    build=build
     ;;
   # Zig brings musl's start files; the toolchain has none for a target without a prebuilt std.
   *) flags+=(-Clink-self-contained=no) ;;

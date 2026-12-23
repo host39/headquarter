@@ -39,6 +39,7 @@ const NETWORKS: Record<string, string> = {
   local: "Local Network",
   wireguard: "WireGuard VPN",
   tailscale: "Tailscale VPN",
+  vpn: "Other VPN",
 };
 
 /** How the numbers of a field read, and where its axis ends. */

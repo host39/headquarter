@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.host39.headquarter.agent.update</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/headquarter-agent/bin/headquarter-agent</string>
+    <string>update-apply</string>
+  </array>
+  <!-- Runs as root when the agent leaves a request, and at startup to finish one that a restart
+       of the Mac cut off. Without a request it ends at once. -->
+  <key>RunAtLoad</key>
+  <true/>
+  <key>WatchPaths</key>
+  <array>
+    <string>/var/db/headquarter-agent/update/request.json</string>
+  </array>
+  <key>StandardErrorPath</key>
+  <string>/var/log/headquarter-agent-update.log</string>
+</dict>
+</plist>

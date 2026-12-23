@@ -19,7 +19,8 @@
 //! policy, and prints its outcome. `update-apply` is the updater: run as root by the update unit,
 //! it installs the release the agent asked for, waits for the new agent and rolls back when it
 //! does not come back (ADR-012). `install` and `uninstall` put the program and its services in
-//! place on Windows and take the services away again (ADR-017).
+//! place on Windows and take the services away again (ADR-017). `--log-file`, before the command, sends
+//! the log to a file on macOS, where launchd keeps none (ADR-018).
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -82,6 +83,10 @@ fn arguments(mut words: impl Iterator<Item = String>) -> Result<(PathBuf, Comman
     while let Some(word) = words.next() {
         match word.as_str() {
             "--config" => config = words.next().ok_or("--config needs a path")?.into(),
+            #[cfg(target_os = "macos")]
+            "--log-file" => {
+                log::to_file(words.next().ok_or("--log-file needs a path")?.into());
+            }
             "--token-file" => {
                 token_file = Some(PathBuf::from(
                     words.next().ok_or("--token-file needs a path")?,
@@ -159,8 +164,14 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
     match command {
         Command::Run => {
             let modules = Modules::builtin(&config);
-            let mut agent = Agent::start(config, modules, Timing::default(), Keys::builtin())
-                .map_err(|error| error.to_string())?;
+            let agent = Agent::start(config, modules, Timing::default(), Keys::builtin());
+            // Not a failure of the daemon, which launchd would start again and again (ADR-018).
+            #[cfg(target_os = "macos")]
+            if matches!(agent, Err(headquarter_agent::Failure::NotEnrolled)) {
+                tracing::warn!("agent.not-enrolled");
+                return Ok(());
+            }
+            let mut agent = agent.map_err(|error| error.to_string())?;
             agent.run(&AtomicBool::new(false));
             Ok(())
         }

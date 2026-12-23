@@ -20,6 +20,8 @@ pub mod health;
 pub mod journal;
 #[cfg(all(target_os = "linux", feature = "logs"))]
 pub mod logread;
+#[cfg(target_os = "macos")]
+pub mod macos;
 #[cfg(all(target_os = "linux", feature = "router"))]
 pub mod names;
 #[cfg(all(target_os = "linux", feature = "network"))]
@@ -148,8 +150,25 @@ impl Modules {
         }
     }
 
+    /// The modules of the enabled features, reading this Mac.
+    #[cfg(target_os = "macos")]
+    #[cfg_attr(
+        not(feature = "logs"),
+        expect(unused_variables, reason = "only the log files read the config")
+    )]
+    pub fn builtin(config: &Config) -> Self {
+        Self {
+            collectors: crate::modules::macos::collectors(),
+            #[cfg(feature = "logs")]
+            tails: vec![Box::new(crate::modules::files::Files::new(
+                config.paths.clone(),
+            ))],
+            ..Self::default()
+        }
+    }
+
     /// The modules of the enabled features, reading the machine under `/`.
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     #[cfg_attr(
         not(any(feature = "containers", feature = "logs")),
         expect(

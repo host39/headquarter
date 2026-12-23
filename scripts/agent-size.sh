@@ -25,6 +25,9 @@ case "$target" in
   # The Windows programs (#93): the C runtime inside, no log sources.
   x86_64-pc-windows-msvc) budget_kib=1895 ;; # 1803 KiB on 2026-12-23 (#93)
   aarch64-pc-windows-msvc) budget_kib=1695 ;; # 1613 KiB
+  # The macOS programs (#91).
+  x86_64-apple-darwin) budget_kib=3000 ;;
+  aarch64-apple-darwin) budget_kib=3000 ;;
   *)
     echo "Usage: $0 <target> <binary>; no budget for target '$target'" >&2
     exit 2
@@ -35,12 +38,12 @@ if [[ ! -f "$binary" ]]; then
   exit 2
 fi
 
-size=$(stat -c %s "$binary")
+size=$(wc -c < "$binary" | tr -d " ")
 compressed=$(xz -9e -c "$binary" | wc -c)
 budget=$((budget_kib * 1024))
 row="| \`$target\` | $((size / 1024)) KiB | $((compressed / 1024)) KiB | $budget_kib KiB |"
 echo "$row"
-sha256sum "$binary"
+openssl dgst -sha256 "$binary"
 if [[ -n "${GITHUB_STEP_SUMMARY-}" ]]; then
   printf '| Target | Stripped | xz -9e | Budget |\n| --- | --- | --- | --- |\n%s\n' "$row" >> "$GITHUB_STEP_SUMMARY"
 fi

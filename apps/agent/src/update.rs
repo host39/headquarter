@@ -5,8 +5,8 @@
 //! artifact for its own installation (and, for packages, its own release as the rollback copy),
 //! checks every byte against the manifest, and leaves a request in its spool directory. The
 //! updater, `headquarter-agent update-apply`, runs as root in a unit of its own (a systemd unit
-//! started by a `.path` unit on Linux, a procd service on OpenWrt, a service on Windows), so it survives the agent's
-//! restart. It trusts nothing in the spool: it checks the signature, the version and every hash
+//! started by a `.path` unit on Linux, a procd service on OpenWrt, a service on Windows, a daemon
+//! launchd starts on macOS), so it survives the agent's restart. It trusts nothing in the spool: it checks the signature, the version and every hash
 //! again, copies what it installs into its own directory first, installs, waits for the new agent
 //! to come back, and rolls back when it does not. Its outcome becomes the command's result.
 //!
@@ -39,7 +39,7 @@ const SMALL_BYTES: usize = 64 * 1024;
 /// How long the updater waits for the new agent's first successful poll.
 pub const HEALTH: Duration = Duration::from_secs(10 * 60);
 
-/// How long an installer (`dpkg`, `apk`, `systemctl`) may run.
+/// How long an installer (`dpkg`, `apk`, `installer`, `systemctl`) may run.
 #[cfg(unix)]
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
@@ -74,6 +74,8 @@ pub enum Install {
     Apk { arch: String },
     /// The binary from a tarball, which replaces the file at `binary`.
     File { binary: PathBuf },
+    /// The `.pkg` for a Mac's architecture, installed with `installer`.
+    Pkg { arch: String },
     /// The Windows program for `arch`, which replaces the file at `binary`.
     Exe { arch: String, binary: PathBuf },
 }
@@ -110,7 +112,12 @@ impl Install {
                     binary: own()?,
                 })
             }
-            Platform::MacOs => Err("this build does not update on macOS".to_owned()),
+            Platform::MacOs => {
+                let arch = mac_arch().ok_or("this CPU has no macOS release")?;
+                Ok(Self::Pkg {
+                    arch: arch.to_owned(),
+                })
+            }
         }
     }
 
@@ -119,6 +126,7 @@ impl Install {
         match self {
             Self::Deb { arch } => (Package::Deb, arch),
             Self::Apk { arch } => (Package::Apk, arch),
+            Self::Pkg { arch } => (Package::Pkg, arch),
             Self::File { .. } => (Package::Tarball, ISA),
             Self::Exe { arch, .. } => (Package::Exe, arch),
         }
@@ -167,6 +175,15 @@ fn deb_arch() -> Option<&'static str> {
         "x86_64" => Some("amd64"),
         "aarch64" => Some("arm64"),
         "armv7" => Some("armhf"),
+        _ => None,
+    }
+}
+
+/// This build's architecture as macOS spells it.
+fn mac_arch() -> Option<&'static str> {
+    match ISA {
+        "x86_64" => Some("x86_64"),
+        "aarch64" => Some("arm64"),
         _ => None,
     }
 }
@@ -249,9 +266,11 @@ pub fn prepare(
     let target = bundle(version)?;
     let current = match install {
         Install::File { .. } | Install::Exe { .. } => None,
-        Install::Deb { .. } | Install::Apk { .. } => Some(bundle(VERSION).map_err(|error| {
-            format!("no copy of the running release {VERSION} to roll back to: {error}")
-        })?),
+        Install::Deb { .. } | Install::Apk { .. } | Install::Pkg { .. } => {
+            Some(bundle(VERSION).map_err(|error| {
+                format!("no copy of the running release {VERSION} to roll back to: {error}")
+            })?)
+        }
     };
     let request = Request {
         command,
@@ -308,7 +327,7 @@ pub fn apply(config: &Config) -> Result<Option<Done>, String> {
 
 /// Installs a file the updater checked, and restarts the agent.
 pub trait Installer {
-    /// `file` is a `.deb`, an `.apk`, or a bare binary for [`Install::File`] and [`Install::Exe`].
+    /// `file` is a `.deb`, an `.apk`, a `.pkg`, or a bare binary for [`Install::File`] and [`Install::Exe`].
     fn install(&mut self, install: &Install, file: &Path) -> Result<(), String>;
 }
 
@@ -336,6 +355,12 @@ impl Installer for System {
             Install::Apk { .. } => {
                 process::run("apk", &["add", "--no-network", path], INSTALL_TIMEOUT)?
             }
+            // The package's own scripts restart the agent and leave the updater running.
+            Install::Pkg { .. } => process::run(
+                "/usr/sbin/installer",
+                &["-pkg", path, "-target", "/"],
+                INSTALL_TIMEOUT,
+            )?,
             Install::File { binary } => {
                 replace(file, binary)
                     .map_err(|error| format!("the binary was not replaced: {error}"))?;
@@ -423,7 +448,7 @@ impl Updater<'_> {
                     .map_err(|error| format!("the running agent was not copied: {error}"))?;
                 copy
             }
-            Install::Deb { .. } | Install::Apk { .. } => {
+            Install::Deb { .. } | Install::Apk { .. } | Install::Pkg { .. } => {
                 let bundle = request
                     .current
                     .as_ref()

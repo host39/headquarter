@@ -65,7 +65,7 @@ Each `FieldId` has a category, a class, a kind with its unit, whether the hub ma
 | `logs.journal`, `logs.docker`, `logs.podman` | Lines (sent through `/agent/v1/logs`, never in a report) | Personal | No | Linux |
 | `logs.logread` | Lines | Personal | No | OpenWrt |
 
-Fields where a device lacks the hardware (battery, temperature) are simply not reported. Apps on Android cannot read a system-wide CPU or load source, so those fields are Not Supported there ([ADR-013](../../docs/adr/013-android-agent-without-ui.md)); Windows has no load average ([ADR-017](../../docs/adr/017-windows-agent.md)). Anything without an id, such as location, call logs or file contents, cannot be sent; location would need an ADR change first (ADR-010).
+Fields where a device lacks the hardware (battery, temperature) are simply not reported. Apps on Android cannot read a system-wide CPU or load source, so those fields are Not Supported there ([ADR-013](../../docs/adr/013-android-agent-without-ui.md)); Windows has no load average ([ADR-017](../../docs/adr/017-windows-agent.md)). Neither Windows nor macOS gives programs its temperatures ([ADR-018](../../docs/adr/018-macos-agent.md)). Anything without an id, such as location, call logs or file contents, cannot be sent; location would need an ADR change first (ADR-010).
 
 ## Logs
 
