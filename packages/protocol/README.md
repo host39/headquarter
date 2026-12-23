@@ -24,7 +24,7 @@ A request for another protocol version gets 426 with `VersionMismatch { version 
 
 ## Releases
 
-`release` reads the signed release manifest of [ADR-012](../../docs/adr/012-agent-packaging-signing-and-updates.md). `Keys::builtin` holds the minisign public keys compiled in from `release.pub` (empty until the owner adds the release key, so nothing verifies); `Keys::verify` checks `release.json` against `release.json.minisig` (Ed25519 or the post-quantum SLH-DSA keys of minisign 0.12, never legacy signatures) and then the manifest: name, semantic version, safe unique file names, SHA-256 and size of each artifact. Artifact kinds (`Package`) are `tarball`, `deb`, `apk` (OpenWrt) and `android` (one APK per ABI: `arm64-v8a`, `armeabi-v7a`, `x86_64` in `arch`). `newer` compares versions by semver precedence. The hub and the agent both use it.
+`release` reads the signed release manifest of [ADR-012](../../docs/adr/012-agent-packaging-signing-and-updates.md). `Keys::builtin` holds the minisign public keys compiled in from `release.pub` (empty until the owner adds the release key, so nothing verifies); `Keys::verify` checks `release.json` against `release.json.minisig` (Ed25519 or the post-quantum SLH-DSA keys of minisign 0.12, never legacy signatures) and then the manifest: name, semantic version, safe unique file names, SHA-256 and size of each artifact. Artifact kinds (`Package`) are `tarball`, `deb`, `apk` (OpenWrt), `android` (one APK per ABI: `arm64-v8a`, `armeabi-v7a`, `x86_64` in `arch`), `exe` (Windows, `x64` or `arm64`) and `pkg` (macOS, `x86_64` or `arm64`). `newer` compares versions by semver precedence. The hub and the agent both use it.
 
 `limits` holds the shared numbers: body sizes, the gzip threshold, poll answer size, wait and interval bounds.
 
@@ -38,24 +38,24 @@ A request for another protocol version gets 426 with `VersionMismatch { version 
 
 ## Field Catalog
 
-`Platform` is `linux`, `openwrt` or `android`. Enrollment tokens bind a device to one, and a field or capability exists only on the platforms listed for it; elsewhere the hub shows it as Not Supported. A phone does not long poll (`Platform::long_polls`): its agent runs as a periodic job, so the hub sends it a wait of 0 and counts it Online for twice its report interval plus 15 seconds.
+`Platform` is `linux`, `openwrt`, `android`, `windows` or `macos`. Enrollment tokens bind a device to one, and a field or capability exists only on the platforms listed for it; elsewhere the hub shows it as Not Supported. A phone does not long poll (`Platform::long_polls`): its agent runs as a periodic job, so the hub sends it a wait of 0 and counts it Online for twice its report interval plus 15 seconds.
 
 Each `FieldId` has a category, a class, a kind with its unit, whether the hub may keep history, and the platforms it exists on (`FieldId::field`). `Value::check` validates a value against it. Standard fields start shared; Personal fields start shared only when the owner created the enrollment token (`Class::shared_by_default`).
 
 | Id | Kind | Class | History | Platforms |
 | --- | --- | --- | --- | --- |
-| `device.hostname`, `device.os`, `device.kernel`, `device.model` | Text | Standard | No | Linux, OpenWrt, Android |
-| `device.uptime` | Number, seconds | Standard | No | Linux, OpenWrt, Android |
+| `device.hostname`, `device.os`, `device.kernel`, `device.model` | Text | Standard | No | All |
+| `device.uptime` | Number, seconds | Standard | No | All |
 | `device.lock` | Text: `Secured` or `Not Secured` | Standard | No | Android |
-| `health.cpu` | Number, percent | Standard | Yes | Linux, OpenWrt |
-| `health.memory`, `health.battery` | Number, percent | Standard | Yes | Linux, OpenWrt, Android |
-| `health.load` | Number, load average | Standard | Yes | Linux, OpenWrt |
-| `health.disk` | Percent per mount | Standard | Yes | Linux, OpenWrt, Android |
+| `health.cpu` | Number, percent | Standard | Yes | All but Android |
+| `health.memory`, `health.battery` | Number, percent | Standard | Yes | All |
+| `health.load` | Number, load average | Standard | Yes | Linux, OpenWrt, macOS |
+| `health.disk` | Percent per mount | Standard | Yes | All |
 | `health.temperature` | Celsius per sensor | Standard | Yes | Linux, OpenWrt, Android |
-| `net.addresses` | Records: interface, address, kind | Standard | No | Linux, OpenWrt, Android |
-| `net.dns` | List | Standard | No | Linux, OpenWrt, Android |
+| `net.addresses` | Records: interface, address, kind | Standard | No | All |
+| `net.dns` | List | Standard | No | All |
 | `net.tailnet` | Records: state, name, version, exit, exit_state, health (one row) | Standard | No | Linux, OpenWrt |
-| `apps.host39` | Records: name, version | Standard | No | Linux, OpenWrt, Android |
+| `apps.host39` | Records: name, version | Standard | No | All |
 | `containers.list` | Records: engine, name, image, state, restarts, app | Personal | No | Linux |
 | `router.hosts` | Records: name, address | Personal | No | OpenWrt |
 | `router.routes` | Records: target, gateway, interface | Personal | No | OpenWrt |
@@ -65,17 +65,17 @@ Each `FieldId` has a category, a class, a kind with its unit, whether the hub ma
 | `logs.journal`, `logs.docker`, `logs.podman` | Lines (sent through `/agent/v1/logs`, never in a report) | Personal | No | Linux |
 | `logs.logread` | Lines | Personal | No | OpenWrt |
 
-Fields where a device lacks the hardware (battery, temperature) are simply not reported. Apps on Android cannot read a system-wide CPU or load source, so those fields are Not Supported there ([ADR-013](../../docs/adr/013-android-agent-without-ui.md)). Anything without an id, such as location, call logs or file contents, cannot be sent; location would need an ADR change first (ADR-010).
+Fields where a device lacks the hardware (battery, temperature) are simply not reported. Apps on Android cannot read a system-wide CPU or load source, so those fields are Not Supported there ([ADR-013](../../docs/adr/013-android-agent-without-ui.md)); Windows has no load average ([ADR-017](../../docs/adr/017-windows-agent.md)). Anything without an id, such as location, call logs or file contents, cannot be sent; location would need an ADR change first (ADR-010).
 
 ## Logs
 
-A `Line` has a time (agent clock, Unix milliseconds), a `Level` (`debug`, `info`, `warning`, `error`), a `Source` (`journal`, `docker`, `podman`, `logread` or `file`), a name (journal identifier, container, program or the file's resolved path), the message (at most `LINE_BYTES`, cut by `Line::clean`), up to `LINE_EXTRAS` extra fields such as `pid` or `app`, and for a file the `path` pattern that admitted it. The owner policy adds `levels` (a minimum per log field; left out means `info`) and `paths` (file patterns the owner shares, each with its minimum); the device policy adds `paths`, the patterns the agent's config allows. `effective` keeps the levels of effective fields and the paths both list. `logs::pattern` checks a pattern (absolute, no `.` or `..`, at most `MAX_PATHS` per device) and `logs::matches` matches a resolved path, `*` and `?` within one component. Android allows no paths.
+A `Line` has a time (agent clock, Unix milliseconds), a `Level` (`debug`, `info`, `warning`, `error`), a `Source` (`journal`, `docker`, `podman`, `logread` or `file`), a name (journal identifier, container, program or the file's resolved path), the message (at most `LINE_BYTES`, cut by `Line::clean`), up to `LINE_EXTRAS` extra fields such as `pid` or `app`, and for a file the `path` pattern that admitted it. The owner policy adds `levels` (a minimum per log field; left out means `info`) and `paths` (file patterns the owner shares, each with its minimum); the device policy adds `paths`, the patterns the agent's config allows. `effective` keeps the levels of effective fields and the paths both list. `logs::pattern` checks a pattern (absolute, no `.` or `..`, at most `MAX_PATHS` per device) and `logs::matches` matches a resolved path, `*` and `?` within one component. Android and Windows allow no paths.
 
 ## Capabilities and Commands
 
 | Id | Arguments | Platforms |
 | --- | --- | --- |
-| `agent.update` | `version`: the release the signed manifest must name | Linux, OpenWrt, Android |
+| `agent.update` | `version`: the release the signed manifest must name | All |
 | `dns.servers` | `servers`: up to 8 addresses; empty goes back to the uplink's servers | OpenWrt |
 | `hosts.entries` | One change: `put` a name and address, or `remove` a name | OpenWrt |
 | `routes.static` | One change: `put` a target network, gateway and optional interface, or `remove` a target | OpenWrt |
