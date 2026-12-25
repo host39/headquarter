@@ -3,13 +3,15 @@
 //! and then a proof. The key stretching (Argon2id) runs on the blocking pool, so a sign-in never
 //! stalls the HTTP transport's other requests.
 
+use std::net::IpAddr;
+
 use hyper::Method;
 use rsauth::base64url::{decode, encode};
 use rsauth::opaque::{ClientError, Login};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use crate::client::Server;
+use crate::client::{Caller, Server};
 use crate::error::{McpError, McpResult};
 
 /// Signs in with `username` and `password` and returns the session token. `agent` is the user
@@ -19,6 +21,7 @@ pub async fn password(
     username: &str,
     password: &str,
     agent: &str,
+    visitor: Option<IpAddr>,
 ) -> McpResult<Zeroizing<String>> {
     let secret = Zeroizing::new(password.to_owned());
     let (login, request) = stretch(move || Login::start(&secret)).await?;
@@ -30,7 +33,7 @@ pub async fn password(
             &[],
             None,
             Some(&body),
-            agent,
+            Caller { agent, visitor },
         )
         .await?;
     if !started.ok() {
@@ -55,7 +58,7 @@ pub async fn password(
             &[],
             None,
             Some(&body),
-            agent,
+            Caller { agent, visitor },
         )
         .await?;
     if answer.status == 202 {
@@ -73,11 +76,15 @@ pub async fn password(
         .ok_or_else(|| McpError::Refused("the sign-in answer has no token".into()))
 }
 
-/// Ends the session on the server; a failure changes nothing here.
-pub async fn sign_out(server: &Server, token: &str) {
-    let _ = server
+/// Ends the session on the server. A session the server no longer knows is ended too.
+pub async fn sign_out(server: &Server, token: &str) -> McpResult<()> {
+    let answer = server
         .send(Method::POST, "api/auth/logout", &[], Some(token), None)
-        .await;
+        .await?;
+    if answer.ok() || answer.status == 401 {
+        return Ok(());
+    }
+    Err(answer.error())
 }
 
 /// Runs an OPAQUE client step on the blocking pool.

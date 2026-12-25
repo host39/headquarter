@@ -20,6 +20,8 @@ pub struct Bridge {
     store: Store,
     /// The client of the profile's server, kept while the profile names the same one.
     server: Option<Server>,
+    /// Read only asked for when it started, whatever the profile says.
+    read_only: bool,
 }
 
 impl Bridge {
@@ -27,7 +29,15 @@ impl Bridge {
         Self {
             store,
             server: None,
+            read_only: false,
         }
+    }
+
+    /// Read only also when the profile allows changes.
+    #[must_use]
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
     }
 
     /// Serves stdin until it closes.
@@ -74,11 +84,12 @@ impl Bridge {
             Ok(None) => return stranded(message, McpError::SignedOut),
             Err(error) => return stranded(message, error),
         };
+        let read_only = self.read_only || profile.read_only;
         let server = match self.server(&profile) {
             Ok(server) => server,
             Err(error) => return stranded(message, error),
         };
-        match respond(server, &profile.token, profile.read_only, message.clone()).await {
+        match respond(server, &profile.token, read_only, message.clone()).await {
             Ok(answer) => answer,
             Err(error) => stranded(message, error),
         }

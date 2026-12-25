@@ -2,7 +2,10 @@
 
 use std::process::ExitCode;
 
+use std::net::SocketAddr;
+
 use headquarter_mcp::commands::{self, Login, say};
+use headquarter_mcp::profile::read_only_environment;
 use headquarter_mcp::{Bridge, McpError, McpResult, Store, http};
 
 /// Where `headquarter-mcp http` listens unless told otherwise.
@@ -16,8 +19,9 @@ Usage:
   headquarter-mcp [--profile NAME] logout
   headquarter-mcp [--profile NAME] status
   headquarter-mcp [--profile NAME] config
-  headquarter-mcp [--profile NAME] serve      (what the AI client runs; the default)
+  headquarter-mcp [--profile NAME] serve [--read-only]   (what the AI client runs; the default)
   headquarter-mcp http --server URL --url URL [--listen ADDRESS] [--allow-http] [--origin ORIGIN]...
+      [--trusted-proxy ADDRESS]...
 
 login signs in with your Headquarter password (or a pasted session token with --token) and
 saves the session in a file only you can read. --read-only lets the AI client read and never
@@ -31,7 +35,8 @@ http serves MCP's Streamable HTTP transport with its own OAuth sign-in, for AI c
 connect by URL; each person signs in with their own Headquarter account. --server is the API,
 --url the https:// address clients reach this server at, --listen defaults to 127.0.0.1:3100.
 Each option also reads HEADQUARTER_MCP_SERVER, HEADQUARTER_MCP_URL, HEADQUARTER_MCP_LISTEN,
-HEADQUARTER_MCP_ALLOW_HTTP=true and HEADQUARTER_MCP_ORIGINS (comma-separated).";
+HEADQUARTER_MCP_ALLOW_HTTP=true, HEADQUARTER_MCP_ORIGINS and HEADQUARTER_MCP_TRUSTED_PROXIES
+(comma-separated).";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -66,6 +71,7 @@ async fn run(args: Vec<String>) -> McpResult<()> {
     }
     let command = args.next().unwrap_or_else(|| "serve".into());
     let rest: Vec<String> = args.collect();
+    known(&command, &rest)?;
     let flag = |name: &str| rest.iter().any(|arg| arg == name);
     let value = |name: &str| {
         rest.iter()
@@ -99,7 +105,9 @@ async fn run(args: Vec<String>) -> McpResult<()> {
                 Some(store) => store,
                 None => store()?,
             };
-            Bridge::new(store).run().await
+            // Read only from any source counts, also beside a saved sign-in.
+            let read_only = flag("--read-only") || read_only_environment()?;
+            Bridge::new(store).read_only(read_only).run().await
         }
         "help" | "--help" | "-h" => {
             say(USAGE);
@@ -109,6 +117,39 @@ async fn run(args: Vec<String>) -> McpResult<()> {
             "Unknown command '{other}'.\n\n{USAGE}"
         ))),
     }
+}
+
+/// Refuses what a command does not take, so that a mistyped or misplaced switch is never
+/// ignored.
+fn known(command: &str, rest: &[String]) -> McpResult<()> {
+    let (switches, options): (&[&str], &[&str]) = match command {
+        "login" => (&["--token", "--read-only"], &["--server", "--username"]),
+        "serve" => (&["--read-only"], &[]),
+        "http" => (
+            &["--allow-http"],
+            &[
+                "--server",
+                "--url",
+                "--listen",
+                "--origin",
+                "--trusted-proxy",
+            ],
+        ),
+        "logout" | "status" | "config" | "help" | "--help" | "-h" => (&[], &[]),
+        // Named as unknown below.
+        _ => return Ok(()),
+    };
+    let mut rest = rest.iter();
+    while let Some(argument) = rest.next() {
+        let taken = switches.contains(&argument.as_str())
+            || (options.contains(&argument.as_str()) && rest.next().is_some());
+        if !taken {
+            return Err(McpError::Usage(format!(
+                "'{command}' does not take '{argument}' here.\n\n{USAGE}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The options of `headquarter-mcp http`: flags first, then the environment.
@@ -131,7 +172,7 @@ fn hosting(rest: &[String]) -> McpResult<http::Options> {
         )
     })?;
     let listen = value("--listen", "HEADQUARTER_MCP_LISTEN").unwrap_or_else(|| LISTEN.to_owned());
-    let listen = listen
+    let listen: SocketAddr = listen
         .parse()
         .map_err(|_| McpError::Usage(format!("'{listen}' is not an address and port.")))?;
     let mut origins: Vec<String> = rest
@@ -150,7 +191,39 @@ fn hosting(rest: &[String]) -> McpResult<http::Options> {
     );
     let plain = rest.iter().any(|arg| arg == "--allow-http")
         || std::env::var("HEADQUARTER_MCP_ALLOW_HTTP").as_deref() == Ok("true");
+    let mut proxies: Vec<String> = rest
+        .iter()
+        .zip(rest.iter().skip(1))
+        .filter(|(flag, _)| flag.as_str() == "--trusted-proxy")
+        .map(|(_, address)| address.clone())
+        .collect();
+    proxies.extend(
+        std::env::var("HEADQUARTER_MCP_TRUSTED_PROXIES")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|address| !address.is_empty())
+            .map(str::to_owned),
+    );
+    let proxies = proxies
+        .iter()
+        .map(|address| {
+            address
+                .parse()
+                .map_err(|_| McpError::Usage(format!("'{address}' is not an IP address.")))
+        })
+        .collect::<McpResult<Vec<_>>>()?;
+    // Behind a proxy on this machine every visitor looks like the proxy, so without its name
+    // one stranger's wrong passwords would keep everybody out.
+    if url.starts_with("https://") && listen.ip().is_loopback() && proxies.is_empty() {
+        return Err(McpError::Usage(
+            "Name the reverse proxy in front with --trusted-proxy 127.0.0.1 (or HEADQUARTER_MCP_TRUSTED_PROXIES)."
+                .into(),
+        ));
+    }
     Ok(http::Options {
+        read_only: read_only_environment()?,
+        proxies,
         listen,
         server,
         url,

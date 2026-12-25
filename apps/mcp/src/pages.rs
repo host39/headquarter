@@ -81,7 +81,7 @@ pub fn authorize(request: &Request<'_>, error: Option<&str>, username: &str) -> 
 <label class="check"><input type="checkbox" name="read_only" value="on"> Read only: it can look at devices but not change them</label>
 <button type="submit">Sign in and allow</button>
 </form>
-<p class="note">Whoever runs this MCP server holds your Headquarter session while you are connected, so it can do what your account can. Only sign in to a server you trust.</p>"#,
+<p class="note">This MCP server receives your password to sign you in, and whoever runs it holds your Headquarter session while you are connected, so it can do what your account can. Only sign in to a server you trust.</p>"#,
         name = escape(request.client_name),
         host = escape(request.host),
         server = escape(request.server),

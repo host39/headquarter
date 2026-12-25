@@ -6,6 +6,7 @@
 //! of the HTTP transport allows a server on a private network, so a session token never crosses a
 //! public network in the clear. Errors never carry the token.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -63,6 +64,14 @@ impl Answer {
     }
 }
 
+/// Whom a request is for.
+#[derive(Clone, Copy)]
+pub struct Caller<'a> {
+    pub agent: &'a str,
+    /// The visitor of the hosted server.
+    pub visitor: Option<IpAddr>,
+}
+
 pub struct Server {
     base: Url,
     client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
@@ -112,7 +121,11 @@ impl Server {
         token: Option<&str>,
         body: Option<&Value>,
     ) -> McpResult<Answer> {
-        self.send_as(method, path, query, token, body, AGENT).await
+        let caller = Caller {
+            agent: AGENT,
+            visitor: None,
+        };
+        self.send_as(method, path, query, token, body, caller).await
     }
 
     /// [`Self::send`] with `agent` as the user agent, which a new session's entry in the
@@ -124,7 +137,7 @@ impl Server {
         query: &[(&str, String)],
         token: Option<&str>,
         body: Option<&Value>,
-        agent: &str,
+        caller: Caller<'_>,
     ) -> McpResult<Answer> {
         let mut url = self
             .base
@@ -146,8 +159,12 @@ impl Server {
         let mut request = Request::builder()
             .method(method)
             .uri(uri)
-            .header(USER_AGENT, agent)
+            .header(USER_AGENT, caller.agent)
             .header(ACCEPT, "application/json");
+        // A hub that trusts this server (`AUTH_TRUSTED_PROXIES`) counts its limits for the visitor.
+        if let Some(visitor) = caller.visitor {
+            request = request.header("x-forwarded-for", visitor.to_string());
+        }
         if body.is_some() {
             request = request.header(CONTENT_TYPE, "application/json");
         }

@@ -28,6 +28,9 @@ const CODE_LIFETIME: Duration = Duration::from_secs(60);
 pub const ACCESS_LIFETIME: Duration = Duration::from_secs(60 * 60);
 /// A grant unused this long ends.
 const IDLE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How long a spent code or refresh token may come back, as after a lost answer, without ending
+/// the connection.
+const RETRY: Duration = Duration::from_secs(10);
 /// The most grants (signed-in connections) at a time.
 pub const GRANTS: usize = 1024;
 /// The most grants of one account; a new sign-in past it ends the account's oldest.
@@ -232,6 +235,21 @@ type Hash = [u8; 32];
 struct Entry {
     grant: Arc<Grant>,
     used: Instant,
+    /// The code the grant began with.
+    origin: Origin,
+    /// The first part of each of the grant's refresh tokens, by which any earlier one is known.
+    family: Zeroizing<String>,
+    /// The refresh token exchanged last, with when.
+    spent: Option<(Hash, Instant)>,
+}
+
+/// What the exchange of a grant's code asked for, to tell a replay from a stranger's guess.
+struct Origin {
+    code: Hash,
+    client: String,
+    redirect: String,
+    challenge: String,
+    exchanged: Instant,
 }
 
 struct Pending {
@@ -258,7 +276,7 @@ impl State {
     }
 
     /// Drops expired codes and tokens and idle grants; returns their sessions to sign out.
-    fn sweep(&mut self, now: Instant) -> Vec<Zeroizing<String>> {
+    fn sweep(&mut self, now: Instant, idle: Duration) -> Vec<Zeroizing<String>> {
         let expired: Vec<Hash> = self
             .codes
             .iter()
@@ -274,7 +292,7 @@ impl State {
         let idle: Vec<Hash> = self
             .grants
             .iter()
-            .filter(|(_, entry)| now.duration_since(entry.used) > IDLE)
+            .filter(|(_, entry)| now.duration_since(entry.used) > idle)
             .map(|(id, _)| *id)
             .collect();
         sessions.extend(
@@ -304,12 +322,34 @@ impl State {
 }
 
 /// The authorization server's memory.
-#[derive(Default)]
 pub struct Authority {
     state: Mutex<State>,
+    idle: Duration,
+    retry: Duration,
+}
+
+impl Default for Authority {
+    fn default() -> Self {
+        Self::with_limits(IDLE, RETRY)
+    }
 }
 
 impl Authority {
+    /// An authority whose unused grants end after `idle`, and which forgives a spent code or
+    /// refresh token for `retry`.
+    pub fn with_limits(idle: Duration, retry: Duration) -> Self {
+        Self {
+            state: Mutex::default(),
+            idle,
+            retry,
+        }
+    }
+
+    /// Ends what expired; returns the sessions to sign out.
+    pub fn sweep(&self) -> Vec<Zeroizing<String>> {
+        self.lock().sweep(Instant::now(), self.idle)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state
             .lock()
@@ -320,7 +360,7 @@ impl Authority {
     /// sessions the caller signs out.
     pub fn room(&self) -> (bool, Vec<Zeroizing<String>>) {
         let mut state = self.lock();
-        let ended = state.sweep(Instant::now());
+        let ended = state.sweep(Instant::now(), self.idle);
         let room = state.grants.len() + state.codes.len() < GRANTS && state.codes.len() < CODES;
         (room, ended)
     }
@@ -355,9 +395,26 @@ impl Authority {
     ) -> (Result<Tokens, Refusal>, Vec<Zeroizing<String>>) {
         let mut state = self.lock();
         let Some(pending) = state.codes.remove(&hash(code)) else {
+            // A code that comes back ends its connection (RFC 9700, 4.14.2), but only when the
+            // client and the verifier are its own: a reloaded page must not end a new one.
+            let replayed = state
+                .grants
+                .iter()
+                .find(|(_, entry)| {
+                    let origin = &entry.origin;
+                    origin.code == hash(code)
+                        && origin.client == client
+                        && origin.redirect == redirect
+                        && pkce(verifier, &origin.challenge)
+                        && origin.exchanged.elapsed() > self.retry
+                })
+                .map(|(id, _)| *id);
+            let ended = replayed
+                .and_then(|id| state.end(&id))
+                .map(|grant| grant.session.clone());
             return (
                 Err(invalid_grant("The authorization code is unknown or used.")),
-                Vec::new(),
+                ended.into_iter().collect(),
             );
         };
         let approval = pending.approval;
@@ -382,6 +439,15 @@ impl Authority {
             Entry {
                 grant: Arc::new(approval.grant),
                 used: Instant::now(),
+                origin: Origin {
+                    code: hash(code),
+                    client: approval.client,
+                    redirect: approval.redirect,
+                    challenge: approval.challenge,
+                    exchanged: Instant::now(),
+                },
+                family: Zeroizing::new(token()),
+                spent: None,
             },
         );
         (Ok(issue(&mut state, id)), ended)
@@ -392,7 +458,34 @@ impl Authority {
         let state = self.lock();
         let id = *state.refresh.get(&hash(refresh))?;
         let entry = state.grants.get(&id)?;
+        if entry.used.elapsed() > self.idle {
+            return None;
+        }
         Some((id, Arc::clone(&entry.grant)))
+    }
+
+    /// Ends the grant that `refresh` was an earlier refresh token of, and returns its session:
+    /// two hold the token, and one of them is not the client. The one exchanged last is
+    /// forgiven for the retry time.
+    pub fn replayed(&self, refresh: &str) -> Option<Zeroizing<String>> {
+        let mut state = self.lock();
+        let (family, _) = refresh.split_once('.')?;
+        let spent = hash(refresh);
+        if state.refresh.contains_key(&spent) {
+            return None;
+        }
+        let (id, entry) = state
+            .grants
+            .iter()
+            .find(|(_, entry)| hash(&entry.family) == hash(family))?;
+        if let Some((last, at)) = entry.spent
+            && last == spent
+            && at.elapsed() <= self.retry
+        {
+            return None;
+        }
+        let id = *id;
+        state.end(&id).map(|grant| grant.session.clone())
     }
 
     /// Exchanges a refresh token for new tokens; the old refresh token stops working.
@@ -409,7 +502,11 @@ impl Authority {
                 "The refresh token belongs to another client.",
             ));
         }
+        if entry.used.elapsed() > self.idle {
+            return Err(invalid_grant("The refresh token is unknown or used."));
+        }
         entry.used = Instant::now();
+        entry.spent = Some((hash(refresh), Instant::now()));
         state.refresh.remove(&hash(refresh));
         Ok(issue(&mut state, id))
     }
@@ -423,6 +520,9 @@ impl Authority {
             return None;
         }
         let entry = state.grants.get_mut(&id)?;
+        if now.duration_since(entry.used) > self.idle {
+            return None;
+        }
         entry.used = now;
         Some((id, Arc::clone(&entry.grant)))
     }
@@ -441,9 +541,13 @@ impl Authority {
 /// New tokens for grant `id`; its earlier access tokens stop working, so a grant holds one.
 fn issue(state: &mut State, id: Hash) -> Tokens {
     state.access.retain(|_, (grant, _)| *grant != id);
+    let family = state
+        .grants
+        .get(&id)
+        .map_or_else(token, |entry| entry.family.to_string());
     let tokens = Tokens {
         access: token(),
-        refresh: token(),
+        refresh: format!("{family}.{}", token()),
     };
     state
         .access
@@ -583,6 +687,84 @@ mod tests {
         assert!(authority.grant(&fresh.access).is_none());
         assert!(authority.refresh(&fresh.refresh, "a").is_err());
         assert_eq!(authority.grants(), 0);
+    }
+
+    #[test]
+    fn a_spent_token_or_code_that_comes_back_ends_the_connection() {
+        let redirect = "https://client.example/callback";
+        let authority = Authority::with_limits(IDLE, Duration::ZERO);
+        let code = approve(&authority, "a");
+        let tokens = authority
+            .exchange(&code, "a", redirect, VERIFIER)
+            .0
+            .expect("tokens");
+        let fresh = authority.refresh(&tokens.refresh, "a").expect("refreshed");
+        assert!(authority.replayed("never issued").is_none());
+        assert!(authority.replayed(&tokens.refresh).is_some());
+        assert!(authority.grant(&fresh.access).is_none());
+
+        let code = approve(&authority, "a");
+        let tokens = authority
+            .exchange(&code, "a", redirect, VERIFIER)
+            .0
+            .expect("tokens");
+        let wrong = VERIFIER.replace('d', "e");
+        assert!(
+            authority
+                .exchange(&code, "a", redirect, &wrong)
+                .1
+                .is_empty()
+        );
+        assert!(authority.grant(&tokens.access).is_some());
+        assert_eq!(
+            authority.exchange(&code, "a", redirect, VERIFIER).1.len(),
+            1
+        );
+        assert!(authority.grant(&tokens.access).is_none());
+
+        // Within the retry time the connection stays.
+        let patient = Authority::default();
+        let code = approve(&patient, "a");
+        let tokens = patient
+            .exchange(&code, "a", redirect, VERIFIER)
+            .0
+            .expect("tokens");
+        let fresh = patient.refresh(&tokens.refresh, "a").expect("refreshed");
+        assert!(patient.replayed(&tokens.refresh).is_none());
+        assert!(patient.grant(&fresh.access).is_some());
+    }
+
+    #[test]
+    fn many_refreshes_do_not_hide_an_old_token() {
+        let redirect = "https://client.example/callback";
+        let authority = Authority::default();
+        let code = approve(&authority, "a");
+        let first = authority
+            .exchange(&code, "a", redirect, VERIFIER)
+            .0
+            .expect("tokens");
+        let mut current = authority.refresh(&first.refresh, "a").expect("refreshed");
+        for _ in 0..100 {
+            current = authority.refresh(&current.refresh, "a").expect("refreshed");
+        }
+        assert!(authority.replayed(&current.refresh).is_none());
+        assert!(authority.replayed(&first.refresh).is_some());
+        assert!(authority.grant(&current.access).is_none());
+    }
+
+    #[test]
+    fn an_unused_connection_stops_working_before_any_sweep() {
+        let authority = Authority::with_limits(Duration::ZERO, RETRY);
+        let redirect = "https://client.example/callback";
+        let code = approve(&authority, "a");
+        let tokens = authority
+            .exchange(&code, "a", redirect, VERIFIER)
+            .0
+            .expect("tokens");
+        assert!(authority.grant(&tokens.access).is_none());
+        assert!(authority.holder(&tokens.refresh).is_none());
+        assert!(authority.refresh(&tokens.refresh, "a").is_err());
+        assert_eq!(authority.sweep().len(), 1);
     }
 
     #[test]
