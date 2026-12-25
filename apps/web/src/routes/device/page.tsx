@@ -149,7 +149,8 @@ const DeviceHeader: FC<HeaderProps> = ({ device, report, actions }) => {
   const personName = usePersonName();
   const { details } = device;
   const agent =
-    details && `Agent ${details.agentVersion}${details.needsUpdate ? "" : ", Up To Date"}`;
+    details &&
+    `Agent ${details.agentVersion}${details.needsUpdate === false ? ", Up To Date" : ""}`;
   const facts = [
     kindName(device, report),
     ...systemText(report),

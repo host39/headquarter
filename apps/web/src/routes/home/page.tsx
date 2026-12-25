@@ -1,3 +1,4 @@
+import type { DeviceDto } from "@headquarter/contracts";
 import { isAdministrator, useUser } from "@web/auth/session";
 import { AppIcon } from "@web/components/App/AppIcon";
 import { AppStatusDot, appStatusName } from "@web/components/App/AppStatus";
@@ -12,10 +13,10 @@ import { GlanceCard } from "@web/components/Home/GlanceCard";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { useOpen } from "@web/components/Shell/ShellContext";
 import { Loaded } from "@web/components/Suspense/Loaded";
-import { useApps, useDevices, useReports } from "@web/hooks/data";
+import { useApps, useDevices, useReports, useReportsFailed } from "@web/hooks/data";
 import { useWeekOfChanges } from "@web/hooks/useActivity";
-import { tell } from "@web/lib/activity";
-import { attentionOf } from "@web/lib/attention";
+import { type Change, tell } from "@web/lib/activity";
+import { type Attention, attentionOf } from "@web/lib/attention";
 import { statusOf } from "@web/lib/devices";
 import { useRowKeys } from "@web/lib/shortcuts";
 import { toLongDate } from "@web/lib/time";
@@ -89,6 +90,89 @@ const PinnedApps: FC = () => {
   );
 };
 
+const UpdatesStat: FC<{ active: DeviceDto[] }> = ({ active }) => {
+  const updates = active.filter(({ details }) => details?.needsUpdate);
+  const noRelease = active.some(({ details }) => details?.needsUpdate === null);
+  // Managers get no details of other people's devices, so nothing is known about their agents.
+  const hidden = active.some(({ details }) => !details);
+  const note = noRelease
+    ? "No release on the hub"
+    : updates.map((device) => device.name).join(", ") ||
+      (hidden ? "Other people's devices are not shown to you" : "All up to date");
+  return (
+    <Stat
+      name="Agent Updates"
+      value={noRelease || (hidden && updates.length === 0) ? "Unknown" : updates.length}
+      note={note}
+      to={path.devices}
+      tone={updates.length > 0 ? "text-accent-hover" : ""}
+    />
+  );
+};
+
+type StatsProps = {
+  active: DeviceDto[];
+  items: Attention[];
+  changes: Change[];
+  changesLoaded: boolean;
+  /** What could not be loaded, so the figures may lack some. */
+  missing: string;
+};
+
+const Stats: FC<StatsProps> = ({ active, items, changes, changesLoaded, missing }) => {
+  const having = (status: string) => active.filter((device) => statusOf(device) === status).length;
+  const pending = items.filter(({ what }) => what === "pending" || what === "waiting").length;
+  const ended = (outcome: string) =>
+    changes.filter(({ entry }) => tell(entry, String).outcome === outcome).length;
+  return (
+    <div className="mb-5 grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">
+      <Stat
+        name="Devices Online"
+        value={`${having("online")} of ${active.length}`}
+        note={tally(
+          [
+            [having("stale"), "stale"],
+            [having("offline"), "offline"],
+          ],
+          active.length > 0 ? "All online" : "No devices yet"
+        )}
+        to={path.devices}
+      />
+      <Stat
+        name="Needs Attention"
+        value={missing && items.length === 0 ? "Unknown" : items.length}
+        note={
+          missing
+            ? `Not loaded: ${missing}`
+            : pending > 0
+              ? `${pending} waiting for approval`
+              : "Nothing waits for approval"
+        }
+        to={path.home}
+        tone={items.length > 0 ? "text-degraded" : ""}
+      />
+      <Stat
+        name="Changes This Week"
+        value={changesLoaded ? changes.length : "Unknown"}
+        note={
+          !changesLoaded
+            ? "Not loaded"
+            : tally(
+                [
+                  [ended("applied"), "applied"],
+                  [ended("failed"), "failed"],
+                  [ended("refused"), "refused"],
+                ],
+                "None finished"
+              )
+        }
+        to={`${path.activity}?outcome=changes`}
+      />
+      <UpdatesStat active={active} />
+    </div>
+  );
+};
+
 const HomePage: FC = () => {
   const user = useUser();
   const administrator = isAdministrator(user);
@@ -96,7 +180,9 @@ const HomePage: FC = () => {
   const query = useDevices();
   const devices = query.data ?? [];
   const reports = useReports(devices);
-  const changes = useWeekOfChanges().data ?? [];
+  const reportsFailed = useReportsFailed(devices);
+  const week = useWeekOfChanges();
+  const changes = week.data ?? [];
   const { shows, toggle } = useHiddenCards();
   const [customizing, setCustomizing] = useState(false);
   useRowKeys();
@@ -104,12 +190,14 @@ const HomePage: FC = () => {
   const now = new Date();
   const name = (user.displayName || user.username).split(" ")[0];
   const active = devices.filter(({ state }) => state === "active");
-  const having = (status: string) => active.filter((device) => statusOf(device) === status).length;
   const items = attentionOf(devices, reports, changes, user.id);
-  const pending = items.filter(({ what }) => what === "pending" || what === "waiting").length;
-  const updates = active.filter(({ details }) => details?.needsUpdate);
-  const ended = (outcome: string) =>
-    changes.filter(({ entry }) => tell(entry, String).outcome === outcome).length;
+  // Without these, "nothing to do" would be a guess.
+  const missing = [
+    (week.data === undefined || week.isError) && "changes",
+    reportsFailed && "reports",
+  ]
+    .filter((part) => part !== false)
+    .join(" and ");
 
   return (
     <>
@@ -132,57 +220,25 @@ const HomePage: FC = () => {
         </div>
       </header>
       <Loaded of={query}>
-        <div className="mb-5 grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">
-          <Stat
-            name="Devices Online"
-            value={`${having("online")} of ${active.length}`}
-            note={tally(
-              [
-                [having("stale"), "stale"],
-                [having("offline"), "offline"],
-              ],
-              active.length > 0 ? "All online" : "No devices yet"
-            )}
-            to={path.devices}
-          />
-          <Stat
-            name="Needs Attention"
-            value={items.length}
-            note={pending > 0 ? `${pending} waiting for approval` : "Nothing waits for approval"}
-            to={path.home}
-            tone={items.length > 0 ? "text-degraded" : ""}
-          />
-          <Stat
-            name="Changes This Week"
-            value={changes.length}
-            note={tally(
-              [
-                [ended("applied"), "applied"],
-                [ended("failed"), "failed"],
-                [ended("refused"), "refused"],
-              ],
-              "None finished"
-            )}
-            to={`${path.activity}?outcome=changes`}
-          />
-          <Stat
-            name="Agent Updates"
-            value={updates.length}
-            note={updates.map((device) => device.name).join(", ") || "All up to date"}
-            to={path.devices}
-            tone={updates.length > 0 ? "text-accent-hover" : ""}
-          />
-        </div>
+        <Stats
+          active={active}
+          items={items}
+          changes={changes}
+          changesLoaded={week.data !== undefined && !week.isError}
+          missing={missing}
+        />
         <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_21.25rem]">
           <div className="grid min-w-0 gap-5 empty:hidden">
-            {shows("attention") && <AttentionCard items={items} reports={reports} />}
+            {shows("attention") && (
+              <AttentionCard items={items} reports={reports} missing={missing} />
+            )}
             {shows("devices") && active.length > 0 && (
               <GlanceCard devices={devices} reports={reports} />
             )}
           </div>
           <div className="grid min-w-0 gap-5 empty:hidden">
             {shows("apps") && <PinnedApps />}
-            {shows("changes") && <ChangesCard changes={changes} devices={devices} />}
+            {shows("changes") && <ChangesCard of={week} changes={changes} devices={devices} />}
           </div>
         </div>
       </Loaded>

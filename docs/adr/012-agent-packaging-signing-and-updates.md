@@ -63,10 +63,7 @@ Issue #23 asks for the package formats per platform, the oldest OpenWrt release,
 
 ### How the Hub Learns About Releases
 
-- **Update check on the hub, off or on by the operator.** When on, the hub downloads `release.json` and its signature from the latest GitHub Release once a day, verifies the signature with the same public keys the agent has, and stores the manifest. When off, or on a hub without internet access, an administrator uploads a release bundle (the manifest, its signature and the artifacts) in the portal. Either way the hub verifies the manifest before showing it, so a wrong download cannot announce a fake version.
-- **The hub mirrors artifacts.** It downloads the artifacts the manifest lists for the ISAs and OpenWrt architectures of enrolled devices and serves them to agents. Devices then need to reach only the hub, not the internet. The mirror needs no trust: every byte is checked on the device against the signed manifest.
-- **The update endpoint sits outside the versioned prefix,** at `/agent/update` on the device listener, with the same mutual TLS as the rest of the device API (ADR-009). It returns the target manifest and its signature and serves the artifacts. Its shape must stay stable across protocol versions, because an agent that got 426 from `/agent/v{N}` still needs it.
-- **The hub shows the version** each agent reports, the latest verified release, and Needs Update. Starting an update is the `agent.update` write capability from ADR-010 and goes to the audit log.
+- **The operator imports releases, the hub does not look for them.** `server release <directory>` takes the manifest, its signature and the artifacts, and verifies the manifest before showing it, so a wrong download cannot announce a fake version. With no release imported, the hub says it does not know whether an agent is behind.
 
 ### Update Path
 
@@ -94,7 +91,7 @@ The package manager path and the hub-driven path install the same signed artifac
 
 These defaults were taken while building the update path; the owner may change them.
 
-- **Releases reach the hub by an operator command,** `server release <directory>` with the manifest, its signature and the artifacts. The daily check of GitHub Releases and the portal upload come later (no portal in this phase). The hub stores the bundle in Postgres and keeps the three newest releases.
+- **Releases reach the hub by an operator command,** `server release <directory>` with the manifest, its signature and the artifacts. A check of GitHub Releases by the hub was considered and left out: it would give the hub an outbound connection for something the operator does with each release anyway. The hub stores the bundle in Postgres and keeps the three newest releases.
 - **The public keys live in `packages/protocol/release.pub`,** compiled into the agent and the hub. It holds no key until the owner adds one, so until then every manifest is refused. The verifier also accepts minisign's post-quantum SLH-DSA keys and never legacy (unhashed) signatures.
 - **The rollback copy of a package is the running release from the hub.** The agent fetches and checks it with the new one; an update is refused when the hub no longer holds the running release. Tarball installs keep a copy of the binary. On OpenWrt both copies stay in RAM, with the spool, the updater's directory and the `uci` save directory below `/var/run/headquarter-agent`: another local user can create anything in `/tmp` first, but nothing in `/var/run`, which root makes at boot. The agent and the updater write to a directory only when it is a real directory owned by their own user and writable by no one else, the agent reads an outcome only from one that no other user controls, and the updater reads from the spool only regular files of bounded size, opened without following links.
 - **The OpenWrt updater is a procd service of its own,** `/etc/init.d/headquarter-agent-update`, which the agent restarts after writing its request. A separate service, not a child of the agent's instance, so procd does not stop it with the agent.
@@ -128,7 +125,7 @@ These defaults were taken while building the update path; the owner may change t
 
 ## Risks
 
-- **Freeze attacks are not detected on the device.** TUF-style expiry needs a trusted clock, which routers lack. A hub (or a network attacker in front of a device without the hub mirror) can hide new releases. The hub's own update check, the version column in the portal and Needs Update make this visible to people; devices cannot detect it alone.
+- **Freeze attacks are not detected on the device.** TUF-style expiry needs a trusted clock, which routers lack. A hub (or a network attacker in front of a device without the hub mirror) can hide new releases. The version column in the portal and Needs Update, against the releases the operator imports, make this visible to people; devices cannot detect it alone.
 - **Release key compromise.** Whoever holds the minisign key can sign an update every device accepts when the owner allows `agent.update`. There is no revocation; recovery is a release signed with a new key, which the attacker can also sign. Keeping the key in a GitHub environment makes a GitHub account compromise a key compromise; offline signing reduces that.
 - **apk-tools 3 tooling is young.** #14 builds and signs packages and the index with `apk mkpkg` and `apk mkndx` from a pinned Alpine 3.23 image (apk-tools 3.0.9), not the OpenWrt SDK, and OpenWrt 25.12's apk 3.0.5 installs them and verifies the signatures. A future apk format change could still need the SDK.
 - **sysupgrade and `/etc/apk/keys/`.** Third-party feed authors report that the feed's PEM does not survive a sysupgrade unless it is listed in `keep.d` or `/etc/sysupgrade.conf`. The `keep.d` entry above covers it; not tested on a router.

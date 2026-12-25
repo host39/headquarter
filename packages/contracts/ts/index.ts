@@ -231,7 +231,7 @@ export const createdEnrollmentTokenSchema = z.object({
 export const deviceDetailsSchema = z.object({
   hostname: z.string(),
   agentVersion: z.string(),
-  needsUpdate: z.boolean(),
+  needsUpdate: z.boolean().nullable(),
   address: z.string().nullable(),
   fingerprint: z.string(),
   keyRotationRequestedAt: z.iso.datetime({ offset: true }).nullable(),

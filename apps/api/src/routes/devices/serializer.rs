@@ -11,7 +11,8 @@ use headquarter_core::{
 use headquarter_protocol::{Background, Bucket, Platform};
 use uuid::Uuid;
 
-/// `latest` is the newest agent release on the hub, for Needs Update.
+/// `latest` is the newest agent release on the hub, for Needs Update. Without one the hub does not
+/// know whether an agent is behind.
 pub fn device(
     device: Device,
     caller: &Caller,
@@ -21,7 +22,7 @@ pub fn device(
     let details = device.details_visible_to(caller).then(|| DeviceDetailsDto {
         hostname: device.hostname.clone(),
         agent_version: device.agent.clone(),
-        needs_update: latest.is_some_and(|release| release.newer_than(&device.agent)),
+        needs_update: latest.map(|release| release.newer_than(&device.agent)),
         address: device.address.clone(),
         fingerprint: device.key.fingerprint(),
         key_rotation_requested_at: device.rotation_requested_at.map(rfc3339),
