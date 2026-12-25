@@ -63,7 +63,7 @@ jni-sys = "0.4.1"
 # The MCP server's HTTPS client to the API; rustls gets its provider explicitly.
 hyper-rustls = { version = "0.27.10", default-features = false }
 # Passwords read from the terminal without echo (`headquarter-mcp login`).
-rpassword = "7.5.5"
+rpassword = "8.0.0"
 # Ed25519 key of the hub's device listener (ADR-009); already in the tree through rustls.
 ring = "0.17.14"
 # Device listener TLS on aws-lc-rs with hybrid post-quantum key exchange (ADR-007, ADR-009). The
@@ -98,7 +98,7 @@ webpki-roots = "1.0.12"
 # The Windows agent (ADR-017): the service it runs as, and the Win32 calls of its collectors, on the
 # version socket2 already brings.
 windows-service = "0.8.1"
-windows-sys = "0.61.2"
+windows-sys = "0.101.0"
 zeroize = "1.9.2"
 
 [workspace.lints.rust]
