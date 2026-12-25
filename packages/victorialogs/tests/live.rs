@@ -167,7 +167,7 @@ async fn stores_queries_and_deletes() {
     );
     let unknown = store.device_size(Uuid::now_v7()).await.expect("no lines");
     assert_eq!(unknown, 0);
-    assert!(store.oldest().await.expect("oldest").is_some());
+    assert!(!store.hourly_bytes(device).await.expect("hours").is_empty());
 
     let task = store
         .delete(&LogFilter {

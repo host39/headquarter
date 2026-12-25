@@ -87,7 +87,8 @@ CREATE TABLE enrollment_tokens (
 CREATE INDEX enrollment_tokens_expires_at_idx ON enrollment_tokens (expires_at);
 CREATE INDEX enrollment_tokens_replaces_idx ON enrollment_tokens (replaces);
 
--- Append-only: no route updates or deletes entries. Device and actor ids stay after the device or
+-- Append-only: no route updates or deletes entries; the hub only replaces an entry it writes once
+-- an hour. Device and actor ids stay after the device or
 -- account is deleted, so they carry no foreign key.
 CREATE TABLE audit_log (
   created_at timestamptz NOT NULL,

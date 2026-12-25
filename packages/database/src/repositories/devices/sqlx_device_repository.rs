@@ -305,7 +305,9 @@ pub(crate) async fn record(
     for audit in audits {
         sqlx::query(
             "INSERT INTO audit_log (created_at, id, actor_id, device_id, action, details) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (id) DO UPDATE SET created_at = EXCLUDED.created_at, \
+               details = EXCLUDED.details",
         )
         .bind(audit.at.to_sqlx())
         .bind(audit.id)
@@ -651,7 +653,11 @@ impl DeviceRepository for SqlxDeviceRepository {
         let mut history = forget.fields.clone();
         history.extend(forget.history.iter().copied());
         if !history.is_empty() {
-            for table in ["telemetry_samples", "telemetry_hourly"] {
+            for table in [
+                "telemetry_samples",
+                "telemetry_instances",
+                "telemetry_hourly",
+            ] {
                 let sql = format!("DELETE FROM {table} WHERE device_id = $1 AND field = ANY($2)");
                 sqlx::query(sqlx::AssertSqlSafe(sql))
                     .bind(device.id)
@@ -843,6 +849,13 @@ impl DeviceRepository for SqlxDeviceRepository {
         .fetch_all(&self.pool)
         .await
         .map_err(failed("database.devices.behind.failed"))
+    }
+
+    async fn note(&self, audit: &Audit) -> DomainResult<()> {
+        const KEY: &str = "database.devices.note.failed";
+        let mut tx = self.pool.begin().await.map_err(failed(KEY))?;
+        record(&mut tx, std::slice::from_ref(audit), KEY).await?;
+        tx.commit().await.map_err(failed(KEY))
     }
 
     async fn activity(&self, query: ActivityQuery) -> DomainResult<PaginatedResult<Audit>> {

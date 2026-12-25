@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use headquarter_core::{
-    Bucket, Device, DomainError, DomainResult, Point, Reading, Series, Stored, TelemetryRepository,
+    Bucket, Device, DomainError, DomainResult, INSTANCES, Point, Reading, Series, Stored,
+    TelemetryRepository,
 };
 use headquarter_protocol::{FieldId, Value};
 use jiff::{Timestamp, ToSpan, civil::Date};
@@ -65,9 +66,10 @@ impl TelemetryRepository for SqlxTelemetryRepository {
         const KEY: &str = "database.telemetry.store.failed";
         let mut tx = self.pool.begin().await.map_err(failed(KEY))?;
         // Holds off a sharing change until this report is stored, so a field turned off is never
-        // stored after its data was deleted.
+        // stored after its data was deleted, and other reports of the device, so that two cannot
+        // both fill the same hour.
         let revision: Option<i32> =
-            sqlx::query_scalar("SELECT revision FROM devices WHERE id = $1 FOR SHARE")
+            sqlx::query_scalar("SELECT revision FROM devices WHERE id = $1 FOR NO KEY UPDATE")
                 .bind(device.id)
                 .fetch_optional(&mut *tx)
                 .await
@@ -114,11 +116,36 @@ impl TelemetryRepository for SqlxTelemetryRepository {
                 .first()
                 .map_or_else(Timestamp::now, |r| r.received_at);
             sqlx::query(
-                "INSERT INTO telemetry_samples \
+                // Instances already stored in an hour stay; new ones fill up to the limit.
+                "WITH point AS ( \
+                   SELECT sampled_at, value, field, instance, \
+                     date_trunc('hour', sampled_at, 'UTC') AS hour \
+                   FROM unnest($3::timestamptz[], $4::float8[], $5::text[], $6::text[]) \
+                     AS given (sampled_at, value, field, instance)), \
+                 fresh AS ( \
+                   SELECT field, hour, instance, \
+                     row_number() OVER (PARTITION BY field, hour ORDER BY instance) AS place \
+                   FROM (SELECT DISTINCT field, hour, instance FROM point WHERE NOT EXISTS ( \
+                     SELECT 1 FROM telemetry_instances i WHERE i.device_id = $1 \
+                       AND i.field = point.field AND i.hour = point.hour \
+                       AND i.instance = point.instance)) AS new), \
+                 added AS ( \
+                   INSERT INTO telemetry_instances (hour, device_id, field, instance) \
+                   SELECT hour, $1, field, instance FROM fresh WHERE place <= $7 - ( \
+                     SELECT count(*) FROM telemetry_instances i WHERE i.device_id = $1 \
+                       AND i.field = fresh.field AND i.hour = fresh.hour) \
+                   ON CONFLICT DO NOTHING \
+                   RETURNING field, hour, instance), \
+                 allowed AS ( \
+                   SELECT field, hour, instance FROM added \
+                   UNION \
+                   SELECT i.field, i.hour, i.instance FROM telemetry_instances i \
+                   JOIN (SELECT DISTINCT field, hour FROM point) AS touched USING (field, hour) \
+                   WHERE i.device_id = $1) \
+                 INSERT INTO telemetry_samples \
                    (sampled_at, received_at, value, device_id, field, instance) \
                  SELECT sampled_at, $2, value, $1, field, instance \
-                 FROM unnest($3::timestamptz[], $4::float8[], $5::text[], $6::text[]) \
-                   AS point (sampled_at, value, field, instance) \
+                 FROM point JOIN allowed USING (field, hour, instance) \
                  ON CONFLICT DO NOTHING",
             )
             .bind(device.id)
@@ -132,6 +159,7 @@ impl TelemetryRepository for SqlxTelemetryRepository {
                     .map(|p| p.instance.as_str())
                     .collect::<Vec<_>>(),
             )
+            .bind(i64::try_from(INSTANCES).unwrap_or(i64::MAX))
             .execute(&mut *tx)
             .await
             .map_err(failed(KEY))?;
@@ -305,6 +333,14 @@ impl TelemetryRepository for SqlxTelemetryRepository {
                 dropped += 1;
             }
         }
+        let midnight = day
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .map_err(|error| DomainError::internal(KEY, error))?;
+        sqlx::query("DELETE FROM telemetry_instances WHERE hour < $1")
+            .bind(midnight.timestamp().to_sqlx())
+            .execute(&self.pool)
+            .await
+            .map_err(failed(KEY))?;
         Ok(dropped)
     }
 
@@ -500,6 +536,31 @@ mod tests {
             .bind(device)
             .fetch_one(pool)
             .await?)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
+    async fn a_field_has_a_few_instances_each_hour() -> Result<(), BoxError> {
+        let setup = setup().await?;
+        let id = setup.device.id;
+        let now = Timestamp::now();
+        // Every report names new mounts.
+        for report in 0..3 {
+            let mounts = (0..INSTANCES)
+                .map(|n| (format!("/mnt/{report}/{n}"), 1.0))
+                .collect();
+            let sample = Sample {
+                time: millis(now - SignedDuration::from_mins(10)),
+                values: BTreeMap::from([(FieldId::Disk, Value::Gauges(mounts))]),
+            };
+            setup
+                .telemetry
+                .ingest(setup.device.clone(), vec![sample], millis(now))
+                .await?;
+        }
+        let rows = count(&setup.pool, "telemetry_samples", id).await?;
+        assert_eq!(rows, i64::try_from(INSTANCES)?);
+        Ok(())
     }
 
     #[tokio::test]

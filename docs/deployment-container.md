@@ -91,7 +91,7 @@ Logs are off until the hub has a log store. To turn them on, uncomment `VICTORIA
 docker compose --profile logs up -d
 ```
 
-VictoriaLogs keeps its data in the `logs` volume and is reachable only from the server on the private network. Plan for `LOGS_MAX_MB` of disk (1 GiB by default) and about a fifth of the machine's memory at most (`-memory.allowedPercent=20`). Agents then offer their log sources, which stay off until each device's owner shares them. Without the profile, leave `VICTORIALOGS_URL` unset: a URL nothing answers fails each log request and storage job.
+VictoriaLogs keeps its data in the `logs` volume and is reachable only from the server on the private network. Plan for `LOGS_STORE_MAX_MB` of disk (2 GiB by default) and about a fifth of the machine's memory at most (`-memory.allowedPercent=20`). Agents then offer their log sources, which stay off until each device's owner shares them. Without the profile, leave `VICTORIALOGS_URL` unset: a URL nothing answers fails each log request and storage job.
 
 ## Reverse Proxy
 

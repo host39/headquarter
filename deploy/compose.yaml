@@ -71,7 +71,7 @@ services:
     command:
       - -storageDataPath=/data
       - -retentionPeriod=90d
-      - -retention.maxDiskSpaceUsageBytes=${LOGS_MAX_MB:-1024}MiB
+      - -retention.maxDiskSpaceUsageBytes=${LOGS_STORE_MAX_MB:-2048}MiB
       - -memory.allowedPercent=20
       # The server deletes stopped-sharing sources and expired lines through delete tasks.
       - -delete.enable

@@ -283,12 +283,19 @@ impl LogStore for VictoriaLogs {
             .unwrap_or_default())
     }
 
-    async fn oldest(&self) -> DomainResult<Option<Timestamp>> {
-        let rows = self.select("* | stats min(_time) as oldest", None).await?;
+    async fn hourly_bytes(&self, device: Uuid) -> DomainResult<BTreeMap<Timestamp, u64>> {
+        let lines = format!(
+            "{} | stats by (_time:1h) sum_len(*) as bytes",
+            stream(device)
+        );
+        let rows = self.select(&lines, None).await?;
         Ok(rows
-            .first()
-            .and_then(|row| row.get("oldest")?.as_str().map(str::to_owned))
-            .and_then(|oldest| parse_rfc3339(&oldest)))
+            .iter()
+            .filter_map(|row| {
+                let hour = parse_rfc3339(row.get("_time")?.as_str()?)?;
+                Some((hour, row.get("bytes")?.as_str()?.parse().ok()?))
+            })
+            .collect())
     }
 }
 

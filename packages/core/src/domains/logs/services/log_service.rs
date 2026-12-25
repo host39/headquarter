@@ -7,10 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use crate::shared::time::utc_date;
 use headquarter_protocol::limits::{LOG_LINES, MAX_PATHS};
 use headquarter_protocol::{Level, Line, Logs, Source, logs};
-use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 use uuid::Uuid;
@@ -638,8 +636,10 @@ impl LogService {
         Ok(started)
     }
 
-    /// Keeps the log store under the size cap: while it is over and holds more than today, the
-    /// oldest stored day goes, one day per run. Returns whether it started a deletion.
+    /// Keeps the log store under the size cap: while it is over, the oldest lines of the device
+    /// that takes the most space go, and Activity says so. As many hours go as hold what the
+    /// store is over, counted in bytes, so that old lines of a few bytes cannot shield the rest.
+    /// Returns whether it started a deletion.
     pub async fn cap(&self) -> DomainResult<bool> {
         let Some(store) = &self.store else {
             return Ok(false);
@@ -654,32 +654,85 @@ impl LogService {
         {
             return Ok(false);
         }
-        if store.size().await? <= self.config.cap {
+        let excess = store.size().await?.saturating_sub(self.config.cap);
+        if excess == 0 {
             return Ok(false);
         }
-        let today = utc_date(self.clock.now());
-        let Some(oldest) = store.oldest().await? else {
+        let Some((disk, device)) = self.largest(store.as_ref()).await? else {
             return Ok(false);
         };
-        let day = utc_date(oldest);
-        if day >= today {
+        let hours = store.hourly_bytes(device).await?;
+        // The same share of the device's text as the excess is of what it takes on disk.
+        let total: u64 = hours.values().sum();
+        let share = u128::from(total) * u128::from(excess.min(disk));
+        let target = share.div_ceil(u128::from(disk.max(1)));
+        let mut freed = 0;
+        let Some(hour) = hours.iter().find_map(|(hour, bytes)| {
+            freed += u128::from(*bytes);
+            (freed >= target).then_some(*hour)
+        }) else {
             return Ok(false);
-        }
-        let before = day
-            .tomorrow()
-            .and_then(|next| next.to_zoned(TimeZone::UTC))
-            .map(|midnight| midnight.timestamp())
-            .map_err(|error| DomainError::internal("logs.cap.day", error))?;
+        };
+        let now = self.clock.now();
+        let before = hour + SignedDuration::from_hours(1);
         let task = store
             .delete(&LogFilter {
                 before: Some(before),
-                selectors: None,
+                selectors: Some(vec![LogSelector {
+                    device,
+                    keys: Vec::new(),
+                    name: None,
+                    except: Vec::new(),
+                }]),
             })
             .await?;
         if let Ok(mut capping) = self.capping.lock() {
             *capping = Some(task);
         }
+        let audit = Audit::new(
+            now,
+            None,
+            Some(device),
+            AuditAction::LogsCapped,
+            json!({ "before": before.to_string() }),
+        )
+        .hourly();
+        self.devices.note(&audit).await?;
         Ok(true)
+    }
+
+    /// The device whose stored lines take the most space, and how much. Archived devices count
+    /// too, since their lines stay until they expire.
+    async fn largest(&self, store: &dyn LogStore) -> DomainResult<Option<(u64, Uuid)>> {
+        let mut largest: Option<(u64, Uuid)> = None;
+        for archived in [false, true] {
+            let mut offset = 0;
+            loop {
+                let page = self
+                    .devices
+                    .list(DeviceQuery {
+                        owner: None,
+                        archived,
+                        page: PaginationOptions {
+                            limit: PAGE,
+                            offset,
+                        },
+                    })
+                    .await?;
+                let count = page.items.len();
+                for device in page.items {
+                    let size = store.device_size(device.id).await?;
+                    if size > largest.map_or(0, |(size, _)| size) {
+                        largest = Some((size, device.id));
+                    }
+                }
+                if count < PAGE as usize {
+                    break;
+                }
+                offset += PAGE;
+            }
+        }
+        Ok(largest)
     }
 
     async fn save(&self, next: Device, forget: &Forget, audit: Audit) -> DomainResult<Device> {
@@ -930,7 +983,11 @@ mod tests {
                         },
                         sent: 0,
                     },
-                    key: KeyHash([1; 32]),
+                    key: KeyHash({
+                        let mut key = [0; 32];
+                        key[..16].copy_from_slice(Uuid::now_v7().as_bytes());
+                        key
+                    }),
                     address: None,
                 })
                 .await
@@ -1588,29 +1645,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_size_cap_deletes_the_oldest_day_one_at_a_time() {
+    async fn the_size_cap_takes_from_the_device_that_uses_most() {
         let setup = setup();
-        let device = setup.device().await;
-        setup.share(&device, &[(FieldId::Journal, on())]).await;
-        let device = setup.reload(&device).await;
+        let quiet = setup.device().await;
+        let loud = setup.device().await;
+        for device in [&quiet, &loud] {
+            setup.share(device, &[(FieldId::Journal, on())]).await;
+        }
+        let (quiet, loud) = (setup.reload(&quiet).await, setup.reload(&loud).await);
         let now = setup.sent();
         let day = 86_400_000;
-        setup
-            .logs
-            .ingest(
-                &device,
-                batch(
-                    vec![
-                        line(now - 3 * day, Level::Info, Source::Journal, "three"),
-                        line(now - 2 * day, Level::Info, Source::Journal, "two"),
-                        line(now, Level::Info, Source::Journal, "today"),
-                    ],
-                    now,
-                ),
-                &AppTags::default(),
-            )
-            .await
-            .expect("ingest");
+        let hour = 3_600_000;
+        let journal = |time, message: &str| line(time, Level::Info, Source::Journal, message);
+        let older = batch(vec![journal(now - 3 * day, "old")], now);
+        let flood = batch(
+            vec![
+                journal(now - 2 * day, "a long line of the busy device"),
+                journal(now - 2 * hour, "a long line of the busy device"),
+                journal(now, "a long line of the busy device"),
+            ],
+            now,
+        );
+        for (device, lines) in [(&quiet, older), (&loud, flood)] {
+            setup
+                .logs
+                .ingest(device, lines, &AppTags::default())
+                .await
+                .expect("ingest");
+        }
         assert!(!setup.logs.cap().await.expect("cap"), "under the cap");
         setup.store.set_size(u64::MAX);
         assert!(setup.logs.cap().await.expect("cap"));
@@ -1619,10 +1681,17 @@ mod tests {
             "waits for the running deletion"
         );
         setup.store.finish();
-        assert_eq!(setup.store.lines().len(), 2);
-        assert!(setup.logs.cap().await.expect("cap"));
-        setup.store.finish();
-        assert!(!setup.logs.cap().await.expect("cap"), "today's lines stay");
-        assert_eq!(setup.store.lines().len(), 1);
+        // Over by far: everything of the busy device goes, today's flood with the old line.
+        let left = setup.store.lines();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].device, quiet.id);
+        let entries: Vec<_> = setup
+            .repository
+            .audit()
+            .into_iter()
+            .filter(|audit| audit.action == AuditAction::LogsCapped)
+            .collect();
+        assert_eq!(entries.len(), 1, "one entry for each device and hour");
+        assert_eq!(entries[0].device, Some(loud.id));
     }
 }

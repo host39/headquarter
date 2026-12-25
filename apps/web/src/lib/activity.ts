@@ -131,6 +131,7 @@ const SIMPLE: Record<string, string> = {
   "device.key-rotated": "Changed to the new device key",
   "device.key-conflict": "Device key used from two addresses",
   "device.policy-changed": "Changed the policy on the device",
+  "device.logs-capped": "Removed the oldest log lines, the log store was full",
   "hub-key.rotation-started": "Started changing the hub key",
   "hub-key.rotation-completed": "Changed to the new hub key",
   "hub-key.rotation-cancelled": "Cancelled changing the hub key",
