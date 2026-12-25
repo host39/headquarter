@@ -234,6 +234,7 @@ async fn world() -> World {
         releases: ReleaseService::new(repository, clock, Keys::builtin()),
         apps,
         polls: Arc::default(),
+        jobs: Default::default(),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");

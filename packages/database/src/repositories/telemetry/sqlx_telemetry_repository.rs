@@ -55,6 +55,37 @@ struct BucketRow {
     instance: String,
 }
 
+impl SqlxTelemetryRepository {
+    /// The rollups of one device's hours that received samples since `since`.
+    async fn roll_up_device(&self, since: Timestamp, device: Uuid) -> DomainResult<u64> {
+        let result = sqlx::query(
+            "WITH touched AS ( \
+               SELECT DISTINCT device_id, field, instance, \
+                 date_trunc('hour', sampled_at, 'UTC') AS hour \
+               FROM telemetry_samples WHERE received_at >= $1 AND device_id = $2) \
+             INSERT INTO telemetry_hourly \
+               (hour, minimum, maximum, average, samples, device_id, field, instance) \
+             SELECT touched.hour, min(s.value), max(s.value), avg(s.value), count(*), \
+               s.device_id, s.field, s.instance \
+             FROM touched JOIN telemetry_samples s \
+               ON s.device_id = touched.device_id AND s.field = touched.field \
+               AND s.instance = touched.instance \
+               AND s.sampled_at >= touched.hour \
+               AND s.sampled_at < touched.hour + INTERVAL '1 hour' \
+             GROUP BY touched.hour, s.device_id, s.field, s.instance \
+             ON CONFLICT (device_id, field, instance, hour) DO UPDATE SET \
+               minimum = EXCLUDED.minimum, maximum = EXCLUDED.maximum, \
+               average = EXCLUDED.average, samples = EXCLUDED.samples",
+        )
+        .bind(since.to_sqlx())
+        .bind(device)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("database.telemetry.roll-up.failed"))?;
+        Ok(result.rows_affected())
+    }
+}
+
 #[async_trait]
 impl TelemetryRepository for SqlxTelemetryRepository {
     async fn store(
@@ -345,30 +376,23 @@ impl TelemetryRepository for SqlxTelemetryRepository {
     }
 
     async fn roll_up(&self, since: Timestamp) -> DomainResult<u64> {
-        let result = sqlx::query(
-            "WITH touched AS ( \
-               SELECT DISTINCT device_id, field, instance, \
-                 date_trunc('hour', sampled_at, 'UTC') AS hour \
-               FROM telemetry_samples WHERE received_at >= $1) \
-             INSERT INTO telemetry_hourly \
-               (hour, minimum, maximum, average, samples, device_id, field, instance) \
-             SELECT touched.hour, min(s.value), max(s.value), avg(s.value), count(*), \
-               s.device_id, s.field, s.instance \
-             FROM touched JOIN telemetry_samples s \
-               ON s.device_id = touched.device_id AND s.field = touched.field \
-               AND s.instance = touched.instance \
-               AND s.sampled_at >= touched.hour \
-               AND s.sampled_at < touched.hour + INTERVAL '1 hour' \
-             GROUP BY touched.hour, s.device_id, s.field, s.instance \
-             ON CONFLICT (device_id, field, instance, hour) DO UPDATE SET \
-               minimum = EXCLUDED.minimum, maximum = EXCLUDED.maximum, \
-               average = EXCLUDED.average, samples = EXCLUDED.samples",
+        let devices: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT device_id FROM telemetry_samples WHERE received_at >= $1",
         )
         .bind(since.to_sqlx())
-        .execute(&self.pool)
+        .fetch_all(&self.pool)
         .await
         .map_err(failed("database.telemetry.roll-up.failed"))?;
-        Ok(result.rows_affected())
+        // Each device on its own: a failure for one leaves the history of the others current.
+        let mut written = 0;
+        let mut outcome = Ok(());
+        for device in devices {
+            match self.roll_up_device(since, device).await {
+                Ok(rows) => written += rows,
+                Err(error) => outcome = Err(error),
+            }
+        }
+        outcome.map(|()| written)
     }
 
     async fn expire(&self, now: Timestamp) -> DomainResult<u64> {

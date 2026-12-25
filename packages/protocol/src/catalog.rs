@@ -101,11 +101,11 @@ impl Class {
 pub enum Unit {
     /// 0 to 100.
     Percent,
-    /// Non-negative seconds.
+    /// Seconds from 0 to 1e11.
     Seconds,
-    /// Degrees Celsius.
+    /// Degrees Celsius from -273.15 to 10000.
     Celsius,
-    /// Load average: runnable tasks averaged over one minute, non-negative.
+    /// Load average: runnable tasks averaged over one minute, 0 to 1e6.
     Load,
 }
 

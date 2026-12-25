@@ -6,6 +6,7 @@ import { EnrollDialog } from "@web/components/Device/EnrollDialog";
 import { Menu, type MenuItem } from "@web/components/Menu/Menu";
 import { SearchDialog } from "@web/components/Search/SearchDialog";
 import { ShortcutsDialog } from "@web/components/Search/ShortcutsDialog";
+import { FailingJobs } from "@web/components/Shell/FailingJobs";
 import { Avatar, Logo } from "@web/components/Shell/Logo";
 import { type Opened, ShellContext } from "@web/components/Shell/ShellContext";
 import { IN_APP, thisPhoneLink } from "@web/lib/phone";
@@ -214,6 +215,7 @@ export const Shell: FC = () => {
             tabIndex={-1}
             className="mx-auto max-w-384 px-4 pt-3 pb-24 outline-none md:px-8 md:pt-6 md:pb-10"
           >
+            <FailingJobs administrator={administrator} />
             <Outlet />
           </main>
         </div>

@@ -123,6 +123,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         commands,
         apps: catalog,
         apps_file,
+        jobs: runs,
     } = context;
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
     let agents = agents(&config, tls, device_app).await?;
@@ -133,10 +134,10 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         "api.server.listening"
     );
 
-    let cleanup = tokio::spawn(purge(auth, devices));
-    let jobs = tokio::spawn(bootstrap::telemetry(telemetry));
-    let expiry = tokio::spawn(bootstrap::commands(commands));
-    let storage = tokio::spawn(bootstrap::logs(logs, catalog.clone()));
+    let cleanup = tokio::spawn(purge(auth, devices, runs.clone()));
+    let jobs = tokio::spawn(bootstrap::telemetry(telemetry, runs.clone()));
+    let expiry = tokio::spawn(bootstrap::commands(commands, runs.clone()));
+    let storage = tokio::spawn(bootstrap::logs(logs, catalog.clone(), runs));
     let health = tokio::spawn(apps::check(catalog.clone()));
     let watcher = apps_file.map(|(path, seen)| tokio::spawn(apps::watch(catalog, path, seen)));
     let served = serve_app(listener, app, Limits::default(), shutdown()).await;

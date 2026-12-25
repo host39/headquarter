@@ -9,6 +9,7 @@ use headquarter_middleware::RsAuth;
 use tokio::sync::Semaphore;
 
 use crate::config::AppConfig;
+use crate::helpers::jobs::Jobs;
 use crate::helpers::polls::Polls;
 
 /// Shared state handed to every handler via `State<AppState>`.
@@ -30,4 +31,6 @@ pub struct AppState {
     pub streams: Arc<Semaphore>,
     /// Held long polls of the device listener, woken when an administrator changes a device.
     pub polls: Arc<Polls>,
+    /// How the upkeep jobs did.
+    pub jobs: Arc<Jobs>,
 }

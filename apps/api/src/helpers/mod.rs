@@ -4,6 +4,7 @@ pub mod apps;
 pub mod bootstrap;
 pub mod certificate;
 pub mod hub_keys;
+pub mod jobs;
 pub mod limits;
 pub mod listener;
 pub mod polls;

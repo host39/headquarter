@@ -55,11 +55,19 @@ impl Value {
     }
 }
 
+/// Bounds of numbers without a natural limit, wide enough for any real device and narrow
+/// enough that sums and averages stay exact.
+const MOST_SECONDS: f64 = 1e11;
+const MOST_LOAD: f64 = 1e6;
+const COLDEST: f64 = -273.15;
+const HOTTEST: f64 = 1e4;
+
 fn number_in(unit: Unit, number: f64, name: &'static str) -> Result<(), Invalid> {
     let valid = match unit {
         Unit::Percent => (0.0..=100.0).contains(&number),
-        Unit::Seconds | Unit::Load => number.is_finite() && number >= 0.0,
-        Unit::Celsius => number.is_finite(),
+        Unit::Seconds => (0.0..=MOST_SECONDS).contains(&number),
+        Unit::Load => (0.0..=MOST_LOAD).contains(&number),
+        Unit::Celsius => (COLDEST..=HOTTEST).contains(&number),
     };
     if valid {
         Ok(())

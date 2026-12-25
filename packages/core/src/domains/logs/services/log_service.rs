@@ -19,7 +19,7 @@ use crate::domains::devices::{
     MAX_LOG_DAYS,
 };
 use crate::domains::logs::entities::{
-    AppLines, AppRetention, AppTags, DeviceLogs, HubLogs, LogFilter, LogMatch, LogQuery,
+    AppLines, AppRetention, AppTags, Deletion, DeviceLogs, HubLogs, LogFilter, LogMatch, LogQuery,
     LogSelector, LogStatus, LogTarget, LogsIngested, StoredLine,
 };
 use crate::domains::logs::repositories::{LogRepository, LogStore};
@@ -45,6 +45,9 @@ const STEPS: [u32; 15] = [
     2, 10, 30, 60, 120, 300, 600, 900, 1_800, 3_600, 7_200, 10_800, 21_600, 43_200, 86_400,
 ];
 const MAX_STEPS: i64 = 60;
+
+/// Most selectors in one deletion, so that one filter stays of a size the log store takes.
+const SELECTORS: usize = 64;
 
 /// Devices read per page.
 const PAGE: u32 = 500;
@@ -561,28 +564,45 @@ impl LogService {
         }
         let running = store.running().await?;
         let mut started = 0;
+        let mut failed = Ok(());
         for deletion in pending {
-            match &deletion.task {
-                Some(task) if running.contains(task) => {}
-                Some(_) => self.deletions.finished(deletion.id).await?,
-                None => {
-                    let task = store
-                        .delete(&LogFilter {
-                            before: None,
-                            selectors: Some(vec![LogSelector {
-                                device: deletion.device,
-                                keys: deletion.keys,
-                                name: None,
-                                except: Vec::new(),
-                            }]),
-                        })
-                        .await?;
-                    self.deletions.started(deletion.id, &task).await?;
-                    started += 1;
-                }
+            match self.proceed(store.as_ref(), &running, deletion).await {
+                Ok(true) => started += 1,
+                Ok(false) => {}
+                // The others still go; this one is tried again on the next run.
+                Err(error) => failed = Err(error),
             }
         }
-        Ok(started)
+        failed.map(|()| started)
+    }
+
+    /// Starts one recorded deletion, or clears it once the store finished it. Returns whether it
+    /// started one.
+    async fn proceed(
+        &self,
+        store: &dyn LogStore,
+        running: &BTreeSet<String>,
+        deletion: Deletion,
+    ) -> DomainResult<bool> {
+        match &deletion.task {
+            Some(task) if running.contains(task) => Ok(false),
+            Some(_) => self.deletions.finished(deletion.id).await.map(|()| false),
+            None => {
+                let task = store
+                    .delete(&LogFilter {
+                        before: None,
+                        selectors: Some(vec![LogSelector {
+                            device: deletion.device,
+                            keys: deletion.keys,
+                            name: None,
+                            except: Vec::new(),
+                        }]),
+                    })
+                    .await?;
+                self.deletions.started(deletion.id, &task).await?;
+                Ok(true)
+            }
+        }
     }
 
     /// Deletes lines past each source's retention: one deletion per distinct number of days in
@@ -621,19 +641,25 @@ impl LogService {
         }
         let now = self.clock.now();
         let mut started = 0;
+        let mut failed = Ok(());
         for (days, selectors) in groups {
             if days >= MAX_LOG_DAYS {
                 continue;
             }
-            store
-                .delete(&LogFilter {
-                    before: Some(now - SignedDuration::from_hours(24 * i64::from(days))),
-                    selectors: Some(selectors),
-                })
-                .await?;
-            started += 1;
+            let before = Some(now - SignedDuration::from_hours(24 * i64::from(days)));
+            for selectors in selectors.chunks(SELECTORS) {
+                let filter = LogFilter {
+                    before,
+                    selectors: Some(selectors.to_vec()),
+                };
+                match store.delete(&filter).await {
+                    Ok(_) => started += 1,
+                    // The other groups still expire.
+                    Err(error) => failed = Err(error),
+                }
+            }
         }
-        Ok(started)
+        failed.map(|()| started)
     }
 
     /// Keeps the log store under the size cap: while it is over, the oldest lines of the device
@@ -1557,6 +1583,10 @@ mod tests {
             )
             .await
             .expect("ingest");
+        // One group that cannot be deleted leaves the others to go.
+        setup.store.fail_delete();
+        assert!(setup.logs.expire(&[]).await.is_err());
+        assert_eq!(setup.store.deletions().len(), 1);
         assert_eq!(setup.logs.expire(&[]).await.expect("expire"), 2);
         setup.store.finish();
         let left: Vec<String> = setup
