@@ -31,6 +31,7 @@ use crate::config::Config;
 use crate::private::{self, bounded};
 #[cfg(unix)]
 use crate::process;
+use crate::system::end_of;
 use crate::system::platform;
 
 /// Largest request or health marker the updater reads from the spool.
@@ -476,6 +477,7 @@ impl Updater<'_> {
         remove(&self.paths.spool.join(HEALTHY));
         tracing::info!(version, "agent.update.installing");
         if let Err(reason) = self.installer.install(&self.install, &target) {
+            let reason = end_of(&reason, INSTALLER_BYTES);
             let back = self.rollback(&previous);
             return Err(format!("installing {version} failed: {reason}; {back}"));
         }
@@ -501,7 +503,10 @@ impl Updater<'_> {
     fn rollback(&mut self, previous: &Path) -> String {
         match self.installer.install(&self.install, previous) {
             Ok(()) => format!("rolled back to {VERSION}"),
-            Err(reason) => format!("the rollback to {VERSION} failed: {reason}"),
+            Err(reason) => format!(
+                "the rollback to {VERSION} failed: {}",
+                end_of(&reason, INSTALLER_BYTES)
+            ),
         }
     }
 
@@ -533,6 +538,9 @@ impl Updater<'_> {
         Ok((copy, manifest.version))
     }
 }
+
+/// Bytes of an installer's words kept in a reason: two of them and the rest fit a result.
+const INSTALLER_BYTES: usize = 80;
 
 /// Checks bytes against their manifest entry.
 fn check(artifact: &Artifact, bytes: &[u8]) -> Result<(), String> {
