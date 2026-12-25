@@ -41,6 +41,8 @@ const REASONS: Record<string, string> = {
   invalid: "The change is not valid",
   "owner.declined": "The owner declined it",
   "permission.removed": "The permission was removed",
+  "sender.removed": "Its sender is no longer an administrator",
+  withdrawn: "It was cancelled",
 };
 
 /** Why a change ended the way it did. The agent's own words stay as they are. */

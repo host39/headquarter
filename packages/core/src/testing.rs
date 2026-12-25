@@ -21,6 +21,7 @@ use crate::domains::logs::{
 };
 use crate::domains::releases::{Release, ReleaseRepository};
 use crate::domains::telemetry::{Bucket, Point, Reading, Series, Stored, TelemetryRepository};
+use crate::ports::accounts::{Account, Accounts};
 use crate::ports::clock::Clock;
 use crate::ports::hub_keys::{HubKeys, Pins};
 use crate::shared::errors::{BoxError, DomainResult};
@@ -744,14 +745,19 @@ impl CommandRepository for MemoryDevices {
         Ok(true)
     }
 
-    async fn send(&self, key: KeyHash, commands: &[Command]) -> DomainResult<Vec<Uuid>> {
+    async fn send(
+        &self,
+        key: KeyHash,
+        revision: i32,
+        commands: &[Command],
+    ) -> DomainResult<Vec<Uuid>> {
         let mut store = self.store();
         let mut sent = Vec::new();
         for command in commands {
             if store
                 .devices
                 .get(&command.device)
-                .is_none_or(|device| device.key != key)
+                .is_none_or(|device| device.key != key || device.revision != revision)
             {
                 continue;
             }
@@ -1040,5 +1046,53 @@ impl AppRepository for MemoryApps {
     async fn unpin(&self, account: Uuid, app: &str) -> DomainResult<()> {
         self.state().pins.remove(&(account, app.to_owned()));
         Ok(())
+    }
+}
+
+/// Accounts for tests: every id is an active administrator until [`MemoryAccounts::set`] or
+/// [`MemoryAccounts::remove`] says otherwise.
+#[derive(Default)]
+pub struct MemoryAccounts(Mutex<HashMap<Uuid, Option<Account>>>);
+
+impl MemoryAccounts {
+    /// The account is at `level` now; `None` disables it.
+    pub fn set(&self, id: Uuid, level: Option<Level>) {
+        let account = Account {
+            level,
+            ..Self::administrator(id)
+        };
+        self.0
+            .lock()
+            .expect("accounts lock")
+            .insert(id, Some(account));
+    }
+
+    /// The account is deleted.
+    pub fn remove(&self, id: Uuid) {
+        self.0.lock().expect("accounts lock").insert(id, None);
+    }
+
+    fn administrator(id: Uuid) -> Account {
+        Account {
+            id,
+            username: format!("account-{id}"),
+            level: Some(Level::Administrator),
+        }
+    }
+}
+
+#[async_trait]
+impl Accounts for MemoryAccounts {
+    async fn accounts(&self, ids: &[Uuid]) -> DomainResult<Vec<Account>> {
+        let accounts = self.0.lock().expect("accounts lock");
+        Ok(ids
+            .iter()
+            .filter_map(|id| {
+                accounts
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| Some(Self::administrator(*id)))
+            })
+            .collect())
     }
 }

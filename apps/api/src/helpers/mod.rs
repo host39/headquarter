@@ -1,3 +1,4 @@
+pub mod accounts;
 pub mod addresses;
 pub mod apps;
 pub mod bootstrap;

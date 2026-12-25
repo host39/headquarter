@@ -376,7 +376,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
-    use headquarter_core::testing::MemoryHubKeys;
+    use headquarter_core::testing::{MemoryAccounts, MemoryHubKeys};
     use headquarter_core::{
         BoxError, Caller, DeviceService, Enroll, FieldChange, History, Level, NewToken, Range,
         SharingUpdate, SystemClock, TelemetryService,
@@ -400,7 +400,12 @@ mod tests {
         let pool = create_pool(&DbConfig::parse(&Env::load())?);
         let devices = Arc::new(SqlxDeviceRepository::new(pool.clone()));
         let keys = Arc::new(MemoryHubKeys::new(KeyHash([3; 32])));
-        let service = DeviceService::new(devices.clone(), Arc::new(SystemClock), keys);
+        let service = DeviceService::new(
+            devices.clone(),
+            Arc::new(MemoryAccounts::default()),
+            Arc::new(SystemClock),
+            keys,
+        );
         let telemetry = TelemetryService::new(
             devices,
             Arc::new(SqlxTelemetryRepository::new(pool.clone())),

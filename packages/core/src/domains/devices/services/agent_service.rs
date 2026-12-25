@@ -18,6 +18,7 @@ use crate::domains::commands::{CommandService, withdraw};
 use crate::domains::devices::entities::{Audit, AuditAction, Device, DeviceState, cloned};
 use crate::domains::devices::repositories::{Announcement, DeviceRepository};
 use crate::domains::devices::services::device_service::changed;
+use crate::ports::accounts::Accounts;
 use crate::ports::clock::Clock;
 use crate::ports::hub_keys::HubKeys;
 use crate::shared::errors::{DomainError, DomainResult};
@@ -37,12 +38,13 @@ pub struct AgentService {
 impl AgentService {
     pub fn new(
         devices: Arc<dyn DeviceRepository>,
+        accounts: Arc<dyn Accounts>,
         clock: Arc<dyn Clock>,
         keys: Arc<dyn HubKeys>,
         wait: u32,
     ) -> Self {
         Self {
-            commands: CommandService::new(devices.clone(), clock.clone()),
+            commands: CommandService::new(devices.clone(), accounts, clock.clone()),
             devices,
             clock,
             keys,
@@ -368,7 +370,7 @@ mod tests {
     use super::*;
     use crate::domains::devices::services::device_service::{DeviceService, Enroll, NewToken};
     use crate::shared::types::{Caller, Level};
-    use crate::testing::{FixedClock, MemoryDevices, MemoryHubKeys};
+    use crate::testing::{FixedClock, MemoryAccounts, MemoryDevices, MemoryHubKeys};
 
     const PIN: KeyHash = KeyHash([3; 32]);
 
@@ -386,8 +388,19 @@ mod tests {
         let clock = Arc::new(FixedClock::new());
         let keys = Arc::new(MemoryHubKeys::new(PIN));
         Setup {
-            agent: AgentService::new(repository.clone(), clock.clone(), keys.clone(), 45),
-            admin_service: DeviceService::new(repository.clone(), clock.clone(), keys.clone()),
+            agent: AgentService::new(
+                repository.clone(),
+                Arc::new(MemoryAccounts::default()),
+                clock.clone(),
+                keys.clone(),
+                45,
+            ),
+            admin_service: DeviceService::new(
+                repository.clone(),
+                Arc::new(MemoryAccounts::default()),
+                clock.clone(),
+                keys.clone(),
+            ),
             repository,
             clock,
             keys,

@@ -429,7 +429,9 @@ mod tests {
     use axum::http::{HeaderMap, Request, StatusCode};
     use flate2::Compression;
     use flate2::write::GzEncoder;
-    use headquarter_core::testing::{FixedClock, MemoryApps, MemoryDevices, MemoryLogs};
+    use headquarter_core::testing::{
+        FixedClock, MemoryAccounts, MemoryApps, MemoryDevices, MemoryLogs,
+    };
     use headquarter_core::{
         AgentService, AppService, Caller, DeviceService, HubKeys, Level, LogConfig, LogService,
         NewToken, TelemetryService,
@@ -490,9 +492,20 @@ mod tests {
         );
         let repository = Arc::new(MemoryDevices::default());
         let clock = Arc::new(FixedClock::new());
-        let devices = DeviceService::new(repository.clone(), clock.clone(), keys.clone());
+        let devices = DeviceService::new(
+            repository.clone(),
+            Arc::new(MemoryAccounts::default()),
+            clock.clone(),
+            keys.clone(),
+        );
         // A one second wait keeps idle polls short.
-        let agent = AgentService::new(repository.clone(), clock.clone(), keys.clone(), 1);
+        let agent = AgentService::new(
+            repository.clone(),
+            Arc::new(MemoryAccounts::default()),
+            clock.clone(),
+            keys.clone(),
+            1,
+        );
         let telemetry =
             TelemetryService::new(repository.clone(), repository.clone(), clock.clone(), 1);
         let releases = ReleaseService::new(repository.clone(), clock.clone(), Keys::builtin());

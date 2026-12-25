@@ -35,8 +35,14 @@ pub trait CommandRepository: Send + Sync {
         audit: &Audit,
     ) -> DomainResult<bool>;
     /// Stores `commands`, each now sent, where the stored one is still queued; returns the ids
-    /// stored, so each command is handed out once.
-    async fn send(&self, key: KeyHash, commands: &[Command]) -> DomainResult<Vec<Uuid>>;
+    /// stored, so each command is handed out once. Stores none when the device no longer holds
+    /// `key` or moved on from `revision`, under which the commands were judged.
+    async fn send(
+        &self,
+        key: KeyHash,
+        revision: i32,
+        commands: &[Command],
+    ) -> DomainResult<Vec<Uuid>>;
     /// Waiting and sent commands whose time ran out before `now`, oldest first, at most `limit`.
     async fn overdue(&self, now: Timestamp, limit: usize) -> DomainResult<Vec<Command>>;
 }

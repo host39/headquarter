@@ -12,7 +12,7 @@ use crate::domains::devices::{Audit, AuditAction, Device};
 use crate::shared::errors::{DomainError, DomainResult};
 
 /// How long a command waits to be sent, or for the owner's approval, before it expires.
-pub const WAIT: SignedDuration = SignedDuration::from_hours(24);
+pub const WAIT: SignedDuration = SignedDuration::from_hours(1);
 
 /// How long the hub waits for the result of a sent command before it shows No Result.
 pub const RESULT_WAIT: SignedDuration = SignedDuration::from_mins(15);
@@ -22,6 +22,12 @@ pub const DECLINED: &str = "owner.declined";
 
 /// The reason of a waiting command whose capability is no longer allowed.
 pub const PERMISSION_REMOVED: &str = "permission.removed";
+
+/// The reason of a command whose sender is no longer an administrator.
+pub const SENDER_REMOVED: &str = "sender.removed";
+
+/// The reason of a waiting command an administrator or the owner cancelled.
+pub const WITHDRAWN: &str = "withdrawn";
 
 /// Where a command is. Applied, Failed, Refused, Expired and Cancelled are final; No Result
 /// still takes a late result.
@@ -124,7 +130,7 @@ impl Command {
         };
         if let Err(refusal) = device.permit(command.capability()) {
             command = command.refuse(refusal, now);
-        } else if device.ask && device.owner != Some(requested_by) {
+        } else if command.needs_owner(device) {
             command.state = CommandState::AwaitingOwner;
         }
         command
@@ -132,6 +138,37 @@ impl Command {
 
     pub fn capability(&self) -> CapabilityId {
         self.action.capability()
+    }
+
+    /// Whether the owner still has to approve it: they asked to approve each change, and they
+    /// neither sent nor approved this one.
+    pub(crate) fn needs_owner(&self, device: &Device) -> bool {
+        device.ask
+            && device.owner != Some(self.requested_by)
+            && (self.approved_by.is_none() || self.approved_by != device.owner)
+    }
+
+    /// Whether the time to send or approve it has passed.
+    pub(crate) fn overdue(&self, now: Timestamp) -> bool {
+        self.expires_at.is_some_and(|at| at <= now)
+    }
+
+    /// Back to waiting for the owner, who turned on Ask Me after it was queued. They get the
+    /// whole time to answer.
+    pub(crate) fn hold(self, now: Timestamp) -> Self {
+        Self {
+            state: CommandState::AwaitingOwner,
+            expires_at: Some(now + WAIT),
+            ..self
+        }
+    }
+
+    pub(crate) fn drop_sender(self, now: Timestamp) -> Self {
+        self.end(CommandState::Refused, Some(SENDER_REMOVED.to_owned()), now)
+    }
+
+    pub(crate) fn withdraw(self, now: Timestamp) -> Self {
+        self.end(CommandState::Cancelled, Some(WITHDRAWN.to_owned()), now)
     }
 
     /// The owner approved it: queued, unless the device no longer permits it.

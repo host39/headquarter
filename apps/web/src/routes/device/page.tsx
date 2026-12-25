@@ -19,7 +19,7 @@ import { LogsTab } from "@web/components/Device/LogsTab";
 import { PermissionsTab } from "@web/components/Device/PermissionsTab";
 import { Dns, HostEntries, Reported, StaticRoutes } from "@web/components/Device/RouterTabs";
 import { StatusPill } from "@web/components/Device/StatusPill";
-import { AnswerChange } from "@web/components/Home/AttentionCard";
+import { AnswerChange, CancelChange } from "@web/components/Home/AttentionCard";
 import { BackLink } from "@web/components/Layout/PageHeader";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { Pill } from "@web/components/Pill";
@@ -207,19 +207,29 @@ const DeviceFacts: FC<{ device: DeviceDto }> = ({ device }) => {
   );
 };
 
-/** Changes that wait for this person, who owns the device. */
+/** Changes not sent yet: the owner answers the ones that ask, anyone else here may cancel. */
 const WaitingChanges: FC<{ device: DeviceDto }> = ({ device }) => {
+  const owner = useUser().id === device.ownerId;
   const waiting = (useCommands(device.id).data ?? []).filter(
-    ({ state }) => state === "awaitingOwner"
+    ({ state }) => state === "awaitingOwner" || state === "queued"
   );
-  return waiting.map(({ id, capability, arguments: input }) => (
+  return waiting.map(({ id, state, capability, arguments: input }) => (
     <section
       key={id}
       className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-accent-tint px-4 py-3"
     >
-      <p className="min-w-48 flex-1 font-medium">{changeText(capability, input)}</p>
+      <p className="min-w-48 flex-1 font-medium">
+        {changeText(capability, input)}
+        <span className="block text-[13px] font-normal text-muted">
+          {state === "queued" ? "Waiting for the device" : "Waiting for the owner"}
+        </span>
+      </p>
       <div className="flex gap-2 max-md:w-full">
-        <AnswerChange command={id} />
+        {owner && state === "awaitingOwner" ? (
+          <AnswerChange command={id} />
+        ) : (
+          <CancelChange command={id} />
+        )}
       </div>
     </section>
   ));
@@ -258,7 +268,7 @@ const DeviceScreen: FC<DeviceScreenProps> = ({ device, tab, tabs }) => {
       />
       {readable ? (
         <>
-          {device.ownerId === user.id && <WaitingChanges device={device} />}
+          {(administrator || device.ownerId === user.id) && <WaitingChanges device={device} />}
           <TabBar device={device} tabs={tabs} />
           <tab.Content device={device} report={report} />
         </>

@@ -40,7 +40,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Identity {
             .map_err(|error| HttpError::Auth(Box::new(error)))?;
         Ok(Self(user.map_or(Caller::Guest, |user| Caller::Account {
             id: user.user_id.as_uuid(),
-            level: level(user.role),
+            level: level_of(user.role),
         })))
     }
 }
@@ -77,12 +77,13 @@ impl Session {
             })?;
         Ok(Caller::Account {
             id: principal.user_id.as_uuid(),
-            level: level(principal.role),
+            level: level_of(principal.role),
         })
     }
 }
 
-fn level(role: Role) -> Level {
+/// The access level of an RSAuth role.
+pub fn level_of(role: Role) -> Level {
     match role {
         Role::Administrator => Level::Administrator,
         Role::Manager => Level::Manager,
@@ -323,9 +324,9 @@ mod tests {
 
     #[test]
     fn maps_every_role_to_its_level() {
-        assert_eq!(level(Role::User), Level::User);
-        assert_eq!(level(Role::Manager), Level::Manager);
-        assert_eq!(level(Role::Administrator), Level::Administrator);
+        assert_eq!(level_of(Role::User), Level::User);
+        assert_eq!(level_of(Role::Manager), Level::Manager);
+        assert_eq!(level_of(Role::Administrator), Level::Administrator);
     }
 
     #[test]
