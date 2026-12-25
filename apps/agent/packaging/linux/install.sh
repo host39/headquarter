@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs the agent from this release tarball on a Linux system with systemd (#13, ADR-012):
-# the binary in /usr/local/bin, the units (the agent and its updater, #31), user and directory
+# the binary in /usr/local/bin, the units (the agent, its updater, #31, and the disk health check, #167), user and directory
 # entries under /usr/local/lib.
 # `./install.sh --uninstall` removes them again and keeps the config and the device identity.
 set -eu
@@ -17,9 +17,11 @@ units=/usr/local/lib/systemd/system
 }
 
 if [ "${1-}" = --uninstall ]; then
-  systemctl disable --now headquarter-agent.service headquarter-agent-update.path 2>/dev/null || true
+  systemctl disable --now headquarter-agent.service headquarter-agent-update.path \
+    headquarter-agent-smart.timer 2>/dev/null || true
   rm -f /usr/local/bin/headquarter-agent "$units/headquarter-agent.service" \
     "$units/headquarter-agent-update.service" "$units/headquarter-agent-update.path" \
+    "$units/headquarter-agent-smart.service" "$units/headquarter-agent-smart.timer" \
     /usr/local/lib/sysusers.d/headquarter-agent.conf /usr/local/lib/tmpfiles.d/headquarter-agent.conf
   systemctl daemon-reload
   echo "Removed. /etc/headquarter-agent and /var/lib/headquarter-agent are kept."
@@ -30,11 +32,12 @@ install -D -m 0755 "$here/headquarter-agent" /usr/local/bin/headquarter-agent
 install -D -m 0644 "$here/sysusers.conf" /usr/local/lib/sysusers.d/headquarter-agent.conf
 install -D -m 0644 "$here/tmpfiles.conf" /usr/local/lib/tmpfiles.d/headquarter-agent.conf
 install -d -m 0755 "$units"
-for unit in headquarter-agent.service headquarter-agent-update.service; do
+for unit in headquarter-agent.service headquarter-agent-update.service \
+  headquarter-agent-smart.service; do
   sed 's|^ExecStart=/usr/bin/|ExecStart=/usr/local/bin/|' "$here/$unit" > "$units/$unit"
   chmod 0644 "$units/$unit"
 done
-install -m 0644 "$here/headquarter-agent-update.path" "$units/headquarter-agent-update.path"
+install -m 0644 "$here/headquarter-agent-update.path" "$here/headquarter-agent-smart.timer" "$units/"
 systemd-sysusers headquarter-agent.conf
 systemd-tmpfiles --create headquarter-agent.conf
 systemctl daemon-reload

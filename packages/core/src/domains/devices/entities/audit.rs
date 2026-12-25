@@ -64,10 +64,15 @@ pub enum AuditAction {
     /// The log store reached its size cap, and the hub removed the oldest lines of this device,
     /// which used the most; `details.before` is the time up to which they went.
     LogsCapped,
+    /// An administrator held back alert messages; `details` has the rule, if only one, and the
+    /// minutes.
+    AlertsSilenced,
+    /// An administrator ended a silence early.
+    SilenceEnded,
 }
 
 impl AuditAction {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 36] = [
         Self::TokenCreated,
         Self::TokenCancelled,
         Self::DeviceEnrolled,
@@ -102,6 +107,8 @@ impl AuditAction {
         Self::LogPathRemoved,
         Self::AppAccessChanged,
         Self::LogsCapped,
+        Self::AlertsSilenced,
+        Self::SilenceEnded,
     ];
 
     pub fn parse(id: &str) -> Option<Self> {
@@ -144,6 +151,8 @@ impl AuditAction {
             Self::LogPathRemoved => "device.log-path-removed",
             Self::AppAccessChanged => "app.access-changed",
             Self::LogsCapped => "device.logs-capped",
+            Self::AlertsSilenced => "alerts.silenced",
+            Self::SilenceEnded => "alerts.silence-ended",
         }
     }
 }

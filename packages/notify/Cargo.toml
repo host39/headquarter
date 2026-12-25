@@ -1,0 +1,38 @@
+[package]
+name = "headquarter-notify"
+description = "The channels that bring alerts to people: push through an ntfy server, and email over SMTP."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+bytes = { workspace = true }
+headquarter-core = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-rustls = { workspace = true, features = ["http1", "tls12"] }
+hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
+# SMTP over TLS (`smtps://`) or STARTTLS (`tls=required`), rustls on aws-lc-rs and Mozilla's roots.
+lettre = { workspace = true, features = [
+  "aws-lc-rs",
+  "builder",
+  "hostname",
+  "smtp-transport",
+  "tokio1-rustls",
+  "webpki-roots",
+] }
+rustls = { workspace = true, features = ["tls12"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+webpki-roots = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util"] }
+
+[lints]
+workspace = true

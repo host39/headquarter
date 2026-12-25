@@ -1,7 +1,9 @@
 // The Activity log in words: what was done, how it ended, and why.
 
 import type { ActivityDto, CommandState } from "@headquarter/contracts";
+import { ruleName } from "@web/lib/alerts";
 import { fieldName } from "@web/lib/fields";
+import { duration } from "@web/lib/time";
 import { z } from "zod";
 
 export type Outcome = CommandState | "done" | "policy";
@@ -107,6 +109,8 @@ const detailsSchema = z
     name: z.string(),
     pattern: z.string(),
     app: z.string(),
+    rule: z.string().nullable(),
+    minutes: z.number(),
     from: z.json(),
     to: z.json(),
     shared: z.union([z.array(z.string()), z.boolean()]),
@@ -150,6 +154,8 @@ function sharingText({ shared, unshared, enabled, disabled }: Details): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+const alertsOf = ({ rule }: Details) => (rule ? `${ruleName(rule)} alerts` : "every alert");
+
 function actionText(action: string, details: Details, person: (id: unknown) => string): string {
   if (details.capability) return changeText(details.capability, details.arguments);
   switch (action) {
@@ -169,6 +175,10 @@ function actionText(action: string, details: Details, person: (id: unknown) => s
       return `Removed log file ${details.pattern}`;
     case "app.access-changed":
       return `Access to ${details.app} changed from ${details.from} to ${details.to}`;
+    case "alerts.silenced":
+      return `Silenced ${alertsOf(details)} for ${duration((details.minutes ?? 0) * 60)}`;
+    case "alerts.silence-ended":
+      return `Ended the silence of ${alertsOf(details)}`;
     default:
       return SIMPLE[action] ?? action;
   }

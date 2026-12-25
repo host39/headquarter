@@ -31,7 +31,7 @@ classify() (
         esac ;;
       apps/agent/*|apps/agent-android/*|packages/os/*|packages/protocol/*) rust=true agent=true ;;
       apps/api/*|apps/mcp/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*|\
-      packages/victorialogs/*)
+      packages/notify/*|packages/victorialogs/*)
         rust=true ;;
       scripts/agent-*) agent=true ;;
       deploy/*|scripts/deploy-check.sh) rust=true image=true ;;

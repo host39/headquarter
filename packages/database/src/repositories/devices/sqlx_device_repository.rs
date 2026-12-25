@@ -415,12 +415,15 @@ async fn delete_forgotten(
         delete_logs(tx, device.id, &forget.logs, device.updated_at, key).await?;
     }
     if !forget.fields.is_empty() {
-        sqlx::query("DELETE FROM telemetry_latest WHERE device_id = $1 AND field = ANY($2)")
-            .bind(device.id)
-            .bind(ids(&forget.fields))
-            .execute(&mut **tx)
-            .await
-            .map_err(failed(key))?;
+        for table in ["telemetry_latest", "alerts"] {
+            let sql = format!("DELETE FROM {table} WHERE device_id = $1 AND field = ANY($2)");
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(device.id)
+                .bind(ids(&forget.fields))
+                .execute(&mut **tx)
+                .await
+                .map_err(failed(key))?;
+        }
     }
     let mut history = forget.fields.clone();
     history.extend(forget.history.iter().copied());

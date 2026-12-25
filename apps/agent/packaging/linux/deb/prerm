@@ -2,5 +2,6 @@
 # Stops and disables the agent when the package is removed (not on upgrade).
 set -e
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-  systemctl disable --now headquarter-agent.service headquarter-agent-update.path || true
+  systemctl disable --now headquarter-agent.service headquarter-agent-update.path \
+    headquarter-agent-smart.timer || true
 fi

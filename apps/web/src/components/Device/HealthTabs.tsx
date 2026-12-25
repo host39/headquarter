@@ -22,12 +22,14 @@ import {
   asRows,
   asText,
   degrees,
+  diskHealth,
   field,
   fieldName,
   host,
   interfaces,
   missing,
   percent,
+  type Row,
   valueText,
 } from "@web/lib/fields";
 import { count } from "@web/lib/text";
@@ -45,7 +47,7 @@ const NETWORKS: Record<string, string> = {
 /** How the numbers of a field read, and where its axis ends. */
 function scale(id: string, highest: number): { format: (value: number) => string; max: number } {
   if (id === "health.temperature") return { format: degrees, max: Math.max(100, ceiling(highest)) };
-  if (id === "health.load") {
+  if (id === "health.load" || id === "health.load5") {
     return { format: (value) => String(Number(value.toFixed(2))), max: ceiling(highest) };
   }
   return { format: percent, max: 100 };
@@ -181,6 +183,7 @@ const HealthCard: FC<{ report: TelemetryDto | undefined }> = ({ report }) => {
   };
   const temperature = field(report, "health.temperature");
   const sensors = asGauges(temperature?.value);
+  const disks = asRows(field(report, "health.smart")?.value);
   const containers = asRows(field(report, "containers.list")?.value);
   const running = containers.filter(({ state }) => state === "running").length;
   return (
@@ -194,6 +197,14 @@ const HealthCard: FC<{ report: TelemetryDto | undefined }> = ({ report }) => {
               {degrees(value)}
             </Fact>
           ))}
+      {line("health.swap")}
+      {disks.length === 0
+        ? line("health.smart")
+        : disks.map((disk) => (
+            <Fact key={disk.disk} name={`Disk ${disk.disk}`}>
+              {diskHealth(disk)}
+            </Fact>
+          ))}
       {line("health.battery")}
       {line("device.lock")}
       {containers.length > 0 && (
@@ -201,6 +212,7 @@ const HealthCard: FC<{ report: TelemetryDto | undefined }> = ({ report }) => {
           {containers.length}, {running} Running
         </Fact>
       )}
+      {line("services.list")}
     </Card>
   );
 };
@@ -279,11 +291,13 @@ export const HistoryTab: FC<TabProps> = ({ device, report }) => {
 export const ContainersTab: FC<TabProps> = ({ report }) => {
   const entry = field(report, "containers.list");
   const rows = asRows(entry?.value).toSorted((a, b) => (a.name ?? "").localeCompare(b.name ?? ""));
-  const state = (value = "") => (
-    <Pill tone={value === "running" ? "up" : "neutral"}>
-      {value.charAt(0).toUpperCase() + value.slice(1)}
-    </Pill>
-  );
+  const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+  const state = ({ state: value = "", health }: Row) =>
+    value === "running" && health && health !== "healthy" ? (
+      <Pill tone="degraded">{capital(health)}</Pill>
+    ) : (
+      <Pill tone={value === "running" ? "up" : "neutral"}>{capital(value)}</Pill>
+    );
   return (
     <Card title="Containers" note={count(rows.length, "container")}>
       {rows.length === 0 ? (
@@ -299,7 +313,7 @@ export const ContainersTab: FC<TabProps> = ({ report }) => {
               label: "Name",
               cell: ({ name }) => <span className="text-sm font-medium">{name}</span>,
             },
-            { label: "State", cell: (row) => state(row.state) },
+            { label: "State", cell: state },
             {
               label: "Image",
               className: "font-mono break-all text-muted",
@@ -308,13 +322,13 @@ export const ContainersTab: FC<TabProps> = ({ report }) => {
             { label: "Engine", cell: ({ engine }) => (engine === "podman" ? "Podman" : "Docker") },
             { label: "Restarts", cell: ({ restarts }) => restarts || "0" },
           ]}
-          card={({ name, image, state: value }) => (
+          card={(row) => (
             <div className="flex items-center gap-3">
               <div className="min-w-0 flex-1">
-                <p className="font-medium">{name}</p>
-                <p className="text-[13px] break-all text-muted">{image}</p>
+                <p className="font-medium">{row.name}</p>
+                <p className="text-[13px] break-all text-muted">{row.image}</p>
               </div>
-              {state(value)}
+              {state(row)}
             </div>
           )}
         />

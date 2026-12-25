@@ -28,6 +28,10 @@ pub mod names;
 pub mod network;
 #[cfg(all(target_os = "linux", feature = "router"))]
 pub mod router;
+#[cfg(all(target_os = "linux", feature = "services"))]
+pub mod services;
+#[cfg(all(target_os = "linux", feature = "services"))]
+pub mod smart;
 #[cfg(all(target_os = "linux", feature = "network"))]
 pub mod tailnet;
 #[cfg(windows)]
@@ -250,6 +254,7 @@ impl Modules {
                 feature = "network",
                 feature = "apps",
                 feature = "containers",
+                feature = "services",
                 feature = "router",
                 feature = "logs"
             )),
@@ -289,6 +294,16 @@ impl Modules {
                 std::path::Path::new("/"),
                 config.containers.as_deref(),
             )));
+        #[cfg(feature = "services")]
+        {
+            let root = std::path::Path::new("/");
+            modules
+                .collectors
+                .push(Box::new(crate::modules::services::Services::new(root)));
+            modules
+                .collectors
+                .push(Box::new(crate::modules::smart::Smart::new(root)));
+        }
         #[cfg(feature = "router")]
         modules
             .collectors

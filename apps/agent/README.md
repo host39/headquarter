@@ -11,6 +11,7 @@ headquarter-agent [--config <path>] status
 headquarter-agent [--config <path>] sample
 headquarter-agent [--config <path>] apply <capability> <arguments>
 headquarter-agent [--config <path>] update-apply
+headquarter-agent smart                          # Linux
 headquarter-agent --version
 headquarter-agent install [--hub <host:port>]    # Windows
 headquarter-agent uninstall                      # Windows
@@ -22,6 +23,7 @@ headquarter-agent uninstall                      # Windows
 - `sample` prints, as JSON, what the collectors read on this machine within the device policy, and the allowed fields it has no source for. It does not contact the hub and needs no enrollment, so a device owner can see what the agent would share before enrolling. The owner policy on the hub can narrow it further.
 - `apply` runs one change on this machine the way a command from the hub runs, within the device policy (the owner policy lives on the hub), and prints the outcome as JSON: `{"outcome":"applied"}`, `{"outcome":"failed","reason":"..."}` or `{"outcome":"refused","reason":"policy.device_off"}`. It exits with 1 unless the change was applied. The arguments are the command's JSON, for example `headquarter-agent apply hosts.entries '{"op": "put", "name": "tv.lan", "address": "192.168.1.40"}'`. It is for trying a capability on a device by hand and for the OpenWrt package check.
 - `update-apply` is the updater (see Updates). The update unit runs it as root; it prints the outcome as JSON, or that no update was requested.
+- `smart` asks the disks for their health (see Disk Health). Its timer runs it as root.
 - `install` and `uninstall` put the program and its services in place on Windows and take the services away (see Windows). The service manager starts `service` and `update-service`.
 
 The config path defaults to `/etc/headquarter-agent/config.json`, to `/etc/config/headquarter-agent` on OpenWrt (see OpenWrt Package) and to `C:\ProgramData\headquarter-agent\config.json` on Windows. Logs go to standard error as `LEVEL key field=value` lines; systemd and procd add the time. The Windows services write to a file, and so does the agent on macOS with `--log-file <path>` before the command. Secrets (the token secret, private keys) are never logged.
@@ -100,20 +102,22 @@ A module implements `Collector` (reads catalog fields), `Tail` (reads new log li
 | Feature | Module | Fields or capabilities |
 | --- | --- | --- |
 | `device` (default) | `modules::device` | `device.hostname`, `device.kernel`, `device.uptime` from `/proc`; `device.os` from `/etc/os-release`; `device.model` from the device tree, else DMI (placeholder strings such as "To Be Filled By O.E.M." are ignored) |
-| `health` (default) | `modules::health` | `health.cpu` (busy share of `/proc/stat` since the last sample), `health.memory` (`MemTotal` less `MemAvailable`), `health.load`, `health.disk` (per mount point of local filesystems, first mount of each source, `statvfs` through rustix), `health.temperature` (hwmon inputs keyed by sensor and label, else thermal zones), `health.battery` (system batteries only, averaged) |
+| `health` (default) | `modules::health` | `health.cpu` (busy share of `/proc/stat` since the last sample), `health.memory` (`MemTotal` less `MemAvailable`), `health.swap`, `health.load`, `health.load5`, `health.disk` and `health.inodes` (per mount point of local filesystems, first mount of each source, `statvfs` through rustix), `health.temperature` (hwmon inputs keyed by sensor and label, else thermal zones), `health.battery` (system batteries only, averaged) |
 | `network` (default) | `modules::network`, `netlink` | `net.addresses` (one rtnetlink address dump; kind `wireguard`, `tailscale` or `local`; loopback and IPv6 link-local left out), `net.dns` (`/etc/resolv.conf`, or the upstream servers of systemd-resolved or OpenWrt's dnsmasq when it lists only local resolvers); `modules::tailnet`: `net.tailnet` (see ZTNET Network Status) |
 | `apps` (default) | `modules::apps` | `apps.host39`: installed packages in the dpkg or apk database whose homepage is under `github.com/host39/` |
-| `containers` (default) | `modules::containers` | Linux only: `containers.list`, one row per container of every engine: `engine` (`docker` or `podman`), `name`, `image`, `state` (`running`, `exited`, `restarting` and so on), `restarts` and `app` (see Containers) |
+| `containers` (default) | `modules::containers` | Linux only: `containers.list`, one row per container of every engine: `engine` (`docker` or `podman`), `name`, `image`, `state` (`running`, `exited`, `restarting` and so on), `health` (`healthy`, `unhealthy` or `starting`, for one with a health check), `restarts` and `app` (see Containers) |
+| `services` (default) | `modules::services` | Linux with systemd only: `services.list`, one row per service that failed or that systemd restarted: `name`, `state`, `restarts`. A job run by a timer is a service too, and is listed as failed until it runs well. A plain cron job is not seen |
+| `health` (default) | `modules::smart` | Linux only: `health.smart`, one row per disk (see Disk Health) |
 | `logs` (default) | `modules::journal`, `modules::logread`, `modules::files`, `modules::containers` | Log sources (see Logs): `logs.journal` (Linux), `logs.logread` (OpenWrt), `logs.docker` and `logs.podman` (Linux, with `containers`), and files at the paths of the policy |
 | `router` (default) | `modules::router`, `uci`, `wireguard` | OpenWrt only: `router.leases` (dnsmasq's lease file and odhcpd's, at the `leasefile` their UCI sections name; one row per address with MAC and hostname), `router.hosts` (`host` and `domain` sections of `/etc/config/dhcp` with a name and an address), `router.routes` (the main table from `/proc/net/route` and `/proc/net/ipv6_route`; rejected, local, loopback, link-local and multicast routes left out), `router.peers` (each WireGuard interface's peers over generic netlink: public key, endpoint, last handshake in Unix seconds; private and preshared keys are never parsed, and the buffer is zeroed), `router.firewall` (each zone's input, output and forward policy from `/etc/config/firewall`); the capabilities `dns.servers`, `hosts.entries` and `routes.static` (`modules::changes`, see OpenWrt Changes), and `tailnet.refresh` where ZTNET is installed (`modules::names`) |
 
 On Windows `modules::windows` and on macOS `modules::macos` read the fields of `device`, `health`, `network` and `apps` through [`headquarter-os`](../../packages/os) (see Windows and macOS Package). Log files work on macOS as on Linux; the other log sources do not exist there.
 
-The Linux and OpenWrt collectors start no process and read under a root directory (`/` in the binary, a fixture tree under `fixtures/` in tests). Disk use covers ext2/3/4, xfs, btrfs, zfs, f2fs, vfat, exFAT, NTFS, jffs2 and ubifs; tmpfs, squashfs, overlays and network filesystems are left out, so a hung NFS mount cannot block the agent's thread. Temperatures outside -60 to 200 °C come from absent sensors and are dropped.
+The Linux and OpenWrt collectors start no process, except `systemctl show` for `services.list`, and read under a root directory (`/` in the binary, a fixture tree under `fixtures/` in tests). Disk use covers ext2/3/4, xfs, btrfs, zfs, f2fs, vfat, exFAT, NTFS, jffs2 and ubifs; tmpfs, squashfs, overlays and network filesystems are left out, so a hung NFS mount cannot block the agent's thread. Temperatures outside -60 to 200 °C come from absent sensors and are dropped.
 
 **Unavailable, not guessed.** At start each collector reports the fields this machine has no source for: no system battery (peripheral batteries with scope `Device` do not count), no sensors, no `MemAvailable` (kernels before 3.14), no os-release, no model, no resolv.conf, no package database. They go to the hub in the device policy's `unavailable` list and show as Unavailable there; the owner cannot switch them on. A value that cannot be read at one moment (no CPU time passed, a file briefly missing) is left out of that sample, and the hub marks the old value stale. Packages for #13 and #14 must set their homepage to `https://github.com/host39/<repository>` to be listed under `apps.host39`.
 
-UCI files are read as committed under `/etc/config`, never through a `uci` or `ubus` process; uncommitted changes in `/tmp/.uci` are not seen. The issue's planning note said WireGuard through ubus; the kernel's generic netlink family is what `wg show` itself asks, needs no rpcd plugin, and keeps the rule that collectors start no process. `agent.update` (#31) has its own module; containers are read over the engine's API (below).
+UCI files are read as committed under `/etc/config`, never through a `uci` or `ubus` process; uncommitted changes in `/tmp/.uci` are not seen. The issue's planning note said WireGuard through ubus; the kernel's generic netlink family is what `wg show` itself asks, needs no rpcd plugin, and starts no process. `agent.update` (#31) has its own module; containers are read over the engine's API (below).
 
 ### ZTNET Network Status
 
@@ -125,13 +129,30 @@ When ZTNET installs the agent beside the official Tailscale daemon ([ADR-006](..
 
 ### Containers
 
-`modules::containers` reads Docker and Podman through the Docker Engine API, which Podman serves too, with plain HTTP/1.1 on a Unix socket or a loopback TCP port. It sends only `GET` requests: `/version` once per endpoint (an engine component named Podman makes it `podman`), `/containers/json?all=1`, and `/containers/{id}/json` for each container's restart count. An inspect answer also holds the container's environment; the agent parses past it and keeps only `RestartCount`. Each request times out after 5 seconds.
+`modules::containers` reads Docker and Podman through the Docker Engine API, which Podman serves too, with plain HTTP/1.1 on a Unix socket or a loopback TCP port. A container's `health` comes from the list's status text, so it works through the proxy. The agent sends only `GET` requests: `/version` once per endpoint (an engine component named Podman makes it `podman`), `/containers/json?all=1`, and `/containers/{id}/json` for each container's restart count. An inspect answer also holds the container's environment; the agent parses past it and keeps only `RestartCount`. Each request times out after 5 seconds.
 
 - **Which engines.** The `containers` config key lists the endpoints. Left out, the agent uses `/run/docker.sock` and `/run/podman/podman.sock` where they exist. A machine with neither, or with `"containers": []`, reports `containers.list` as unavailable, never as an empty list. An endpoint that does not answer leaves the whole value out of that sample (logged once as `agent.containers.unreadable` until it answers again), so a partial list never stands in for the whole one. A rootless Podman socket (`/run/user/<uid>/podman/podman.sock`) is read only when listed.
 - **`app`.** The value of the container's `headquarter.app` label, which an owner sets to name the app the container serves (`labels: { headquarter.app: Wiki }` in a compose file), else the host39 repository of an image whose `org.opencontainers.image.source` label is under `github.com/host39/`. Hub app records (#35) match on it. No other label is read.
 - **Access.** The engine sockets belong to `root` and the `docker` group. Whoever can use them can start a privileged container, which is root on the machine, so the package never adds the agent's user to that group and the agent works without it. A proxy that passes every `GET` for containers is not enough either: `/containers/{id}/archive` hands out any file of a container and the inspect answer its environment, secrets included. Run the [proxy that ships here](#container-proxy) instead. Until the agent can reach an engine, `containers.list` stays without a value and the warning above names the endpoint and the error (`Permission denied` on the raw socket).
 - **Measured** on 2026-12-19 against Docker 29.9.3 on x86_64: `headquarter-agent sample` listed a running container with its `headquarter.app` label, one exited after three restarts (`restarts` 3) and one only created; with the socket moved away it reported `containers.list` as unavailable.
 - Container actions (start, stop, restart, pull, remove) are a later step, each a write capability that is off by default.
+
+### Disk Health
+
+`health.smart` says what each disk reports about itself through SMART: `disk` (`/dev/sda`), `model`, `health` and, when something is wrong, `problem`. Asking a disk needs root, which the agent does not have. A root unit of its own asks through `smartctl` every 10 minutes and leaves the answer in `/var/lib/headquarter-agent-smart/smart.json`, without serial numbers. It has no network and starts off:
+
+```bash
+sudo apt install smartmontools
+sudo systemctl start headquarter-agent-smart.service    # the first answer
+sudo systemctl enable --now headquarter-agent-smart.timer
+sudo systemctl restart headquarter-agent
+```
+
+- **Restart the agent once** after the first answer is there, as above. The agent decides at its start which fields the machine has.
+- **A problem** is a disk that fails its own check, has pending or unreadable sectors, or stopped answering.
+- **Sleeping disks** are not woken up. They keep their last answer.
+- **Old answers are not reported.** When the timer stops, the field goes stale after an hour instead of repeating an old `Passed`.
+- Disks behind some USB adapters and RAID controllers do not answer `smartctl`.
 
 ### Container Proxy
 
@@ -240,6 +261,7 @@ Releases also carry the Linux packages and the OpenWrt packages below, built fro
 | --- | --- | --- |
 | `headquarter-agent.service` | `/usr/lib/systemd/system/` (tarball: `/usr/local/lib/systemd/system/`) | The hardened service |
 | `headquarter-agent-update.service`, `.path` | the same | The root updater (see Updates) and its trigger, which starts it when the agent leaves `/var/lib/headquarter-agent/update/request.json` |
+| `headquarter-agent-smart.service`, `.timer` | the same | The root unit that asks the disks for their health, off until you enable the timer (see Disk Health) |
 | `sysusers.conf` | `sysusers.d/headquarter-agent.conf` | System user and group `headquarter-agent` |
 | `tmpfiles.conf` | `tmpfiles.d/headquarter-agent.conf` | `/etc/headquarter-agent` (`0750 root:headquarter-agent`) and `/var/lib/headquarter-agent` (`0700`, the agent's) |
 | `config.example.json` | `/usr/share/doc/headquarter-agent/` (tarball: beside `install.sh`) | A config to start from |

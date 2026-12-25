@@ -75,7 +75,8 @@ pub async fn reload(apps: &AppService, path: &Path, seen: &mut Seen) {
     }
 }
 
-async fn read(path: &Path) -> Result<Vec<u8>, String> {
+/// The bytes of a file, or why it cannot be read, for people.
+pub(crate) async fn read(path: &Path) -> Result<Vec<u8>, String> {
     let owned = path.to_path_buf();
     tokio::task::spawn_blocking(move || std::fs::read(&owned))
         .await

@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use axum::Router;
 use headquarter_api::AppConfig;
-use headquarter_api::helpers::apps;
 use headquarter_api::helpers::bootstrap::{self, Accounts, ApiContext, purge};
 use headquarter_api::helpers::listener::{self, DeviceLimits};
 use headquarter_api::helpers::serve::{Limits, serve as serve_app};
+use headquarter_api::helpers::{alerts, apps};
 use headquarter_core::BoxError;
 use headquarter_database::operations::{migrate, restored};
 use headquarter_logger::Output;
@@ -201,6 +201,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         logs,
         commands,
         apps: catalog,
+        alerts: watched,
         apps_file,
         jobs: runs,
     } = context;
@@ -216,7 +217,8 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     let cleanup = tokio::spawn(purge(auth, devices, runs.clone()));
     let jobs = tokio::spawn(bootstrap::telemetry(telemetry, runs.clone()));
     let expiry = tokio::spawn(bootstrap::commands(commands, runs.clone()));
-    let storage = tokio::spawn(bootstrap::logs(logs, catalog.clone(), runs));
+    let storage = tokio::spawn(bootstrap::logs(logs, catalog.clone(), runs.clone()));
+    let alerting = tokio::spawn(alerts::watch(watched, config.alerts.file.clone(), runs));
     let health = tokio::spawn(apps::check(catalog.clone()));
     let watcher = apps_file.map(|(path, seen)| tokio::spawn(apps::watch(catalog, path, seen)));
     let served = serve_app(listener, app, Limits::default(), shutdown()).await;
@@ -224,6 +226,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     jobs.abort();
     expiry.abort();
     storage.abort();
+    alerting.abort();
     health.abort();
     if let Some(watcher) = watcher {
         watcher.abort();

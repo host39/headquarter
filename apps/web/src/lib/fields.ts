@@ -15,7 +15,11 @@ export const FIELD_NAMES: Record<string, string> = {
   "health.cpu": "CPU",
   "health.memory": "Memory",
   "health.load": "Load",
+  "health.load5": "Load Over 5 Minutes",
+  "health.swap": "Swap",
   "health.disk": "Storage",
+  "health.inodes": "Inodes",
+  "health.smart": "Disk Health",
   "health.temperature": "Temperature",
   "health.battery": "Battery",
   "net.addresses": "Addresses",
@@ -23,6 +27,7 @@ export const FIELD_NAMES: Record<string, string> = {
   "net.tailnet": "Tailnet",
   "apps.host39": "host39 App Versions",
   "containers.list": "Containers",
+  "services.list": "Services In Trouble",
   "router.hosts": "Host Entries",
   "router.routes": "Static Routes",
   "router.leases": "DHCP Leases",
@@ -115,6 +120,9 @@ export function fullestDisk(telemetry: TelemetryDto | undefined): [string, numbe
   return asGauges(field(telemetry, "health.disk")?.value).toSorted((a, b) => b[1] - a[1])[0];
 }
 
+/** What a disk says about itself; a problem counts more than the verdict. */
+export const diskHealth = ({ problem, health }: Row): string => problem || health || "Unknown";
+
 const PLURAL = /s$/;
 
 function rowsText(id: string, rows: Row[]): string {
@@ -127,6 +135,16 @@ function rowsText(id: string, rows: Row[]): string {
     return rows.map(({ name, version }) => `${name} ${version ?? ""}`.trim()).join(", ");
   }
   if (id === "net.tailnet") return rows[0]?.state ?? "";
+  if (id === "health.smart") {
+    return rows.map((row) => `${row.disk} ${diskHealth(row)}`).join(", ");
+  }
+  if (id === "services.list") {
+    return rows
+      .map(({ name, state, restarts }) =>
+        state === "failed" ? `${name} failed` : `${name} restarted, ${restarts} in total`
+      )
+      .join(", ");
+  }
   const name = fieldName(id);
   return `${rows.length} ${rows.length === 1 ? name.replace(PLURAL, "") : name}`;
 }
@@ -135,7 +153,7 @@ function rowsText(id: string, rows: Row[]): string {
 export function valueText(id: string, value: TelemetryValue): string {
   if (typeof value === "number") {
     if (id === "device.uptime") return duration(value);
-    return id === "health.load" ? value.toFixed(2) : percent(value);
+    return id === "health.load" || id === "health.load5" ? value.toFixed(2) : percent(value);
   }
   if (typeof value === "string") {
     if (id !== "device.lock") return value;

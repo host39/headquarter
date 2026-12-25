@@ -11,6 +11,7 @@ use jiff::{SignedDuration, Timestamp, civil::Date};
 use uuid::Uuid;
 
 use crate::DomainError;
+use crate::domains::alerts::{Alert, AlertQuery, AlertRepository, Notice, Resolution, Silence};
 use crate::domains::apps::AppRepository;
 use crate::domains::commands::{Command, CommandRepository, CommandState};
 use crate::domains::devices::{
@@ -25,6 +26,7 @@ use crate::domains::telemetry::{Bucket, Point, Reading, Series, Stored, Telemetr
 use crate::ports::accounts::{Account, Accounts};
 use crate::ports::clock::Clock;
 use crate::ports::hub_keys::{HubKeys, Pins};
+use crate::ports::notifier::{Message, Notifier};
 use crate::shared::errors::{BoxError, DomainResult};
 use crate::shared::types::{Level, PaginatedResult, PaginationOptions};
 
@@ -126,6 +128,11 @@ impl MemoryDevices {
     /// Makes the next `bump_settings` fail.
     pub fn fail_bump(&self) {
         self.store().failing = true;
+    }
+
+    /// Stores `device` as it is, without the checks of a repository write.
+    pub fn put(&self, device: Device) {
+        self.store().devices.insert(device.id, device);
     }
 
     /// Every audit entry written so far, oldest first.
@@ -1161,5 +1168,206 @@ impl Accounts for MemoryAccounts {
                     .unwrap_or_else(|| Some(Self::administrator(*id)))
             })
             .collect())
+    }
+}
+
+/// [`AlertRepository`] in memory. It holds no devices: revisions, device ids of silences and the
+/// owner filter are not checked, except through the owners given to [`MemoryAlerts::own`].
+#[derive(Default)]
+pub struct MemoryAlerts(Mutex<AlertsState>);
+
+#[derive(Default)]
+struct AlertsState {
+    alerts: Vec<Alert>,
+    notices: HashMap<(Uuid, String), Notice>,
+    silences: Vec<Silence>,
+    owners: HashMap<Uuid, Uuid>,
+}
+
+impl MemoryAlerts {
+    fn state(&self) -> std::sync::MutexGuard<'_, AlertsState> {
+        self.0.lock().expect("alerts lock")
+    }
+
+    /// Every alert, oldest first.
+    pub fn all(&self) -> Vec<Alert> {
+        self.state().alerts.clone()
+    }
+
+    pub fn own(&self, device: Uuid, owner: Uuid) {
+        self.state().owners.insert(device, owner);
+    }
+}
+
+#[async_trait]
+impl AlertRepository for MemoryAlerts {
+    async fn open(&self) -> DomainResult<Vec<Alert>> {
+        let mut alerts = self.all();
+        alerts.retain(|alert| alert.resolved_at.is_none());
+        Ok(alerts)
+    }
+
+    async fn raise(&self, alert: &Alert, _: i32) -> DomainResult<bool> {
+        let mut state = self.state();
+        let known = state.alerts.iter().any(|held| {
+            held.resolved_at.is_none()
+                && (&held.rule, held.device, &held.instance)
+                    == (&alert.rule, alert.device, &alert.instance)
+        });
+        if !known {
+            state.alerts.push(alert.clone());
+        }
+        Ok(!known)
+    }
+
+    async fn resolve(&self, id: Uuid, at: Timestamp, resolution: Resolution) -> DomainResult<()> {
+        let mut state = self.state();
+        for alert in state.alerts.iter_mut().filter(|alert| alert.id == id) {
+            alert.resolved_at = Some(at);
+            alert.resolution = Some(resolution);
+        }
+        Ok(())
+    }
+
+    async fn alert(&self, id: Uuid) -> DomainResult<Option<Alert>> {
+        Ok(self.all().into_iter().find(|alert| alert.id == id))
+    }
+
+    async fn acknowledge(&self, id: Uuid, at: Timestamp, by: Uuid) -> DomainResult<bool> {
+        let mut state = self.state();
+        let open = state
+            .alerts
+            .iter_mut()
+            .find(|alert| alert.id == id && alert.resolved_at.is_none());
+        let Some(alert) = open else {
+            return Ok(false);
+        };
+        if alert.acknowledged_at.is_none() {
+            alert.acknowledged_at = Some(at);
+            alert.acknowledged_by = Some(by);
+        }
+        Ok(true)
+    }
+
+    async fn alerts(&self, query: AlertQuery) -> DomainResult<PaginatedResult<Alert>> {
+        let state = self.state();
+        let mut items: Vec<Alert> = state
+            .alerts
+            .iter()
+            .filter(|alert| {
+                query
+                    .owner
+                    .is_none_or(|owner| state.owners.get(&alert.device) == Some(&owner))
+                    && query.device.is_none_or(|device| device == alert.device)
+                    && query
+                        .open
+                        .is_none_or(|open| open == alert.resolved_at.is_none())
+            })
+            .cloned()
+            .collect();
+        items.sort_by_key(|alert| {
+            (
+                alert.resolved_at.is_some(),
+                std::cmp::Reverse((alert.fired_at, alert.id)),
+            )
+        });
+        let total = items.len() as u64;
+        let items = items
+            .into_iter()
+            .skip(query.page.offset as usize)
+            .take(query.page.limit as usize)
+            .collect();
+        Ok(PaginatedResult { items, total })
+    }
+
+    async fn expire_alerts(&self, before: Timestamp) -> DomainResult<u64> {
+        let mut state = self.state();
+        let count = state.alerts.len();
+        state
+            .alerts
+            .retain(|alert| alert.resolved_at.is_none_or(|at| at >= before));
+        state.silences.retain(|silence| silence.ends_at >= before);
+        Ok((count - state.alerts.len()) as u64)
+    }
+
+    async fn untold(
+        &self,
+        channel: &str,
+        since: Timestamp,
+    ) -> DomainResult<Vec<(Alert, Option<Notice>)>> {
+        let state = self.state();
+        Ok(state
+            .alerts
+            .iter()
+            .map(|alert| {
+                let notice = state.notices.get(&(alert.id, channel.to_owned()));
+                (alert.clone(), notice.copied())
+            })
+            .filter(|(alert, notice)| match alert.resolved_at {
+                None => true,
+                Some(at) => at >= since && notice.is_some_and(|notice| !notice.resolved),
+            })
+            .collect())
+    }
+
+    async fn told(&self, channel: &str, notices: &[(Uuid, Notice)]) -> DomainResult<()> {
+        let mut state = self.state();
+        for (alert, notice) in notices {
+            state.notices.insert((*alert, channel.to_owned()), *notice);
+        }
+        Ok(())
+    }
+
+    async fn silences(&self, now: Timestamp) -> DomainResult<Vec<Silence>> {
+        let mut silences = self.state().silences.clone();
+        silences.retain(|silence| silence.ends_at > now);
+        silences.sort_by_key(|silence| silence.ends_at);
+        Ok(silences)
+    }
+
+    async fn insert_silence(&self, silence: &Silence, _: &Audit) -> DomainResult<()> {
+        self.state().silences.push(silence.clone());
+        Ok(())
+    }
+
+    async fn delete_silence(&self, id: Uuid, _: &Audit) -> DomainResult<bool> {
+        let mut state = self.state();
+        let count = state.silences.len();
+        state.silences.retain(|silence| silence.id != id);
+        Ok(state.silences.len() < count)
+    }
+}
+
+/// The channel `test`, which keeps what it sends.
+#[derive(Default)]
+pub struct MemoryNotifier {
+    sent: Mutex<Vec<Message>>,
+    failing: std::sync::atomic::AtomicBool,
+}
+
+impl MemoryNotifier {
+    /// What was sent since the last call.
+    pub fn take(&self) -> Vec<Message> {
+        std::mem::take(&mut *self.sent.lock().expect("sent lock"))
+    }
+
+    pub fn fail(&self, failing: bool) {
+        self.failing
+            .store(failing, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[async_trait]
+impl Notifier for MemoryNotifier {
+    fn channel(&self) -> &'static str {
+        "test"
+    }
+
+    async fn send(&self, message: &Message) -> DomainResult<()> {
+        if self.failing.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(DomainError::internal("memory.notify", "failing"));
+        }
+        self.sent.lock().expect("sent lock").push(message.clone());
+        Ok(())
     }
 }

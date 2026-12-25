@@ -24,7 +24,13 @@ pub mod netlink;
 #[cfg(all(windows, not(feature = "update")))]
 compile_error!("the Windows agent installs its updater, so it needs the `update` feature");
 mod private;
-#[cfg(any(windows, feature = "router", feature = "update", feature = "logs"))]
+#[cfg(any(
+    windows,
+    feature = "router",
+    feature = "services",
+    feature = "update",
+    feature = "logs"
+))]
 pub mod process;
 pub mod store;
 pub mod system;

@@ -2,6 +2,9 @@
 export const FAILING = 3;
 
 const NAMES: Record<string, string> = {
+  "alert-rules": "Checking Alert Rules",
+  "alert-push": "Sending Push Messages",
+  "alert-email": "Sending Alert Emails",
   "history-roll-up": "Summarizing History",
   "history-expiry": "Deleting Old History",
   "log-deletions": "Deleting Lines No Longer Shared",

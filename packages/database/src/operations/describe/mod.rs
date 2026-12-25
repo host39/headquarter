@@ -62,6 +62,21 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "alerts",
+        summary: "What the alert rules found wrong with devices, open and ended",
+        omitted_columns: &[],
+    },
+    TableDoc {
+        name: "alert_notices",
+        summary: "What each channel was last told about an alert",
+        omitted_columns: &[],
+    },
+    TableDoc {
+        name: "alert_silences",
+        summary: "Times during which alert messages are held back",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "app_levels",
         summary: "Each app's access level as of the last good load of the apps file",
         omitted_columns: &[],

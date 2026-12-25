@@ -8,11 +8,12 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use headquarter_core::testing::{
-    FixedClock, MemoryAccounts, MemoryApps, MemoryDevices, MemoryHubKeys, MemoryLogs,
+    FixedClock, MemoryAccounts, MemoryAlerts, MemoryApps, MemoryDevices, MemoryHubKeys, MemoryLogs,
+    MemoryNotifier,
 };
 use headquarter_core::{
-    AppService, CommandService, ContainerService, DeviceService, Environment, LogConfig, LogLevel,
-    LogService, ReleaseService, TelemetryService,
+    AlertService, AppService, CommandService, ContainerService, DeviceService, Environment,
+    LogConfig, LogLevel, LogService, ReleaseService, TelemetryService,
 };
 use headquarter_database::{DbConfig, DbSsl};
 use headquarter_middleware::{AuthConfig, RsAuth};
@@ -24,7 +25,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::config::{AppConfig, LogsConfig};
+use crate::config::{AlertsConfig, AppConfig, LogsConfig};
 use crate::helpers::limits::Network;
 use crate::{AppDependencies, create_app};
 
@@ -43,6 +44,7 @@ pub fn config() -> AppConfig {
         device_networks: Network::list(Network::PRIVATE).expect("valid"),
         logs: LogsConfig::default(),
         apps_file: None,
+        alerts: AlertsConfig::default(),
         web_dir: None,
         db: DbConfig {
             host: "127.0.0.1".to_owned(),
@@ -89,6 +91,10 @@ pub struct Services {
     pub log_store: Arc<MemoryLogs>,
     /// No apps until a test loads a file.
     pub apps: AppService,
+    /// Alerts in memory, told to `phone`.
+    pub alerts: AlertService,
+    pub alert_store: Arc<MemoryAlerts>,
+    pub phone: Arc<MemoryNotifier>,
     pub repository: Arc<MemoryDevices>,
     pub clock: Arc<FixedClock>,
 }
@@ -97,6 +103,8 @@ pub fn services() -> Services {
     let repository = Arc::new(MemoryDevices::default());
     let clock = Arc::new(FixedClock::new());
     let log_store = Arc::new(MemoryLogs::default());
+    let alert_store = Arc::new(MemoryAlerts::default());
+    let phone = Arc::new(MemoryNotifier::default());
     Services {
         devices: DeviceService::new(
             repository.clone(),
@@ -123,6 +131,17 @@ pub fn services() -> Services {
             clock.clone(),
             Some("/etc/headquarter/apps.yaml".to_owned()),
         ),
+        alerts: AlertService::new(
+            alert_store.clone(),
+            repository.clone(),
+            repository.clone(),
+            clock.clone(),
+            vec![phone.clone()],
+            45,
+            None,
+        ),
+        alert_store,
+        phone,
         log_store,
         repository,
         clock,
@@ -152,6 +171,7 @@ pub fn with_services(config: AppConfig, auth: RsAuth, services: Services) -> Rou
         logs: services.logs,
         apps: services.apps,
         containers,
+        alerts: services.alerts,
         polls: Arc::default(),
         jobs: Arc::default(),
     })

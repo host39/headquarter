@@ -27,6 +27,13 @@
 401 404 404 404 404  DELETE /api/auth/sessions/{id}
 200 200 200 200 200  GET /api/auth/setup
 401 200 200 200 200  GET /api/v1/activity
+401 403 403 403 200  POST /api/v1/alert-channels/test
+401 403 403 403 200  GET /api/v1/alert-rules
+401 403 403 403 200  GET /api/v1/alert-silences
+401 403 403 403 400  POST /api/v1/alert-silences
+401 403 403 403 404  DELETE /api/v1/alert-silences/{silenceId}
+401 200 200 200 200  GET /api/v1/alerts
+401 404 404 404 404  POST /api/v1/alerts/{alertId}/acknowledge
 401 403 403 403 200  GET /api/v1/app-configuration
 401 403 403 403 200  GET /api/v1/app-configuration/containers
 200 200 200 200 200  GET /api/v1/apps

@@ -4,6 +4,13 @@
 
 import type { ActivityDto } from "@contracts/generated/ActivityDto";
 import type { AddLogPathRequest } from "@contracts/generated/AddLogPathRequest";
+import type { AlertChannelTestDto } from "@contracts/generated/AlertChannelTestDto";
+import type { AlertDto } from "@contracts/generated/AlertDto";
+import type { AlertResolution } from "@contracts/generated/AlertResolution";
+import type { AlertRuleDto } from "@contracts/generated/AlertRuleDto";
+import type { AlertRulesDto } from "@contracts/generated/AlertRulesDto";
+import type { AlertSeverity } from "@contracts/generated/AlertSeverity";
+import type { AlertSilenceDto } from "@contracts/generated/AlertSilenceDto";
 import type { AppAccess } from "@contracts/generated/AppAccess";
 import type { AppConfigurationDto } from "@contracts/generated/AppConfigurationDto";
 import type { AppContainerDto } from "@contracts/generated/AppContainerDto";
@@ -20,6 +27,7 @@ import type { BackgroundDto } from "@contracts/generated/BackgroundDto";
 import type { CommandDto } from "@contracts/generated/CommandDto";
 import type { CommandState } from "@contracts/generated/CommandState";
 import type { ContainerDto } from "@contracts/generated/ContainerDto";
+import type { CreateAlertSilenceRequest } from "@contracts/generated/CreateAlertSilenceRequest";
 import type { CreateCommandRequest } from "@contracts/generated/CreateCommandRequest";
 import type { CreatedEnrollmentTokenDto } from "@contracts/generated/CreatedEnrollmentTokenDto";
 import type { CreateEnrollmentTokenRequest } from "@contracts/generated/CreateEnrollmentTokenRequest";
@@ -71,6 +79,13 @@ import { z } from "zod";
 
 export type { ActivityDto } from "@contracts/generated/ActivityDto";
 export type { AddLogPathRequest } from "@contracts/generated/AddLogPathRequest";
+export type { AlertChannelTestDto } from "@contracts/generated/AlertChannelTestDto";
+export type { AlertDto } from "@contracts/generated/AlertDto";
+export type { AlertResolution } from "@contracts/generated/AlertResolution";
+export type { AlertRuleDto } from "@contracts/generated/AlertRuleDto";
+export type { AlertRulesDto } from "@contracts/generated/AlertRulesDto";
+export type { AlertSeverity } from "@contracts/generated/AlertSeverity";
+export type { AlertSilenceDto } from "@contracts/generated/AlertSilenceDto";
 export type { AppAccess } from "@contracts/generated/AppAccess";
 export type { AppConfigurationDto } from "@contracts/generated/AppConfigurationDto";
 export type { AppContainerDto } from "@contracts/generated/AppContainerDto";
@@ -87,6 +102,7 @@ export type { BackgroundDto } from "@contracts/generated/BackgroundDto";
 export type { CommandDto } from "@contracts/generated/CommandDto";
 export type { CommandState } from "@contracts/generated/CommandState";
 export type { ContainerDto } from "@contracts/generated/ContainerDto";
+export type { CreateAlertSilenceRequest } from "@contracts/generated/CreateAlertSilenceRequest";
 export type { CreateCommandRequest } from "@contracts/generated/CreateCommandRequest";
 export type { CreatedEnrollmentTokenDto } from "@contracts/generated/CreatedEnrollmentTokenDto";
 export type { CreateEnrollmentTokenRequest } from "@contracts/generated/CreateEnrollmentTokenRequest";
@@ -308,6 +324,7 @@ export const fieldCategorySchema = z.enum([
   "network",
   "apps",
   "containers",
+  "services",
   "router",
   "logs",
 ]) satisfies z.ZodType<FieldCategory>;
@@ -652,3 +669,61 @@ export const activitySchema = z.object({
   details: z.json(),
   senderName: z.string().nullable(),
 }) satisfies z.ZodType<ActivityDto>;
+
+export const alertSeveritySchema = z.enum([
+  "warning",
+  "critical",
+]) satisfies z.ZodType<AlertSeverity>;
+
+export const alertResolutionSchema = z.enum([
+  "recovered",
+  "unwatched",
+]) satisfies z.ZodType<AlertResolution>;
+
+export const alertSchema = z.object({
+  id: z.uuid(),
+  rule: z.string(),
+  severity: alertSeveritySchema,
+  deviceId: z.uuid(),
+  deviceName: z.string(),
+  summary: z.string(),
+  firedAt: z.iso.datetime({ offset: true }),
+  acknowledgedAt: z.iso.datetime({ offset: true }).nullable(),
+  acknowledgedBy: z.string().nullable(),
+  resolvedAt: z.iso.datetime({ offset: true }).nullable(),
+  resolution: alertResolutionSchema.nullable(),
+  silenced: z.boolean(),
+}) satisfies z.ZodType<AlertDto>;
+
+export const alertRuleSchema = z.object({
+  key: z.string(),
+  severity: alertSeveritySchema,
+  enabled: z.boolean(),
+  condition: z.string(),
+}) satisfies z.ZodType<AlertRuleDto>;
+
+export const alertRulesSchema = z.object({
+  path: z.string().nullable(),
+  error: appFileErrorSchema.nullable(),
+  rules: z.array(alertRuleSchema),
+  channels: z.array(z.string()),
+}) satisfies z.ZodType<AlertRulesDto>;
+
+export const alertSilenceSchema = z.object({
+  id: z.uuid(),
+  deviceId: z.uuid().nullable(),
+  rule: z.string().nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+  endsAt: z.iso.datetime({ offset: true }),
+}) satisfies z.ZodType<AlertSilenceDto>;
+
+export const createAlertSilenceRequestSchema = z.strictObject({
+  deviceId: z.uuid().nullable(),
+  rule: z.string().nullable(),
+  minutes: z.number().int().min(1).max(525_600),
+}) satisfies z.ZodType<CreateAlertSilenceRequest>;
+
+export const alertChannelTestSchema = z.object({
+  channel: z.string(),
+  sent: z.boolean(),
+}) satisfies z.ZodType<AlertChannelTestDto>;

@@ -29,6 +29,7 @@ pub struct AppConfig {
     /// The apps file (#39), such as `/etc/headquarter/apps.yaml`; without one the hub lists no
     /// apps.
     pub apps_file: Option<PathBuf>,
+    pub alerts: AlertsConfig,
     /// The built web app, which the server then serves; it holds `index.html`.
     pub web_dir: Option<PathBuf>,
     pub db: DbConfig,
@@ -46,6 +47,20 @@ pub struct LogsConfig {
     pub days: u16,
     /// Bytes the stored lines may take before the oldest day is deleted; at least 100 MiB.
     pub cap: u64,
+}
+
+/// Alert rules and channels (#167, ADR-019). Each channel is off without its address.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AlertsConfig {
+    /// Changes to the built-in rules, such as `/etc/headquarter/alerts.yaml`.
+    pub file: Option<PathBuf>,
+    /// A topic of an ntfy server, such as `https://ntfy.example.com/headquarter`.
+    pub ntfy_url: Option<String>,
+    pub ntfy_token: Option<String>,
+    /// `smtps://user:password@host` or `smtp://user:password@host:587?tls=required`.
+    pub smtp_url: Option<String>,
+    pub smtp_from: String,
+    pub email_to: Vec<String>,
 }
 
 /// Bytes in a MiB, for `LOGS_MAX_MB`.
@@ -109,8 +124,27 @@ impl AppConfig {
             .optional("APPS_FILE")
             .filter(|path| !path.trim().is_empty())
             .map(PathBuf::from);
+        let alerts = AlertsConfig {
+            file: parser.optional("ALERTS_FILE").map(PathBuf::from),
+            ntfy_url: parser.optional("ALERTS_NTFY_URL"),
+            ntfy_token: parser.optional("ALERTS_NTFY_TOKEN"),
+            smtp_url: parser.optional("ALERTS_SMTP_URL"),
+            smtp_from: parser.optional("ALERTS_SMTP_FROM").unwrap_or_default(),
+            email_to: parser
+                .optional("ALERTS_EMAIL_TO")
+                .map(|value| comma_list(&value))
+                .unwrap_or_default(),
+        };
         let web_dir = parser.optional("WEB_DIR").map(PathBuf::from);
 
+        if alerts.smtp_url.is_some() {
+            if alerts.smtp_from.is_empty() {
+                parser.reject("ALERTS_SMTP_FROM");
+            }
+            if alerts.email_to.is_empty() {
+                parser.reject("ALERTS_EMAIL_TO");
+            }
+        }
         if web_dir.as_deref().is_some_and(|dir| !is_bundle(dir)) {
             parser.reject("WEB_DIR");
         }
@@ -149,6 +183,7 @@ impl AppConfig {
                 cap: logs_cap.saturating_mul(MIB),
             },
             apps_file,
+            alerts,
             web_dir,
             db: DbConfig::parse(env)?,
         })
@@ -219,6 +254,32 @@ mod tests {
         assert_eq!(
             config.apps_file,
             Some(PathBuf::from("/etc/headquarter/apps.yaml"))
+        );
+    }
+
+    #[test]
+    fn alert_mail_needs_a_sender_and_a_recipient() {
+        let parse = |extra: &[(&str, &str)]| {
+            let mut values = vec![("ENVIRONMENT", "local")];
+            values.extend_from_slice(extra);
+            AppConfig::parse(&env(&values))
+        };
+        assert_eq!(
+            parse(&[("ALERTS_NTFY_URL", " ")]).expect("off").alerts,
+            AlertsConfig::default()
+        );
+        let url = ("ALERTS_SMTP_URL", "smtps://user:pass@mail.example.com");
+        let error = parse(&[url]).expect_err("nobody to write to");
+        assert_eq!(error.fields, ["ALERTS_SMTP_FROM", "ALERTS_EMAIL_TO"]);
+        let config = parse(&[
+            url,
+            ("ALERTS_SMTP_FROM", "hq@example.com"),
+            ("ALERTS_EMAIL_TO", "one@example.com, two@example.com"),
+        ])
+        .expect("valid");
+        assert_eq!(
+            config.alerts.email_to,
+            ["one@example.com", "two@example.com"]
         );
     }
 

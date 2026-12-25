@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use headquarter_core::{
-    AppService, CommandService, ContainerService, DeviceService, LogService, ReleaseService,
-    TelemetryService,
+    AlertService, AppService, CommandService, ContainerService, DeviceService, LogService,
+    ReleaseService, TelemetryService,
 };
 use headquarter_database::DbPool;
 use headquarter_middleware::RsAuth;
@@ -25,6 +25,7 @@ pub struct AppState {
     pub commands: CommandService,
     pub releases: ReleaseService,
     pub apps: AppService,
+    pub alerts: AlertService,
     /// Where apps run and their containers' logs (#99).
     pub containers: ContainerService,
     /// Live app log streams that may be open at once.

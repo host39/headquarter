@@ -11,10 +11,11 @@ Standard fields describe the machine and are shared at first. Personal fields de
 | Group | Fields | Class |
 | --- | --- | --- |
 | Device | Hostname, system, kernel, model, uptime, and on Android whether a screen lock is set | Standard |
-| Health | Processor, memory, load, disks, temperatures, battery | Standard |
+| Health | Processor, memory, swap, load, disks with their inodes, disk health with the model, temperatures, battery | Standard |
 | Network | Addresses, DNS servers, state of the tailnet | Standard |
 | Apps | Names and versions of host39 apps | Standard |
-| Containers | Engine, name, image, state, restarts | Personal |
+| Containers | Engine, name, image, state, health, restarts | Personal |
+| Services | Names of systemd services that failed or restarted | Personal |
 | Router | Host entries, routes, leases with MAC address and hostname, VPN peers, firewall zones | Personal |
 | Logs | Journal, container logs, system log, and files that an administrator added | Personal |
 
@@ -33,6 +34,9 @@ Location, call logs, contacts, browsing history and [network traffic](./adr/014-
 | `enrollment_tokens` | Name, platform, owner, times. The secret is hashed | Until it is used or expires |
 | `commands` | Capability, arguments such as DNS servers, who asked and approved, result | With the device |
 | `audit_log` | Who did what to which device, with the arguments and changed policies | No limit, also after the device or account is deleted |
+| `alerts` | Rule, device, what was wrong (such as a mount, service or container name), times, who acknowledged it | 90 days after it ended, or until its field is turned off |
+| `alert_notices` | What each channel was sent about an alert, and when | With the alert |
+| `alert_silences` | Device, rule, who made it, times | Until it ends |
 | `log_deletions` | Log lines that wait to be deleted | Until it is done |
 | `app_levels`, `app_pins` | Who may see an app, and what a person pinned | Until changed |
 | `releases`, `release_files` | Signed programs of the agent. Public | Until deleted |
@@ -54,7 +58,8 @@ Between a device and the hub, both sides prove their key with mutual TLS.
 ## Leftovers and Copies
 
 - Administrators see the hostname the agent gave when it enrolled and the address it connects from on every device, also while its owner does not share Hostname or Addresses: the hub needs both to tell devices apart.
-- Turning a field off, in the portal or in the device's own config, deletes its values, samples, history and log lines. A field the device reports as unavailable, such as a sensor missing at one start, keeps its history. Backups keep them until they are deleted.
+- Turning a field off, in the portal or in the device's own config, deletes its values, samples, history, alerts and log lines. A field the device reports as unavailable, such as a sensor missing at one start, keeps its history. Backups keep them until they are deleted.
+- Alerts leave the hub as push messages and email when an administrator sets them up ([alerts.md](./alerts.md)). They carry the device name and what is wrong. The hub cannot take back what it sent.
 - The hub does not search log lines for secrets.
 - The request log has the method, path, status and duration of each request, never a body or query.
 

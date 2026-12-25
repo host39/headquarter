@@ -15,6 +15,7 @@ headquarter-contracts = { workspace = true }
 headquarter-core = { workspace = true }
 headquarter-database = { workspace = true }
 headquarter-logger = { workspace = true }
+headquarter-notify = { workspace = true }
 headquarter-middleware = { workspace = true }
 headquarter-protocol = { workspace = true }
 headquarter-victorialogs = { workspace = true }

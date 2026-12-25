@@ -60,6 +60,8 @@ const LOAD: &[Platform] = &[Platform::Linux, Platform::OpenWrt, Platform::MacOs]
 const SENSORS: &[Platform] = &[Platform::Linux, Platform::OpenWrt, Platform::Android];
 /// Where ZTNET installs its network component beside the agent.
 const TAILNET: &[Platform] = &[Platform::Linux, Platform::OpenWrt];
+/// Systems the agent reads swap, inodes and the 5 minute load on, for alerts (#167).
+const UNIX: &[Platform] = &[Platform::Linux, Platform::OpenWrt];
 const LINUX: &[Platform] = &[Platform::Linux];
 const OPENWRT: &[Platform] = &[Platform::OpenWrt];
 const ANDROID: &[Platform] = &[Platform::Android];
@@ -72,6 +74,7 @@ pub enum Category {
     Network,
     Apps,
     Containers,
+    Services,
     Router,
     Logs,
 }
@@ -105,7 +108,7 @@ pub enum Unit {
     Seconds,
     /// Degrees Celsius from -273.15 to 10000.
     Celsius,
-    /// Load average: runnable tasks averaged over one minute, 0 to 1e6.
+    /// Load average: runnable tasks averaged over one or five minutes, 0 to 1e6.
     Load,
 }
 
@@ -161,7 +164,14 @@ ids! {
         Cpu => "health.cpu",
         Memory => "health.memory",
         Load => "health.load",
+        /// The load average over 5 minutes.
+        Load5 => "health.load5",
+        Swap => "health.swap",
         Disk => "health.disk",
+        /// Inodes in use per mount.
+        Inodes => "health.inodes",
+        /// What each disk says about itself (SMART).
+        Smart => "health.smart",
         Temperature => "health.temperature",
         Battery => "health.battery",
         Addresses => "net.addresses",
@@ -170,6 +180,8 @@ ids! {
         Tailnet => "net.tailnet",
         Apps => "apps.host39",
         Containers => "containers.list",
+        /// The systemd services that failed or restarted.
+        Services => "services.list",
         Hosts => "router.hosts",
         Routes => "router.routes",
         Leases => "router.leases",
@@ -196,7 +208,7 @@ impl FieldId {
 impl FieldId {
     /// The catalog entry for this id.
     pub const fn field(self) -> Field {
-        use Category::{Apps, Containers, Device, Health, Logs, Network, Router};
+        use Category::{Apps, Containers, Device, Health, Logs, Network, Router, Services};
         use Class::{Personal, Standard};
         use Kind::{Gauges, Lines, List, Number, Records, Text};
         use Unit::{Celsius, Load, Percent, Seconds};
@@ -211,7 +223,19 @@ impl FieldId {
             Self::Cpu => (Health, Standard, Number(Percent), true, CPU),
             Self::Memory | Self::Battery => (Health, Standard, Number(Percent), true, ALL),
             Self::Load => (Health, Standard, Number(Load), true, LOAD),
+            Self::Load5 => (Health, Standard, Number(Load), false, UNIX),
+            Self::Swap => (Health, Standard, Number(Percent), true, UNIX),
             Self::Disk => (Health, Standard, Gauges(Percent), true, ALL),
+            Self::Inodes => (Health, Standard, Gauges(Percent), false, UNIX),
+            // `health` is `Passed` or `Failed`; `problem` says what is wrong, also on a disk that
+            // still passes.
+            Self::Smart => (
+                Health,
+                Standard,
+                Records(&["disk", "model", "health", "problem"]),
+                false,
+                LINUX,
+            ),
             Self::Temperature => (Health, Standard, Gauges(Celsius), true, SENSORS),
             Self::Addresses => (
                 Network,
@@ -235,7 +259,17 @@ impl FieldId {
             Self::Containers => (
                 Containers,
                 Personal,
-                Records(&["engine", "name", "image", "state", "restarts", "app"]),
+                Records(&[
+                    "engine", "name", "image", "state", "health", "restarts", "app",
+                ]),
+                false,
+                LINUX,
+            ),
+            // Only services that failed, or that systemd restarted since they were started.
+            Self::Services => (
+                Services,
+                Personal,
+                Records(&["name", "state", "restarts"]),
                 false,
                 LINUX,
             ),
