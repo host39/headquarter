@@ -6,12 +6,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use headquarter_protocol::limits::VALUE_ITEMS;
 use headquarter_protocol::{FieldId, Platform, Value};
 
 use crate::modules::Collector;
+use crate::private;
 use crate::system::{clean, entries};
 use crate::uci::{self, Section};
 use crate::wireguard::Peer;
@@ -33,6 +34,8 @@ const FIELDS: [FieldId; 5] = [
 const DNSMASQ_LEASES: &str = "/tmp/dhcp.leases";
 /// odhcpd's lease file (OpenWrt 25.12) unless its section sets `leasefile`.
 const ODHCPD_LEASES: &str = "/tmp/odhcpd.leases";
+/// Largest lease file read; a few thousand leases fit.
+const LEASE_BYTES: usize = 512 * 1024;
 
 pub struct Router {
     root: PathBuf,
@@ -101,7 +104,7 @@ impl Router {
             match section.kind.as_str() {
                 "dnsmasq" => {
                     let file = section.option("leasefile").unwrap_or(DNSMASQ_LEASES);
-                    if let Ok(text) = fs::read_to_string(self.path(file)) {
+                    if let Some(text) = lease_file(&self.path(file)) {
                         rows.extend(text.lines().filter_map(dnsmasq_lease));
                     }
                 }
@@ -116,7 +119,7 @@ impl Router {
                         }));
                     }
                     for file in files {
-                        if let Ok(text) = fs::read_to_string(file) {
+                        if let Some(text) = lease_file(&file) {
                             rows.extend(text.lines().flat_map(odhcpd_lease));
                         }
                     }
@@ -177,6 +180,12 @@ impl Router {
             .collect();
         Some(sorted(rows, &["zone"]))
     }
+}
+
+/// The text of a lease file. The default ones are in `/tmp`, where any local user can put a FIFO,
+/// a link or a huge file at a name the daemon has not taken.
+fn lease_file(path: &Path) -> Option<String> {
+    String::from_utf8(private::bounded(path, LEASE_BYTES).ok()?).ok()
 }
 
 fn row<const N: usize>(cells: [(&str, String); N]) -> Row {
@@ -541,5 +550,27 @@ mod tests {
         assert_eq!(mac_address("a:b:c:d:e"), None);
         assert_eq!(mac_address("a:b:c:d:e:fff"), None);
         assert!(odhcpd_lease("not a lease").is_empty());
+    }
+
+    #[test]
+    fn a_lease_file_that_is_no_small_regular_file_is_not_read() {
+        let directory =
+            std::env::temp_dir().join(format!("headquarter-leases-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("directory");
+        let fifo = directory.join("fifo");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.is_ok_and(|status| status.success()));
+        let large = directory.join("large");
+        fs::write(&large, vec![b'x'; LEASE_BYTES + 1]).expect("write");
+        let file = directory.join("file");
+        fs::write(&file, "text").expect("write");
+        let link = directory.join("link");
+        std::os::unix::fs::symlink(&file, &link).expect("link");
+        for refused in [fifo, large, link] {
+            assert_eq!(lease_file(&refused), None);
+        }
+        assert_eq!(lease_file(&file).as_deref(), Some("text"));
+        let _ = fs::remove_dir_all(&directory);
     }
 }
