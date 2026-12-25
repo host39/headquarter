@@ -10,6 +10,7 @@ pub mod client;
 pub mod commands;
 pub mod error;
 pub mod http;
+mod listen;
 pub mod oauth;
 pub mod pages;
 pub mod profile;
@@ -17,6 +18,7 @@ pub mod rpc;
 pub mod serve;
 pub mod signin;
 pub mod tools;
+mod visitors;
 
 pub use crate::error::{McpError, McpResult};
 pub use crate::profile::{Profile, Store};

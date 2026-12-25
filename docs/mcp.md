@@ -98,6 +98,11 @@ A host that starts MCP servers with environment variables only, such as Copilot'
 | `--listen ADDRESS` | `HEADQUARTER_MCP_LISTEN` | `127.0.0.1:3100` |
 | `--allow-http` | `HEADQUARTER_MCP_ALLOW_HTTP=true` | Off: plain `http://` to the API only on `localhost`; on, also to an API on a private network, such as the hub's container on the same compose network |
 | `--origin ORIGIN` (repeatable) | `HEADQUARTER_MCP_ORIGINS` (comma-separated) | None |
+| `--trusted-proxy ADDRESS` (repeatable) | `HEADQUARTER_MCP_TRUSTED_PROXIES` (comma-separated) | None: the IP address of the reverse proxy in front, whose `X-Forwarded-For` names the visitor |
+
+Each visitor has 10 wrong sign-ins in 15 minutes (an IPv6 /56 counts as one). Name the reverse proxy in `--trusted-proxy` and have it set `X-Forwarded-For`, or all visitors count as one; with an `https://` URL and a loopback `--listen` the server does not start without it. The server passes the visitor's address to the hub; add this server's address to the hub's `AUTH_TRUSTED_PROXIES`, so that the hub's limits count per visitor too and a stranger cannot use up what it allows this server.
+
+Read only holds from any source: the sign-in, `serve --read-only` or `HEADQUARTER_MCP_READ_ONLY=true` (also for `http`, where it covers every connection). `logout` keeps the profile when the server could not end the session.
 
 ### Sign-In
 
@@ -110,9 +115,9 @@ MCP's authorization flow ([MCP authorization](https://modelcontextprotocol.io/sp
 | `POST /register` | Dynamic client registration (RFC 7591), open to every client. Redirect URIs must be `https`, or `http` on a loopback address (any port, RFC 8252); at most 5. The client id is the registration itself, encoded, so clients stay registered across restarts with nothing stored |
 | `GET /authorize` | The sign-in page, after checking the client, the redirect URI, PKCE and `resource` (RFC 8707). Every refused request gets an error page, never a redirect, since anyone can register a client with any redirect URI |
 | `POST /authorize` | The page's form: signs in and redirects (`303`) to the client with `code`, `state` and `iss` |
-| `POST /token` | `authorization_code` with `code_verifier`, and `refresh_token`, which first checks the session with the API. Access tokens last an hour, and a grant holds one at a time; refresh tokens rotate on every use |
+| `POST /token` | `authorization_code` with `code_verifier`, and `refresh_token`, which first checks the session with the API. Access tokens last an hour, and a grant holds one at a time; refresh tokens rotate on every use. A spent code or refresh token that comes back after 10 seconds ends the connection and its session |
 
-The sign-in page asks for the Headquarter username and password, names the client and the host the code goes to, offers **Read only**, and says that whoever runs the server holds the session while the person is connected. It is one HTML page with its style inline, no scripts and nothing from another host, under a Content Security Policy of that style's hash, `frame-ancestors 'none'` and `X-Frame-Options: DENY`; the form only accepts posts from its own origin.
+The sign-in page asks for the Headquarter username and password, names the client and the host the code goes to, offers **Read only**, and says that the server receives the password and whoever runs it holds the session while the person is connected. It is one HTML page with its style inline, no scripts and nothing from another host, under a Content Security Policy of that style's hash, `frame-ancestors 'none'` and `X-Frame-Options: DENY`; the form only accepts posts from its own origin.
 
 On submit `headquarter-mcp` signs in to the API over OPAQUE with RSAuth's client (the key stretching runs on this machine, at most two sign-ins at a time; others wait up to 20 seconds, then get "busy, try again"). The result is a normal RSAuth session, which the account's session list shows as `headquarter-mcp/<version> (<client name>)`. It keeps a grant in memory: the session and whether the connection is read only. The code it sends back is good for one exchange within 60 seconds.
 

@@ -10,12 +10,12 @@
 //! initialize-based protocol versions allow, so there is no GET stream: other methods get `405`.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Form, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Form, Query, State};
 use axum::http::header::{
     AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, LOCATION, ORIGIN, WWW_AUTHENTICATE,
     X_FRAME_OPTIONS,
@@ -23,7 +23,7 @@ use axum::http::header::{
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router, middleware};
 use hyper::Method;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -32,11 +32,13 @@ use zeroize::Zeroizing;
 
 use crate::client::{AGENT, Server};
 use crate::error::{McpError, McpResult};
+use crate::listen;
 use crate::oauth::{Approval, Authority, Client, Grant, Refusal, Tokens};
 use crate::pages;
 use crate::rpc::{self, VERSIONS};
 use crate::serve::respond;
 use crate::signin;
+use crate::visitors::Visitors;
 
 /// The largest request body.
 const BODY_LIMIT: usize = 1024 * 1024;
@@ -51,6 +53,9 @@ const WAIT: Duration = Duration::from_secs(20);
 /// small board stays responsive.
 const SIGN_INS: usize = 2;
 
+/// How often unused grants are ended.
+const SWEEP: Duration = Duration::from_secs(60 * 60);
+
 /// The options of `headquarter-mcp http`.
 pub struct Options {
     /// The address to listen on.
@@ -64,6 +69,10 @@ pub struct Options {
     pub plain: bool,
     /// Origins that may call `/mcp` from a browser; any other `Origin` header is refused.
     pub origins: Vec<String>,
+    /// Reverse proxies whose `X-Forwarded-For` names the visitor.
+    pub proxies: Vec<IpAddr>,
+    /// Every connection is read only, whatever its person chose.
+    pub read_only: bool,
 }
 
 struct Hosted {
@@ -73,6 +82,9 @@ struct Hosted {
     origins: Vec<String>,
     authority: Arc<Authority>,
     signing: Semaphore,
+    proxies: Vec<IpAddr>,
+    visitors: Visitors,
+    read_only: bool,
 }
 
 impl Hosted {
@@ -84,7 +96,11 @@ impl Hosted {
     fn sign_out(self: &Arc<Self>, sessions: Vec<Zeroizing<String>>) {
         for session in sessions {
             let hosted = Arc::clone(self);
-            tokio::spawn(async move { signin::sign_out(&hosted.server, &session).await });
+            tokio::spawn(async move {
+                if let Err(error) = signin::sign_out(&hosted.server, &session).await {
+                    tracing::warn!(error = %error, "mcp.oauth.sign-out-failed");
+                }
+            });
         }
     }
 }
@@ -101,30 +117,64 @@ pub async fn serve(options: Options) -> McpResult<()> {
         .map_err(|error| {
             McpError::Usage(format!("Cannot listen on {}: {error}", options.listen))
         })?;
-    let app = router(server, &options.url, options.origins, Arc::default())?;
+    let mut hosted = hosted(
+        server,
+        &options.url,
+        options.origins,
+        options.proxies,
+        Arc::default(),
+    )?;
+    if let Some(hosted) = Arc::get_mut(&mut hosted) {
+        hosted.read_only = options.read_only;
+    }
+    // Ends grants nobody uses, also when nobody signs in.
+    let sweeper = Arc::clone(&hosted);
+    let sweeping = tokio::spawn(async move {
+        let mut every = tokio::time::interval(SWEEP);
+        loop {
+            every.tick().await;
+            sweeper.sign_out(sweeper.authority.sweep());
+        }
+    });
     tracing::info!(listen = %options.listen, url = %options.url, "mcp.http.listening");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(stop())
-        .await
-        .map_err(|error| McpError::Internal(error.to_string()))
+    let served = listen::serve(listener, routes(hosted), stop()).await;
+    sweeping.abort();
+    served.map_err(|error| McpError::Internal(error.to_string()))
 }
 
-/// The routes, for `serve` and tests. `url` is the public address (see [`Options::url`]);
-/// `authority` holds the grants (a test approves sign-ins through it directly).
+/// The routes, for tests. `url` is the public address (see [`Options::url`]); `authority` holds
+/// the grants (a test approves sign-ins through it directly).
 pub fn router(
     server: Server,
     url: &str,
     origins: Vec<String>,
+    proxies: Vec<IpAddr>,
     authority: Arc<Authority>,
 ) -> McpResult<Router> {
-    let hosted = Arc::new(Hosted {
+    hosted(server, url, origins, proxies, authority).map(routes)
+}
+
+fn hosted(
+    server: Server,
+    url: &str,
+    origins: Vec<String>,
+    proxies: Vec<IpAddr>,
+    authority: Arc<Authority>,
+) -> McpResult<Arc<Hosted>> {
+    Ok(Arc::new(Hosted {
         server,
         url: public(url)?,
         origins,
         authority,
         signing: Semaphore::new(SIGN_INS),
-    });
-    Ok(Router::new()
+        proxies,
+        visitors: Visitors::default(),
+        read_only: false,
+    }))
+}
+
+fn routes(hosted: Arc<Hosted>) -> Router {
+    Router::new()
         .route("/mcp", post(mcp))
         .route("/.well-known/oauth-protected-resource", get(resource))
         .route("/.well-known/oauth-protected-resource/mcp", get(resource))
@@ -133,7 +183,37 @@ pub fn router(
         .route("/authorize", get(authorize).post(sign_in))
         .route("/token", post(token))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
-        .with_state(hosted))
+        .layer(middleware::from_fn(|request, next| {
+            listen::deadlines(BODY_LIMIT, request, next)
+        }))
+        .with_state(hosted)
+}
+
+/// The visitor's address: the peer, or what a trusted proxy says in `X-Forwarded-For`.
+fn visitor(proxies: &[IpAddr], peer: IpAddr, headers: &HeaderMap) -> IpAddr {
+    let peer = peer.to_canonical();
+    if !proxies.contains(&peer) {
+        return peer;
+    }
+    // Proxies append, so the last address that is none of them is the one they saw. Anything
+    // before a hop that cannot be read could be the visitor's own words.
+    let hops = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .flat_map(|value| value.to_str().unwrap_or("?").split(','))
+        .collect::<Vec<_>>();
+    for hop in hops.into_iter().rev() {
+        let hop = hop.trim();
+        let address = hop
+            .parse::<IpAddr>()
+            .or_else(|_| hop.parse::<SocketAddr>().map(|socket| socket.ip()));
+        match address.map(|address| address.to_canonical()) {
+            Ok(address) if proxies.contains(&address) => {}
+            Ok(address) => return address,
+            Err(_) => break,
+        }
+    }
+    peer
 }
 
 /// Reads the public address: `https`, or `http` on a loopback address, at the root of its host.
@@ -381,6 +461,7 @@ fn see(location: &str) -> Response {
 /// The sign-in form's post: signs in to the API and sends the code back.
 async fn sign_in(
     State(hosted): State<Arc<Hosted>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Form(params): Form<HashMap<String, String>>,
 ) -> Response {
@@ -408,8 +489,18 @@ async fn sign_in(
     if username.is_empty() || password.is_empty() {
         return again("Enter your username and password.", StatusCode::BAD_REQUEST);
     }
+    let peer = peer.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |peer| peer.0.0.ip());
+    let visitor = visitor(&hosted.proxies, peer, &headers);
+    // Counted before a place is taken, so that one visitor's wrong passwords keep out nobody else.
+    if !hosted.visitors.attempt(visitor) {
+        return again(
+            "Too many sign-in attempts. Wait a while and try again.",
+            StatusCode::TOO_MANY_REQUESTS,
+        );
+    }
     // Waits a little for a free slot, so a few slow or failed sign-ins do not turn people away.
     let Ok(Ok(_permit)) = tokio::time::timeout(WAIT, hosted.signing.acquire()).await else {
+        hosted.visitors.give_back(visitor);
         return again(
             "This server is busy signing other people in. Try again in a moment.",
             StatusCode::TOO_MANY_REQUESTS,
@@ -418,17 +509,27 @@ async fn sign_in(
     let (room, ended) = hosted.authority.room();
     hosted.sign_out(ended);
     if !room {
+        hosted.visitors.give_back(visitor);
         return again(
             "This server holds as many connections as it can. Try again later.",
             StatusCode::SERVICE_UNAVAILABLE,
         );
     }
     let agent = format!("{AGENT} ({})", checked.client.name);
-    let session = match signin::password(&hosted.server, username, &password, &agent).await {
+    let session =
+        signin::password(&hosted.server, username, &password, &agent, Some(visitor)).await;
+    let session = match session {
         Ok(session) => session,
-        Err(error) => return again(&readable(&error), StatusCode::UNAUTHORIZED),
+        Err(error) => {
+            // Only wrong credentials count: not a hub that is down or busy.
+            if !matches!(error, McpError::Usage(_)) {
+                hosted.visitors.give_back(visitor);
+            }
+            return again(&readable(&error), StatusCode::UNAUTHORIZED);
+        }
     };
-    let read_only = params.contains_key("read_only");
+    hosted.visitors.give_back(visitor);
+    let read_only = hosted.read_only || params.contains_key("read_only");
     let approval = Approval {
         client: checked.client_id.clone(),
         redirect: checked.redirect.clone(),
@@ -450,7 +551,7 @@ async fn sign_in(
             ))
         }
         Err(session) => {
-            signin::sign_out(&hosted.server, &session).await;
+            hosted.sign_out(vec![session]);
             again(
                 "This server holds as many connections as it can. Try again later.",
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -515,9 +616,12 @@ async fn token(
 
 /// The refresh grant, after checking the session with the API: a revoked session ends the
 /// grant here too, not only at the next request.
-async fn refresh(hosted: &Hosted, token: &str, client: &str) -> Result<Tokens, Refusal> {
+async fn refresh(hosted: &Arc<Hosted>, token: &str, client: &str) -> Result<Tokens, Refusal> {
     let refused = || Refusal::new("invalid_grant", "The refresh token is unknown or used.");
-    let (id, grant) = hosted.authority.holder(token).ok_or_else(refused)?;
+    let Some((id, grant)) = hosted.authority.holder(token) else {
+        hosted.sign_out(hosted.authority.replayed(token).into_iter().collect());
+        return Err(refused());
+    };
     let me = hosted
         .server
         .send(Method::GET, "api/auth/me", &[], Some(&grant.session), None)
@@ -651,4 +755,30 @@ fn unauthorized(hosted: &Hosted) -> Response {
         response.headers_mut().insert(WWW_AUTHENTICATE, value);
     }
     response
+}
+
+#[cfg(test)]
+mod visitor_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_trusted_proxy_names_the_visitor() {
+        let proxy: IpAddr = "172.18.0.2".parse().expect("address");
+        let stranger: IpAddr = "192.0.2.7".parse().expect("address");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("10.0.0.1, 192.0.2.7"),
+        );
+        assert_eq!(visitor(&[proxy], proxy, &headers), stranger);
+        assert_eq!(visitor(&[], proxy, &headers), proxy);
+        assert_eq!(visitor(&[proxy], stranger, &headers), stranger);
+        let hop = |value: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-forwarded-for", HeaderValue::from_static(value));
+            visitor(&[proxy], proxy, &headers)
+        };
+        assert_eq!(hop("10.0.0.1, 192.0.2.7:5555"), stranger);
+        assert_eq!(hop("10.0.0.1, unknown"), proxy);
+    }
 }

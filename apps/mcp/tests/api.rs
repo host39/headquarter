@@ -539,6 +539,7 @@ async fn the_http_transport_signs_each_person_in_on_their_own() {
         Server::new(&world.base).expect("client"),
         PUBLIC,
         Vec::new(),
+        Vec::new(),
         Arc::clone(&authority),
     )
     .expect("router");

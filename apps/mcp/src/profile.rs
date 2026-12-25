@@ -44,6 +44,17 @@ impl Drop for Profile {
     }
 }
 
+/// Whether `HEADQUARTER_MCP_READ_ONLY` asks for read only.
+pub fn read_only_environment() -> McpResult<bool> {
+    match std::env::var("HEADQUARTER_MCP_READ_ONLY").as_deref() {
+        Ok("true") => Ok(true),
+        Ok("false") | Err(_) => Ok(false),
+        Ok(other) => Err(McpError::Usage(format!(
+            "HEADQUARTER_MCP_READ_ONLY must be 'true' or 'false', not '{other}'."
+        ))),
+    }
+}
+
 /// Where one profile is kept.
 pub enum Store {
     File(PathBuf),
@@ -82,15 +93,7 @@ impl Store {
         ) else {
             return Ok(None);
         };
-        let read_only = match std::env::var("HEADQUARTER_MCP_READ_ONLY").as_deref() {
-            Ok("true") => true,
-            Ok("false") | Err(_) => false,
-            Ok(other) => {
-                return Err(McpError::Usage(format!(
-                    "HEADQUARTER_MCP_READ_ONLY must be 'true' or 'false', not '{other}'."
-                )));
-            }
-        };
+        let read_only = read_only_environment()?;
         Ok(Some(Self::Environment {
             server,
             token,

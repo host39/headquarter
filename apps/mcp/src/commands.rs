@@ -55,7 +55,7 @@ pub async fn login(store: &Store, name: &str, options: Login) -> McpResult<()> {
             None => ask("Username: ")?,
         };
         let password = secret("Password: ")?;
-        signin::password(&server, &username, &password, AGENT).await?
+        signin::password(&server, &username, &password, AGENT, None).await?
     };
     let me = server
         .send(Method::GET, "api/auth/me", &[], Some(&token), None)
@@ -68,8 +68,11 @@ pub async fn login(store: &Store, name: &str, options: Login) -> McpResult<()> {
         .ok()
         .flatten()
         .filter(|old| old.token != *token)
+        && signin::sign_out(&Server::new(&old.server)?, &old.token)
+            .await
+            .is_err()
     {
-        signin::sign_out(&Server::new(&old.server)?, &old.token).await;
+        say("The earlier session could not be ended. End it in Headquarter under Settings.");
     }
     store.save(&Profile {
         server: server.base().to_owned(),
@@ -90,7 +93,14 @@ pub async fn login(store: &Store, name: &str, options: Login) -> McpResult<()> {
 /// Ends the session on the server and forgets the profile.
 pub async fn logout(store: &Store) -> McpResult<()> {
     if let Some(profile) = store.load()? {
-        signin::sign_out(&Server::new(&profile.server)?, &profile.token).await;
+        // Kept on failure, so that a second try can still end the session.
+        signin::sign_out(&Server::new(&profile.server)?, &profile.token)
+            .await
+            .map_err(|error| {
+                McpError::Usage(format!(
+                    "Not signed out, the session goes on: {error} Try again, or end it in Headquarter under Settings."
+                ))
+            })?;
     }
     store.remove()?;
     say("Signed out.");
