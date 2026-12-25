@@ -282,13 +282,14 @@ The agent runs as root on OpenWrt: reading WireGuard peers needs `CAP_NET_ADMIN`
 wget -O /tmp/headquarter-agent.apk <release URL>/headquarter-agent_<version>_<arch>.apk
 wget -O /etc/apk/keys/headquarter-agent.pem https://host39.github.io/headquarter/openwrt/headquarter-agent.pem
 apk add /tmp/headquarter-agent.apk                     # checks the signature against the key
+apk add headquarter-agent                              # so `apk upgrade` takes later releases
 uci set headquarter-agent.agent.hub='192.168.1.10:3443' && uci commit headquarter-agent
 headquarter-agent sample                               # what this router would share
 headquarter-agent enroll < /tmp/token                  # the token from the portal
 service headquarter-agent start
 ```
 
-`apk --print-arch` names the router's architecture. After a firmware upgrade with `sysupgrade`, the config, identity, feed key and feed line stay, so `apk update && apk add headquarter-agent` brings the agent back without enrolling again. Whether attended sysupgrade (`owut`, ASU) carries a package from a third-party feed into its image was not tested; if the agent is gone afterwards, the same two commands restore it.
+`apk --print-arch` names the router's architecture. Installing a file makes apk keep exactly that package, so repeat `apk add headquarter-agent` after every installation from a file. The updater does this itself. After a firmware upgrade with `sysupgrade`, the config, identity, feed key and feed line stay, so `apk update && apk add headquarter-agent` brings the agent back without enrolling again. Whether attended sysupgrade (`owut`, ASU) carries a package from a third-party feed into its image was not tested; if the agent is gone afterwards, the same two commands restore it.
 
 ### Feed
 
@@ -298,7 +299,7 @@ Before the first release the owner adds a second secret to the `release` environ
 
 ### Checks and Measurements
 
-`scripts/agent-openwrt-check.sh <apk>` installs an `x86_64` or `mips_24kc` package in the matching `openwrt/rootfs` 25.12 image (`mips_24kc` under QEMU): files and modes, the service enabled but not started before enrollment, `status` and `sample` reading the UCI config (a typo refused, only listed fields reported, a DHCP host and a lease found), an upgrade that keeps a changed config, and a removal that keeps the identity. As root on a kernel with WireGuard it also reads the peers of a throwaway interface from the container. The x86_64 and mips agent jobs run it on pull requests.
+`scripts/agent-openwrt-check.sh <apk> <newer apk>` installs an `x86_64` or `mips_24kc` package in the matching `openwrt/rootfs` 25.12 image (`mips_24kc` under QEMU): files and modes, the service enabled but not started before enrollment, `status` and `sample` reading the UCI config (a typo refused, only listed fields reported, a DHCP host and a lease found), an upgrade that keeps a changed config, a removal that keeps the identity, and that `apk upgrade` takes a newer package from a feed after an installation from a file. As root on a kernel with WireGuard it also reads the peers of a throwaway interface from the container. The x86_64 and mips agent jobs run it on pull requests.
 
 Measured on 2026-12-19 with that script and the release build of this change:
 
