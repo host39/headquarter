@@ -248,6 +248,7 @@ impl Command {
             action,
             json!({
                 "command": self.id,
+                "requestedBy": self.requested_by,
                 "capability": self.capability().id(),
                 "arguments": self.action.arguments(),
                 "state": self.state.id(),

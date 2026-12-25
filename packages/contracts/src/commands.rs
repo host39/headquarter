@@ -51,10 +51,12 @@ pub struct CommandDto {
     pub state: CommandState,
     /// Why it was refused (`read_only`, `policy.device_off`, `policy.owner_off`, `unsupported`,
     /// `invalid`), failed (the device's words) or cancelled (`owner.declined`,
-    /// `permission.removed`).
+    /// `permission.removed`, `withdrawn`).
     pub reason: Option<String>,
     /// The administrator who sent it.
     pub requested_by: String,
+    /// Their username; `null` when the account was deleted.
+    pub requested_by_name: Option<String>,
     /// The owner who approved or declined it.
     pub approved_by: Option<String>,
     pub created_at: String,

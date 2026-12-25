@@ -68,7 +68,9 @@ export function usePeople() {
   return useQuery({ queryKey: ["people"], queryFn: fetchPeople, enabled });
 }
 
-const nameOf = ({ displayName, username }: UserResponse) => displayName || username;
+/** Anyone may pick any display name, so the username always goes with it. */
+const nameOf = ({ displayName, username }: UserResponse) =>
+  displayName && displayName !== username ? `${displayName} (${username})` : username;
 
 /** Answers the name of an account id; people who may not list accounts only see their own. */
 export function usePersonName(): (id: unknown) => string {

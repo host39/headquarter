@@ -5,7 +5,7 @@
 //! The hub checks first so the portal can say why at once; the agent decides last. Every state a
 //! command reaches is written to the audit log.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use headquarter_protocol::limits::POLL_COMMANDS;
@@ -134,6 +134,22 @@ impl CommandService {
             .collect();
         self.devices.insert_commands(&commands, &audits).await?;
         Ok(commands)
+    }
+
+    /// The usernames of the accounts that still exist, to name who sent a change.
+    pub async fn usernames(&self, ids: &[Uuid]) -> DomainResult<BTreeMap<Uuid, String>> {
+        let ids: BTreeSet<Uuid> = ids.iter().copied().collect();
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let ids: Vec<Uuid> = ids.into_iter().collect();
+        Ok(self
+            .accounts
+            .accounts(&ids)
+            .await?
+            .into_iter()
+            .map(|account| (account.id, account.username))
+            .collect())
     }
 
     /// A command, for its device's owner and administrators.

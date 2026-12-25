@@ -58,6 +58,8 @@ const changeSchema = z
     target: z.string(),
     servers: z.array(z.string()),
     version: z.string(),
+    gateway: z.string(),
+    interface: z.string(),
   })
   .partial();
 
@@ -69,7 +71,7 @@ export const CAPABILITIES: Record<string, string> = {
   "tailnet.refresh": "Refresh Tailnet",
 };
 
-/** A change sent to a device: `Add host entry wikilab.lab.home`. */
+/** A change sent to a device with all it says: `Set host entry wikilab.lab.home to 10.0.0.2`. */
 export function changeText(capability: string, input: unknown): string {
   const change = changeSchema.safeParse(input).data ?? {};
   const removes = change.op === "remove";
@@ -81,9 +83,14 @@ export function changeText(capability: string, input: unknown): string {
         ? `Change DNS servers to ${change.servers.join(", ")}`
         : "Clear DNS servers";
     case "hosts.entries":
-      return `${removes ? "Remove" : "Add"} host entry ${change.name}`;
-    case "routes.static":
-      return `${removes ? "Remove" : "Add"} static route ${change.target}`;
+      return removes
+        ? `Remove host entry ${change.name}`
+        : `Set host entry ${change.name} to ${change.address}`;
+    case "routes.static": {
+      if (removes) return `Remove static route ${change.target}`;
+      const on = change.interface ? ` on ${change.interface}` : "";
+      return `Set static route ${change.target} via ${change.gateway}${on}`;
+    }
     case "tailnet.refresh":
       return "Refresh tailnet";
     default:
@@ -175,11 +182,18 @@ const POLICY = new Set([
 
 export type Told = { action: string; outcome: Outcome; reason: string };
 
+/** Who sent a change, to follow its text. */
+export const sentBy = (name: string | null | undefined): string =>
+  name ? `, sent by ${name}` : "";
+
 /** An entry in words. `person` answers the name of an account id. */
-export function tell({ action, details }: ActivityDto, person: (id: unknown) => string): Told {
+export function tell(
+  { action, details, senderName }: ActivityDto,
+  person: (id: unknown) => string
+): Told {
   const known = detailsSchema.safeParse(details).data ?? {};
   return {
-    action: actionText(action, known, person),
+    action: actionText(action, known, person) + sentBy(senderName),
     outcome: COMMAND_OUTCOMES[action] ?? (POLICY.has(action) ? "policy" : "done"),
     reason: action === "command.queued" ? "Waiting for the device" : reasonText(known.reason),
   };
@@ -217,7 +231,9 @@ export function changesOf(entries: ActivityDto[]): Change[] {
 export function failedChanges(changes: Change[]): Change[] {
   const seen = new Set<string>();
   return changes.filter(({ capability, input, entry }) => {
-    const subject = `${entry.deviceId} ${changeText(capability, input)}`;
+    // The same entry or route sent again, whatever it now says, replaces the failed one.
+    const { name, target } = changeSchema.safeParse(input).data ?? {};
+    const subject = `${entry.deviceId} ${capability} ${name ?? target ?? ""}`;
     if (seen.has(subject)) return false;
     seen.add(subject);
     return ["failed", "noResult", "expired"].includes(COMMAND_OUTCOMES[entry.action] ?? "");
