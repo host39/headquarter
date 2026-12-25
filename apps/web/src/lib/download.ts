@@ -8,9 +8,12 @@ export function download(name: string, type: string, text: string): void {
   URL.revokeObjectURL(url);
 }
 
-/** A CSV cell. A leading formula sign gets a quote, so spreadsheets do not run what devices sent. */
+/**
+ * A CSV cell. A formula sign at the start, or after a semicolon, tab or line break, where some
+ * spreadsheets split a line, gets a quote, so they do not run what devices sent.
+ */
 function cell(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  const safe = value.replace(/^(?=[=+\-@\t\r])|(?<=[;\t\r\n]"*)(?=[=+\-@])/g, "'");
   return /[",\n\r]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }
 

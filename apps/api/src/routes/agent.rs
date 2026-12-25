@@ -220,6 +220,9 @@ async fn poll(
     Extension(peer): Extension<Peer>,
     JsonBody(message): JsonBody<Poll>,
 ) -> Answer<Json<PollAnswer>> {
+    message
+        .validate()
+        .map_err(|error| DomainError::validation(error.to_string()))?;
     let mut device = authenticate(&state, &peer, Some(message.settings)).await?;
     let hold = state.polls.hold(device.id);
     let mut woken = pin!(hold.notify.notified());
@@ -816,6 +819,8 @@ mod tests {
             (heartbeat.status, heartbeat.body["commands"].clone()),
             (StatusCode::OK, json!([]))
         );
+        let too_large = agent.post(paths::POLL, &poll(u64::MAX)).await;
+        assert_eq!(too_large.status, StatusCode::BAD_REQUEST);
         let behind = agent.post(paths::POLL, &poll(0)).await;
         assert_eq!(behind.body["settings"], 1);
         let accepted = agent

@@ -80,14 +80,7 @@ pub async fn stream_app_logs(
     PathParams(key): PathParams<String>,
     QueryParams(query): QueryParams<StreamQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, HttpError> {
-    let permit = Arc::clone(&state.streams)
-        .try_acquire_owned()
-        .map_err(|_| {
-            DomainError::business_rule(
-                "Too many live log streams are open. Close one and try again.",
-                "TOO_MANY_STREAMS",
-            )
-        })?;
+    let streams = Arc::clone(&state.streams);
     let mut tail = Tail {
         state,
         session,
@@ -98,11 +91,18 @@ pub async fn stream_app_logs(
         events: VecDeque::new(),
         ends: Instant::now() + LIFETIME,
         ended: false,
-        _permit: permit,
+        permit: None,
     };
     // The first read answers errors with their HTTP status, and marks the lines already there as
     // sent: the logs route reads those.
     let first = tail.read().await?;
+    // Taken only now, so that a request the read refuses holds none of the places.
+    tail.permit = Some(streams.try_acquire_owned().map_err(|_| {
+        DomainError::business_rule(
+            "Too many live log streams are open. Close one and try again.",
+            "TOO_MANY_STREAMS",
+        )
+    })?);
     tail.status(first.status);
     let now = Timestamp::now();
     for line in &first.lines {
@@ -128,7 +128,7 @@ struct Tail {
     ends: Instant,
     ended: bool,
     /// Held while the stream is open.
-    _permit: OwnedSemaphorePermit,
+    permit: Option<OwnedSemaphorePermit>,
 }
 
 impl Tail {

@@ -20,7 +20,9 @@ pub mod telemetry;
 pub mod web;
 
 use headquarter_middleware::RsAuth;
-use utoipa::OpenApi;
+use utoipa::OpenApi as _;
+use utoipa::openapi::OpenApi;
+use utoipa::openapi::security::SecurityRequirement;
 use utoipa_axum::router::OpenApiRouter;
 
 use crate::config::AppState;
@@ -29,7 +31,7 @@ use crate::routes::docs::ApiDoc;
 /// Every documented route, collected into one router plus the OpenAPI document.
 pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
     // utoipa fills `info.license` from the workspace `license` in Cargo.toml.
-    OpenApiRouter::with_openapi(ApiDoc::openapi())
+    let mut router = OpenApiRouter::with_openapi(ApiDoc::openapi())
         .merge(health::router())
         .merge(devices::router(auth))
         .merge(commands::router(auth))
@@ -39,7 +41,43 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .merge(telemetry::router(auth))
         .merge(logs::router(auth))
         .merge(apps::router(auth))
-        .nest("/api", auth.router())
+        .nest("/api", auth.router());
+    mark_sessions(router.get_openapi_mut());
+    router
+}
+
+/// The routes under `/api/v1/` that also answer without a session, with what anybody may see.
+const OPEN: [&str; 3] = [
+    "/api/v1/apps",
+    "/api/v1/apps/{appKey}",
+    "/api/v1/apps/{appKey}/icon",
+];
+
+/// Says in the API document which of the hub's routes need a session; RSAuth marks its own.
+fn mark_sessions(openapi: &mut OpenApi) {
+    let session = SecurityRequirement::new("bearerAuth", Vec::<String>::new());
+    for (path, item) in &mut openapi.paths.paths {
+        if !path.starts_with("/api/v1/") {
+            continue;
+        }
+        let security = if OPEN.contains(&path.as_str()) {
+            vec![SecurityRequirement::default(), session.clone()]
+        } else {
+            vec![session.clone()]
+        };
+        for operation in [
+            &mut item.get,
+            &mut item.put,
+            &mut item.post,
+            &mut item.delete,
+            &mut item.patch,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            operation.security = Some(security.clone());
+        }
+    }
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ pub use crate::auth::{
     AuthConfig, Guard, Identity, RsAuth, Session, generate_setup, guard, level_of, register_first,
     sign_in,
 };
-pub use crate::cors::{CorsOptions, cors};
+pub use crate::cors::{CorsOptions, cors, origin};
 pub use crate::deadline::{REQUEST_TIMEOUT, deadline};
 pub use crate::error_handler::{HttpError, method_not_allowed, not_found};
 pub use crate::extract::{JsonBody, PathParams, QueryParams};

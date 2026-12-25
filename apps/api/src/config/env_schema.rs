@@ -1,5 +1,6 @@
 //! API configuration parsed from environment variables. See `docs/env.md`.
 
+use headquarter_middleware::origin;
 use std::path::{Path, PathBuf};
 
 use headquarter_core::{Environment, LogLevel, MAX_LOG_DAYS};
@@ -72,10 +73,15 @@ impl AppConfig {
         let port = parser.parse_or::<u16>("PORT", 3000);
         let log_level = parser.parse_or("LOG_LEVEL", LogLevel::Info);
         let auto_migrate = parser.parse_or("AUTO_MIGRATE", true);
-        let cors_allowed_origins = parser
+        let entries = parser
             .optional("CORS_ALLOWED_ORIGINS")
             .map(|value| comma_list(&value))
             .unwrap_or_default();
+        let cors_allowed_origins: Vec<String> =
+            entries.iter().filter_map(|entry| origin(entry)).collect();
+        if cors_allowed_origins.len() != entries.len() {
+            parser.reject("CORS_ALLOWED_ORIGINS");
+        }
         let device_key_file = parser
             .optional("DEVICE_KEY_FILE")
             .map_or_else(|| PathBuf::from("data/device-key.der"), PathBuf::from);
@@ -325,12 +331,20 @@ mod tests {
     fn splits_cors_origins() {
         let config = AppConfig::parse(&env(&[
             ("ENVIRONMENT", "local"),
-            ("CORS_ALLOWED_ORIGINS", "app.example.com, .example.org,"),
+            (
+                "CORS_ALLOWED_ORIGINS",
+                "https://app.example.com, http://hq.example.org:8080,",
+            ),
         ]))
         .expect("valid");
         assert_eq!(
             config.cors_allowed_origins,
-            vec!["app.example.com", ".example.org"]
+            vec!["https://app.example.com", "http://hq.example.org:8080"]
         );
+        AppConfig::parse(&env(&[
+            ("ENVIRONMENT", "local"),
+            ("CORS_ALLOWED_ORIGINS", "app.example.com"),
+        ]))
+        .expect_err("a host name is not an origin");
     }
 }
