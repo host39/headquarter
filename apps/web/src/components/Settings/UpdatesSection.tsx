@@ -22,18 +22,20 @@ const files = ({ artifacts }: ReleaseDto) => {
 
 export const UpdatesSection: FC = () => {
   const releases = useReleases();
-  const devices = useDevices().data ?? [];
+  const query = useDevices();
+  const devices = query.data ?? [];
   const send = useSendChange();
   const [asking, setAsking] = useState<DeviceDto[]>();
   const latest = releases.data?.find((release) => release.latest)?.version;
-  const behind = devices
-    .filter(({ state, details }) => state === "active" && details?.needsUpdate)
-    .slice(0, AT_ONCE);
+  const active = devices.filter(({ state }) => state === "active");
+  const all = active.filter(({ details }) => details?.needsUpdate);
+  const behind = all.slice(0, AT_ONCE);
+  const noRelease = active.some(({ details }) => details?.needsUpdate === null);
   return (
     <>
       <Card
         title="Devices To Update"
-        note={behind.length}
+        note={query.data && !noRelease ? all.length : undefined}
         actions={
           behind.length > 1 && (
             <Button small variant="primary" onClick={() => setAsking(behind)}>
@@ -42,25 +44,35 @@ export const UpdatesSection: FC = () => {
           )
         }
       >
-        {behind.length === 0 && (
-          <p className="px-4 py-8 text-center text-muted">Every Agent Is Up To Date</p>
-        )}
-        <ul className="px-4">
-          {behind.map((device) => (
-            <li key={device.id} className="list-row">
-              <DeviceIcon device={device} />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">{device.name}</span>
-                <span className="block text-[13px] text-muted">
-                  {device.details?.agentVersion} to {latest}
+        <Loaded
+          of={query}
+          empty={
+            behind.length === 0 &&
+            (noRelease ? "Unknown Until A Release Is On This Hub" : "Every Agent Is Up To Date")
+          }
+        >
+          <ul className="px-4">
+            {behind.map((device) => (
+              <li key={device.id} className="list-row">
+                <DeviceIcon device={device} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{device.name}</span>
+                  <span className="block text-[13px] text-muted">
+                    {device.details?.agentVersion} to {latest}
+                  </span>
                 </span>
-              </span>
-              <Button small onClick={() => setAsking([device])}>
-                Update
-              </Button>
-            </li>
-          ))}
-        </ul>
+                <Button small onClick={() => setAsking([device])}>
+                  Update
+                </Button>
+              </li>
+            ))}
+          </ul>
+          {all.length > behind.length && (
+            <p className="px-4 py-2.5 text-muted">
+              {all.length - behind.length} more are not listed here. Update these first.
+            </p>
+          )}
+        </Loaded>
       </Card>
       <Card title="Releases On This Hub">
         <Loaded of={releases} empty={releases.data?.length === 0 && "No Releases Yet"}>

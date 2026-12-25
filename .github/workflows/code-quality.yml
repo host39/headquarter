@@ -46,7 +46,8 @@ jobs:
     name: Lint and TypeScript
     needs: scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.ts == 'true' || needs.scope.outputs.markdown == 'true') }}
-    runs-on: ubuntu-slim
+    # Not `ubuntu-slim`: the portal test needs the runner's Chrome.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Require a successful scope check
@@ -96,6 +97,11 @@ jobs:
       - name: Build the web app
         if: needs.scope.outputs.ts == 'true'
         run: pnpm --filter @headquarter/web build
+
+      # Without an answer from the hub the portal must not look as if all is well.
+      - name: Open the portal in a browser against a failing hub
+        if: needs.scope.outputs.ts == 'true'
+        run: node scripts/portal-browser.mjs
 
   # Everything that needs Rust or Postgres.
   rust:

@@ -8,7 +8,7 @@ export type DeviceDetailsDto = { hostname: string, agentVersion: string,
 /**
  * The hub holds a newer agent release than this agent runs.
  */
-needsUpdate: boolean, 
+needsUpdate: boolean | null, 
 /**
  * The address of the device's latest request.
  */

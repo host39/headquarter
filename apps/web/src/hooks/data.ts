@@ -53,6 +53,16 @@ export function useReports(devices: DeviceDto[] | undefined): Map<string, Teleme
   });
 }
 
+/** Whether a report that should be there could not be loaded. */
+export function useReportsFailed(devices: DeviceDto[]): boolean {
+  const reads = useReads();
+  const wanted = devices.filter((device) => device.state === "active" && reads(device));
+  return useQueries({
+    queries: wanted.map(({ id }) => telemetryQuery(id)),
+    combine: (results) => results.some((result) => result.isError),
+  });
+}
+
 export function useApps() {
   return useQuery({ queryKey: ["apps"], queryFn: fetchApps, refetchInterval: REFRESH_MS });
 }

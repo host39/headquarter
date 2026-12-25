@@ -154,12 +154,22 @@ const Row: FC<RowProps> = ({ item, report, first }) => {
   );
 };
 
-type AttentionCardProps = { items: Attention[]; reports: Map<string, TelemetryDto> };
+type AttentionCardProps = {
+  items: Attention[];
+  reports: Map<string, TelemetryDto>;
+  /** What could not be loaded, so the list may lack rows. */
+  missing: string;
+};
 
-export const AttentionCard: FC<AttentionCardProps> = ({ items, reports }) => (
-  <Card title="Needs Attention" note={items.length}>
+export const AttentionCard: FC<AttentionCardProps> = ({ items, reports, missing }) => (
+  <Card title="Needs Attention" note={missing ? undefined : items.length}>
+    {missing && (
+      <p role="alert" className="px-4 py-3 text-muted">
+        This list may be incomplete. Not loaded: {missing}.
+      </p>
+    )}
     {items.length === 0 ? (
-      <p className="px-4 py-8 text-center text-muted">Nothing Needs Attention</p>
+      !missing && <p className="px-4 py-8 text-center text-muted">Nothing Needs Attention</p>
     ) : (
       <ul>
         {items.map((item, index) => (

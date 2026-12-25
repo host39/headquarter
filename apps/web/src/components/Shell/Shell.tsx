@@ -9,6 +9,7 @@ import { ShortcutsDialog } from "@web/components/Search/ShortcutsDialog";
 import { FailingJobs } from "@web/components/Shell/FailingJobs";
 import { Avatar, Logo } from "@web/components/Shell/Logo";
 import { type Opened, ShellContext } from "@web/components/Shell/ShellContext";
+import { StaleData } from "@web/components/Shell/StaleData";
 import { IN_APP, thisPhoneLink } from "@web/lib/phone";
 import { useShortcut, useShortcuts } from "@web/lib/shortcuts";
 import { initials } from "@web/lib/text";
@@ -215,6 +216,7 @@ export const Shell: FC = () => {
             tabIndex={-1}
             className="mx-auto max-w-384 px-4 pt-3 pb-24 outline-none md:px-8 md:pt-6 md:pb-10"
           >
+            <StaleData />
             <FailingJobs administrator={administrator} />
             <Outlet />
           </main>
