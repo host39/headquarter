@@ -207,4 +207,4 @@ This is a personal homelab project. Ideas and issues are welcome in the issue tr
 
 Headquarter is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may use, modify, and share it for noncommercial purposes. Commercial use is not permitted under this license.
 
-The Headquarter™ name and logo are trademarks of this project and are not covered by the license. See [TRADEMARKS.md](TRADEMARKS.md) before using them anywhere else.
+See [BRANDING.md](BRANDING.md) for logo and icon reuse, including in forks.

@@ -62,6 +62,6 @@ Every text colour is at least 4.5:1 on the page background of its theme; `palett
 
 The SVGs and PNGs are generated from one geometry. Re-export PNGs from the SVGs rather than editing them by hand.
 
-## Trademark
+## Branding Permissions
 
-The Headquarter™ name and logo are trademarks of this project. The repository's license does not cover them or the image files in this folder, and nobody may use them for another project. See [TRADEMARKS.md](../../TRADEMARKS.md).
+See [BRANDING.md](../../BRANDING.md) for logo and icon reuse, including in forks.
