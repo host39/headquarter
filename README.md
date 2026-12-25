@@ -193,7 +193,7 @@ See [docs/env.md](./docs/env.md) for the full reference. `make setup` creates `a
 - **MCP**: [docs/mcp.md](./docs/mcp.md) (Headquarter's tools for AI clients and Copilot, `headquarter-mcp`)
 - [Deploy the hub](./docs/deployment-container.md) with `deploy/compose.yaml`: the server, PostgreSQL, a reverse proxy for TLS, backups and the hub's own agent
 - **Shared conventions** (what flows from this template to other repos, and how): [docs/template/README.md](https://github.com/atb00ker/template-rust-init/blob/main/docs/template/README.md)
-- **Dependency updates**: [docs/dependency-updates.md](./docs/dependency-updates.md) (the seven-day cooldown)
+- **Dependency updates**: [docs/dependency-updates.md](./docs/dependency-updates.md) (no release wait before `1.0.0`)
 - [Agent instructions](./CLAUDE.md) for local commands, hooks, path rules and the shared DotMCP working agreement
 
 ## Contributing
