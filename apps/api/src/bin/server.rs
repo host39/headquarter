@@ -3,6 +3,7 @@
 //! commands, which register the first administrator or sign in and print a session token.
 
 use std::io::{self, Write};
+use std::net::Ipv4Addr;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,11 +18,15 @@ use headquarter_core::BoxError;
 use headquarter_database::operations::{migrate, restored};
 use headquarter_logger::Output;
 use rustls::ServerConfig;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
 /// Time the pool has to close, after `Limits::shutdown` and still before `docker stop` kills the process.
 const CLOSE: Duration = Duration::from_secs(1);
+
+/// Time the server has to answer its health check.
+const HEALTH: Duration = Duration::from_secs(3);
 
 #[tokio::main]
 async fn main() -> Result<ExitCode, BoxError> {
@@ -29,6 +34,8 @@ async fn main() -> Result<ExitCode, BoxError> {
     match (args.next(), args.next()) {
         (None, None) => Ok(run().await),
         (Some(command), None) if command == "migrate" => Ok(migrate::execute().await),
+        // The container's health check: the image has no shell and no `curl`.
+        (Some(command), None) if command == "health" => Ok(health().await),
         // Prints a new OPAQUE server setup for the secret store; every instance must share it.
         (Some(command), None) if command == "opaque-setup" => {
             writeln!(io::stdout(), "{}", headquarter_middleware::generate_setup())?;
@@ -64,10 +71,32 @@ async fn main() -> Result<ExitCode, BoxError> {
             }
         }
         _ => Err(
-            "usage: server [migrate | opaque-setup | release <directory> | restored | \
+            "usage: server [health | migrate | opaque-setup | release <directory> | restored | \
              admin <username> | session <username>]"
                 .into(),
         ),
+    }
+}
+
+/// Asks the server on this machine for `/health`, and fails when no `200` comes within
+/// [`HEALTH`].
+async fn health() -> ExitCode {
+    let port = std::env::var("PORT")
+        .ok()
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(3000);
+    let ask = async {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
+        stream
+            .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut status = [0; 12];
+        stream.read_exact(&mut status).await?;
+        io::Result::Ok(status.ends_with(b" 200"))
+    };
+    match tokio::time::timeout(HEALTH, ask).await {
+        Ok(Ok(true)) => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
     }
 }
 

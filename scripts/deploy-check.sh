@@ -71,6 +71,14 @@ jq -e '.items | length == 1 and .[0].state == "active" and .[0].lastSeenAt != nu
   exit 1
 }
 
+# The guide's other checks: the apps file loaded, the gateway a reverse proxy is trusted by, and
+# the health check.
+signed --fail "$api/api/v1/app-configuration" | jq -e '.data.error == null' >/dev/null ||
+  { echo "the hub did not load the apps file" >&2; exit 1; }
+[[ -n "$(docker network inspect "${COMPOSE_PROJECT_NAME}_hub" -f '{{(index .IPAM.Config 0).Gateway}}')" ]] ||
+  { echo "the hub network has no gateway to trust" >&2; exit 1; }
+docker compose exec -T api /server health || { echo "the health check fails" >&2; exit 1; }
+
 # The log store: only the server gets in. A program on this machine reaches the container's
 # address, a container reaches it only on the `logs` network.
 store=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' \

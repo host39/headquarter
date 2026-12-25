@@ -65,6 +65,18 @@ try {
   }
 
   forged = "Connected";
+  // A wrong password shows the form again with what went wrong, and no code.
+  await page.goto(`${server}/authorize?${new URLSearchParams(request)}`);
+  await page.fill('input[name="username"]', username);
+  await page.fill('input[name="password"]', `${password}-wrong`);
+  const [wrong] = await Promise.all([
+    page.waitForResponse((response) => response.request().method() === "POST"),
+    page.click('button[type="submit"]'),
+  ]);
+  assert.equal(wrong.status(), 401, "a wrong password");
+  await page.locator('input[name="password"]').waitFor();
+  assert.ok(page.url().startsWith(server), "a wrong password stays on the server");
+
   await page.goto(`${server}/authorize?${new URLSearchParams(request)}`);
   await page.fill('input[name="username"]', username);
   await page.fill('input[name="password"]', password);

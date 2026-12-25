@@ -765,6 +765,88 @@ mod tests {
             .expect("uuid")
     }
 
+    /// Bodies no agent sends: not JSON, the wrong shape, and numbers and names at their ends.
+    fn broken() -> Vec<(Vec<u8>, bool)> {
+        let most = u64::MAX;
+        let long = "x".repeat(10_000);
+        let shaped = [
+            json!(null),
+            json!([]),
+            json!(1),
+            json!({}),
+            json!({ "settings": most, "sent": most }),
+            json!({ "settings": -1, "sent": "soon" }),
+            json!({ "samples": [{ "time": most, "values": { "health.cpu": 1e308 } }], "sent": most }),
+            json!({ "samples": [{ "time": 0, "values": { "health.cpu": long, "": [] } }], "sent": 0 }),
+            json!({ "lines": [{ "time": most, "level": "error", "source": long, "name": long,
+                "message": "\u{0}" }], "sent": most }),
+            json!({ "supported": [long], "unavailable": [long], "policy": { "fields": [long] },
+                "sent": most }),
+            json!({ "results": [{ "id": "00000000-0000-0000-0000-000000000000",
+                "outcome": "applied", "reason": long }], "sent": most }),
+            json!({ "token": long, "secret": long, "platform": long, "hostname": long }),
+            json!({ "key": long, "version": long }),
+        ];
+        let mut bodies: Vec<(Vec<u8>, bool)> = shaped
+            .iter()
+            .map(|body| (body.to_string().into_bytes(), false))
+            .collect();
+        bodies.extend([
+            (Vec::new(), false),
+            (b"{".to_vec(), false),
+            (vec![0xff, 0xfe, 0x00], false),
+            ("[".repeat(100_000).into_bytes(), false),
+            (b"not gzip".to_vec(), true),
+        ]);
+        bodies
+    }
+
+    /// Nothing an enrolled device sends is the hub's own failure.
+    #[tokio::test]
+    async fn broken_requests_are_refused_and_never_fail_the_hub() {
+        for path in [
+            paths::ENROLL,
+            paths::POLL,
+            paths::SETTINGS,
+            paths::CAPABILITIES,
+            paths::REPORTS,
+            paths::LOGS,
+            paths::RESULTS,
+            paths::ROTATE,
+            paths::UPDATE,
+        ] {
+            let hub = start(Network::PRIVATE).await;
+            let identity = Identity::new();
+            let mut agent = Agent::connect(&hub, Some(&identity), hub.pin())
+                .await
+                .expect("connected");
+            let token = hub.token().await;
+            let enrolled = agent.post(paths::ENROLL, &enroll(&token)).await;
+            let id = device_id(&enrolled);
+            hub.devices.approve(&hub.admin, id).await.expect("approved");
+            for (body, gzip) in broken() {
+                let request = || json_request(path, body.clone(), gzip);
+                let response = match agent.send(request()).await {
+                    Ok(response) => response,
+                    // The hub closed the connection after the last refusal.
+                    Err(_) => {
+                        agent = Agent::connect(&hub, Some(&identity), hub.pin())
+                            .await
+                            .expect("connected again");
+                        agent.send(request()).await.expect("response")
+                    }
+                };
+                assert!(
+                    !response.status.is_server_error(),
+                    "{path} {} {}: {:.200}",
+                    response.status,
+                    response.body,
+                    String::from_utf8_lossy(&body)
+                );
+            }
+        }
+    }
+
     /// The issue's acceptance check over real mutual TLS: an enrolled agent sends a heartbeat and
     /// a report; an unknown key and a revoked device are refused.
     #[tokio::test]
