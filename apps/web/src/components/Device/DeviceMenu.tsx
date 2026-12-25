@@ -39,6 +39,11 @@ export const DeviceMenu: FC<{ device: DeviceDto }> = ({ device }) => {
   const send = useSendChange();
   const close = () => setAsking(undefined);
 
+  const replaceItem: MenuItem = {
+    label: "Replace Device",
+    icon: <LuReplace aria-hidden />,
+    action: () => setAsking("replace"),
+  };
   const active: MenuItem[] = [
     { label: "Edit Device", icon: <LuPencil aria-hidden />, action: () => setAsking("edit") },
     {
@@ -61,11 +66,7 @@ export const DeviceMenu: FC<{ device: DeviceDto }> = ({ device }) => {
         ]
       : []),
     { label: "Change Key", icon: <LuKeyRound aria-hidden />, action: () => setAsking("rotate") },
-    {
-      label: "Replace Device",
-      icon: <LuReplace aria-hidden />,
-      action: () => setAsking("replace"),
-    },
+    replaceItem,
     {
       label: "Revoke Device",
       icon: <LuBan aria-hidden />,
@@ -75,6 +76,7 @@ export const DeviceMenu: FC<{ device: DeviceDto }> = ({ device }) => {
     },
   ];
   const archived: MenuItem[] = [
+    ...(device.state === "revoked" ? [replaceItem] : []),
     {
       label: "Delete Device",
       icon: <LuTrash2 aria-hidden />,
@@ -140,7 +142,7 @@ export const DeviceMenu: FC<{ device: DeviceDto }> = ({ device }) => {
             onConfirm={() => replace.mutateAsync({ replaces: device.id, expiry: "1h" })}
           >
             The next device that enrolls with this token takes over the name, owner and history of{" "}
-            {device.name}, once you approve it. The old one is then cut off.
+            {device.name}, once you approve it. The old one can no longer connect.
           </Confirm>
         ))}
     </>

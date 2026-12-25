@@ -125,9 +125,9 @@ impl DeviceService {
                     .with_field("replaces"));
                 }
                 let target = self.find(target).await?;
-                if target.state != DeviceState::Active {
+                if !replaceable(target.state) {
                     return Err(DomainError::business_rule(
-                        "Only an active device can be replaced.",
+                        "Only an active or revoked device can be replaced.",
                         "DEVICE_STATE",
                     )
                     .with_context("state", target.state.id()));
@@ -345,7 +345,8 @@ impl DeviceService {
     }
 
     /// Approves a pending device. A replacement enrollment hands its key to the device it
-    /// replaces, which keeps its history, and the old key is retired.
+    /// replaces, active or revoked, which keeps its history. Nothing of the old installation
+    /// stays: its keys are retired and its rotation and key conflict are cleared.
     pub async fn approve(&self, caller: &Caller, id: Uuid) -> DomainResult<Device> {
         let actor = administrator(caller)?;
         let now = self.clock.now();
@@ -365,16 +366,22 @@ impl DeviceService {
         // Checks the state of the pending enrollment.
         pending.clone().approve(now)?;
         let target = self.find(target).await?;
-        if target.state != DeviceState::Active {
+        if !replaceable(target.state) {
             return Err(DomainError::business_rule(
-                "The device this enrollment replaces is no longer active. Reject the enrollment.",
+                "The device this enrollment replaces cannot be replaced. Reject the enrollment.",
                 "DEVICE_STATE",
             )
             .with_context("state", target.state.id()));
         }
         let previous = target.key;
         let device = Device {
+            state: DeviceState::Active,
+            archived_at: None,
             key: pending.key,
+            next_key: None,
+            rotation_requested_at: None,
+            // A mark the new key earned while it was pending stays.
+            key_conflict_at: pending.key_conflict_at,
             hostname: pending.hostname.clone(),
             agent: pending.agent.clone(),
             address: pending.address.clone(),
@@ -732,6 +739,11 @@ fn random<const N: usize>() -> DomainResult<[u8; N]> {
     getrandom::fill(&mut bytes)
         .map_err(|error| DomainError::internal("devices.random.failed", error.to_string()))?;
     Ok(bytes)
+}
+
+/// Whether a replacement enrollment may take over a device's record (ADR-009, "Re-Enrollment").
+fn replaceable(state: DeviceState) -> bool {
+    matches!(state, DeviceState::Active | DeviceState::Revoked)
 }
 
 #[cfg(test)]
@@ -1282,9 +1294,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_replacement_of_a_revoked_device_cannot_be_approved() {
+    async fn a_revoked_device_can_be_replaced() {
         let setup = setup();
         let original = setup.device(None, 1, true).await;
+        setup
+            .service
+            .revoke(&setup.admin, original.id)
+            .await
+            .expect("revoked");
         let token = setup
             .token(NewToken {
                 replaces: Some(original.id),
@@ -1296,18 +1313,31 @@ mod tests {
             .enroll(enroll(&token, 2))
             .await
             .expect("enrolled");
-        setup
+        let replaced = setup
             .service
-            .revoke(&setup.admin, original.id)
+            .approve(&setup.admin, pending.id)
             .await
-            .expect("revoked");
-        let error = setup.service.approve(&setup.admin, pending.id).await;
-        assert_eq!(error.expect_err("revoked").code(), "DEVICE_STATE");
+            .expect("approved");
+        assert_eq!(replaced.id, original.id);
+        assert_eq!(replaced.state, DeviceState::Active);
+        assert_eq!(replaced.archived_at, None);
+    }
+
+    #[tokio::test]
+    async fn a_rejected_device_cannot_be_replaced() {
+        let setup = setup();
+        let original = setup.device(None, 1, false).await;
         setup
             .service
-            .reject(&setup.admin, pending.id)
+            .reject(&setup.admin, original.id)
             .await
             .expect("rejected");
+        let input = NewToken {
+            replaces: Some(original.id),
+            ..NewToken::default()
+        };
+        let error = setup.service.create_token(&setup.admin, input).await;
+        assert_eq!(error.expect_err("rejected").code(), "DEVICE_STATE");
     }
 
     #[tokio::test]

@@ -7,11 +7,11 @@ use std::net::IpAddr;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use uuid::Uuid;
+use headquarter_protocol::KeyHash;
 
 pub struct Addresses {
     window: Duration,
-    seen: Mutex<HashMap<Uuid, Seen>>,
+    seen: Mutex<HashMap<KeyHash, Seen>>,
 }
 
 struct Seen {
@@ -28,11 +28,11 @@ impl Addresses {
         }
     }
 
-    /// Records a request from `address`, and returns the address the device switched away from
-    /// when this is its second switch within the window.
-    pub fn record(&self, device: Uuid, address: IpAddr, now: Instant) -> Option<IpAddr> {
+    /// Records a request with `key` from `address`, and returns the address the key switched away
+    /// from when this is its second switch within the window.
+    pub fn record(&self, key: KeyHash, address: IpAddr, now: Instant) -> Option<IpAddr> {
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = seen.entry(device).or_insert(Seen {
+        let entry = seen.entry(key).or_insert(Seen {
             address,
             switched: None,
         });
@@ -59,25 +59,25 @@ mod tests {
     #[test]
     fn flags_a_key_used_from_two_places_in_turn() {
         let addresses = Addresses::new(Duration::from_secs(105));
-        let device = Uuid::now_v7();
+        let key = KeyHash([1; 32]);
         let start = Instant::now();
-        assert_eq!(addresses.record(device, ip(1), start), None);
-        assert_eq!(addresses.record(device, ip(1), start), None);
+        assert_eq!(addresses.record(key, ip(1), start), None);
+        assert_eq!(addresses.record(key, ip(1), start), None);
         // Moving once is roaming.
-        assert_eq!(addresses.record(device, ip(2), start), None);
+        assert_eq!(addresses.record(key, ip(2), start), None);
         let back = start + Duration::from_secs(30);
-        assert_eq!(addresses.record(device, ip(1), back), Some(ip(2)));
+        assert_eq!(addresses.record(key, ip(1), back), Some(ip(2)));
     }
 
     #[test]
     fn switches_far_apart_are_roaming() {
         let addresses = Addresses::new(Duration::from_secs(105));
-        let device = Uuid::now_v7();
+        let key = KeyHash([1; 32]);
         let start = Instant::now();
-        addresses.record(device, ip(1), start);
-        addresses.record(device, ip(2), start);
+        addresses.record(key, ip(1), start);
+        addresses.record(key, ip(2), start);
         let later = start + Duration::from_secs(600);
-        assert_eq!(addresses.record(device, ip(1), later), None);
-        assert_eq!(addresses.record(Uuid::now_v7(), ip(3), later), None);
+        assert_eq!(addresses.record(key, ip(1), later), None);
+        assert_eq!(addresses.record(KeyHash([2; 32]), ip(3), later), None);
     }
 }

@@ -239,7 +239,7 @@ async fn poll(
         // A newer poll took over.
         return Ok(Json(answer));
     }
-    device = state.agent.reload(device.id).await?;
+    device = state.agent.reload(device.id, peer.key).await?;
     Ok(Json(state.agent.answer(&device, message.settings).await?.0))
 }
 
@@ -397,7 +397,7 @@ async fn authenticate(state: &AgentState, peer: Peer, settings: Option<u64>) -> 
         })?;
     if let Some(previous) = state
         .addresses
-        .record(device.id, peer.address, Instant::now())
+        .record(peer.key, peer.address, Instant::now())
     {
         let (previous, current) = (previous.to_string(), peer.address.to_string());
         tracing::warn!(device = %device.id, previous, current, "api.agent.key-conflict");

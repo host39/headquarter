@@ -55,12 +55,13 @@ pub trait DeviceRepository: CommandRepository + ReleaseRepository {
 
     /// The device whose current or announced next key is `key`.
     async fn by_key(&self, key: KeyHash) -> DomainResult<Option<Device>>;
-    /// Records an authenticated request: last seen, address, and the settings version the agent
+    /// Records a request authenticated with `key`, unless the record moved on to another key: last seen, address, and the settings version the agent
     /// holds when it says. Leaves the revision alone, so it never conflicts with an
     /// administrator's write.
     async fn seen(
         &self,
         id: Uuid,
+        key: KeyHash,
         at: Timestamp,
         address: Option<&str>,
         settings: Option<u64>,

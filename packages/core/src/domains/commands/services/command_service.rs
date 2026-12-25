@@ -196,7 +196,7 @@ impl CommandService {
         if ready.is_empty() {
             return Ok(ready);
         }
-        let sent = self.devices.send(&ready).await?;
+        let sent = self.devices.send(device.key, &ready).await?;
         ready.retain(|command| sent.contains(&command.id));
         Ok(ready)
     }
