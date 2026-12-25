@@ -175,7 +175,7 @@ impl Agent {
             .read(NEXT_KEY)
             .map_err(Failure::State)?
             .and_then(|pkcs8| Identity::load(pkcs8).ok());
-        let policy = modules.policy(&config, platform);
+        let policy = device_policy(&modules, &config, platform, &saved);
         policy.validate(platform)?;
         Ok(Self {
             buffer: Buffer::new(config.buffer(platform)),
@@ -401,6 +401,7 @@ impl Agent {
         }
         let saved = Saved {
             device: self.saved.device,
+            read_only: self.saved.read_only,
             pins: settings.pins.clone(),
             settings,
         };
@@ -877,6 +878,21 @@ pub(crate) fn clean(reason: &str) -> String {
     }
 }
 
+/// The config's policy, narrowed by the Read Only the device was enrolled with.
+fn device_policy(
+    modules: &Modules,
+    config: &Config,
+    platform: Platform,
+    saved: &Saved,
+) -> DevicePolicy {
+    let mut policy = modules.policy(config, platform);
+    if saved.read_only {
+        policy.read_only = true;
+        policy.capabilities.clear();
+    }
+    policy
+}
+
 /// Takes values of fields outside `shared` out of `samples`, and samples left empty.
 fn keep_shared(samples: &mut Vec<Sample>, shared: &BTreeSet<FieldId>) {
     for sample in samples.iter_mut() {
@@ -939,6 +955,7 @@ mod tests {
         };
         store
             .save(&Saved {
+                read_only: false,
                 device: Uuid::from_u128(1),
                 pins: settings.pins.clone(),
                 settings,
@@ -958,7 +975,12 @@ mod tests {
         let mut agent =
             Agent::start(config, modules, Timing::default(), Keys::builtin()).expect("start");
         agent.platform = Platform::OpenWrt;
-        agent.policy = agent.modules.policy(&agent.config, Platform::OpenWrt);
+        agent.policy = device_policy(
+            &agent.modules,
+            &agent.config,
+            Platform::OpenWrt,
+            &agent.saved,
+        );
         agent
     }
 
@@ -985,6 +1007,25 @@ mod tests {
 
     fn state(agent: &Agent) -> PathBuf {
         agent.config.state.clone()
+    }
+
+    #[test]
+    fn a_device_enrolled_as_read_only_takes_no_change_whatever_the_hub_says() {
+        let allowed = owner(&[], &[CapabilityId::DnsServers]);
+        let mut agent = enrolled(json!({ "capabilities": ["dns.servers"] }), allowed, Ok(()));
+        agent.saved.read_only = true;
+        agent.policy = device_policy(
+            &agent.modules,
+            &agent.config,
+            Platform::OpenWrt,
+            &agent.saved,
+        );
+        assert_eq!(
+            outcome(&mut agent, &change(1)),
+            Some(Outcome::Refused {
+                reason: Refusal::ReadOnly
+            })
+        );
     }
 
     #[test]
@@ -1159,7 +1200,12 @@ mod tests {
             count: 200,
             reads: 0,
         }));
-        agent.policy = agent.modules.policy(&agent.config, Platform::OpenWrt);
+        agent.policy = device_policy(
+            &agent.modules,
+            &agent.config,
+            Platform::OpenWrt,
+            &agent.saved,
+        );
         assert!(agent.policy.fields.contains(&FieldId::Logread));
         agent.read_logs();
         let lines = agent.logs.batch(usize::MAX, usize::MAX);

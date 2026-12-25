@@ -90,6 +90,8 @@ impl fmt::Debug for Seal {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
     pub device: Uuid,
+    /// The device was enrolled as Read Only, and nobody has ended that here.
+    pub read_only: bool,
     /// Hub key hashes the agent accepts.
     pub pins: Vec<KeyHash>,
     /// The last settings the hub sent, with the owner policy.
@@ -198,6 +200,7 @@ mod tests {
         );
         assert_eq!(store.load().expect("load"), None);
         let saved = Saved {
+            read_only: false,
             device: Uuid::from_u128(7),
             pins: vec![KeyHash([3; 32])],
             settings: Settings {

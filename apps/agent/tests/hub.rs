@@ -550,6 +550,39 @@ impl Installer for Comes {
 }
 
 /// A release tarball holding one binary, as scripts/agent-release.sh packs it.
+/// Read Only chosen on the device stays on the device: switching it off in the hub is not
+/// enough to let changes in.
+#[test]
+fn read_only_from_enrollment_is_kept_on_the_device() {
+    let directory = temporary();
+    fs::create_dir_all(&directory).expect("directory");
+    let hub = Hub::start(&directory);
+    let config = write_config(serde_json::json!({
+        "hub": hub.address.to_string(),
+        "state": directory.join("state"),
+    }));
+    let input = NewToken {
+        name: Some("Server".to_owned()),
+        platform: Some(platform()),
+        read_only: Some(true),
+        ..NewToken::default()
+    };
+    let token = hub
+        .block_on(hub.devices.create_token(&hub.admin, input))
+        .expect("token")
+        .0;
+    let id = enroll(&config, &mut Modules::builtin(&config), token)
+        .expect("enrolled")
+        .device;
+    assert!(hub.device(id).read_only);
+
+    let saved = config.store().expect("store").load().expect("saved");
+    assert!(saved.expect("enrolled").read_only);
+
+    drop(hub);
+    fs::remove_dir_all(&directory).expect("cleanup");
+}
+
 /// A phone's runs (ADR-013): each run is a new agent that takes a sample, reports and ends. A run
 /// without the hub keeps its sample in the sealed state directory for the next one.
 #[test]

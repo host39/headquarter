@@ -49,6 +49,9 @@ impl Enroll {
 pub struct Enrolled {
     pub device: Uuid,
     pub state: State,
+    /// Enrolled as Read Only. The agent keeps this and takes no change until somebody ends it on
+    /// the device, whatever the hub says later.
+    pub read_only: bool,
     pub settings: Settings,
 }
 

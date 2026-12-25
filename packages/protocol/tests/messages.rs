@@ -73,6 +73,7 @@ fn enrolled() {
     let json = round_trip(&Enrolled {
         device: Uuid::from_u128(1),
         state: State::Pending,
+        read_only: true,
         settings: settings(),
     });
     assert_eq!(json["state"], "pending");

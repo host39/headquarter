@@ -100,7 +100,7 @@ Each capability in the catalog has an id, the platforms that support it, an argu
 Update host39 Apps and container actions (#37) appear in the design but are left out of the first release; each gets its id when its issue is built. Linux DNS changes are not planned.
 
 - **Every capability defaults to Off** in both layers. Reporting a field never turns on the capability that changes it.
-- **Read Only** is a token binding written into the agent's config at enrollment. While it is set, the agent loads no capability whatever the rest of the config says, the hub refuses every command, and the portal shows the capability switches as locked. Leaving Read Only takes root on the device (editing the config) and an administrator action in the portal; both are audited. No re-enrollment is needed.
+- **Read Only** is a token binding that the agent receives at enrollment and keeps beside its key. While it is set, the agent loads no capability whatever the rest of the config says, the hub refuses every command, and the portal shows the capability switches as locked. Leaving Read Only takes root on the device (`headquarter-agent allow-changes`, or editing `read_only` in the config when it says so) and an administrator action in the portal; both are audited. No re-enrollment is needed.
 - **Ask Me Before Each Change** is per device and default Off. When on, a command waits as Awaiting Owner until the owner approves it in the portal (or, on phones later, in the app). It does not apply when the owner sends the command themselves. A command not approved before it expires shows as Expired.
 
 ### Where the Policy Lives and Which Side Wins
