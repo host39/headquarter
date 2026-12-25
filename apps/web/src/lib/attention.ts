@@ -1,5 +1,5 @@
 import type { DeviceDto, TelemetryDto } from "@headquarter/contracts";
-import { type Change, changeText, failedChanges } from "@web/lib/activity";
+import { type Change, changeText, failedChanges, sentBy } from "@web/lib/activity";
 import { DISK_WARNING, statusOf } from "@web/lib/devices";
 import { fullestDisk } from "@web/lib/fields";
 
@@ -33,7 +33,9 @@ export function attentionOf(
   const about = (some: Change[], what: "waiting" | "failed") =>
     some.flatMap(({ id, capability, input, entry }): Attention[] => {
       const device = devices.find((one) => one.id === entry.deviceId);
-      return device ? [{ id, device, what, text: changeText(capability, input) }] : [];
+      return device
+        ? [{ id, device, what, text: changeText(capability, input) + sentBy(entry.senderName) }]
+        : [];
     });
   const waiting = changes.filter(({ entry }) => entry.action === "command.awaiting-owner");
   return [

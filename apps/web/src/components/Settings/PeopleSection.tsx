@@ -1,4 +1,5 @@
 import { USER_ROLES, type UserResponse, type UserRole } from "@rsauth/contracts";
+
 import { describe } from "@web/api/client";
 import { approve, changePerson, deletePerson, invite, resetPassword } from "@web/auth/account";
 import { ROLES, useUser } from "@web/auth/session";
@@ -21,9 +22,9 @@ import path from "@web/routes/path";
 import { type FC, useState } from "react";
 import { LuCheck, LuKeyRound, LuTrash2, LuUserCheck, LuUserX } from "react-icons/lu";
 
-type Asking = { what: "reset" | "delete"; person: UserResponse };
-
 const nameOf = ({ displayName, username }: UserResponse) => displayName || username;
+
+type Asking = { what: "reset" | "delete"; person: UserResponse };
 
 const State: FC<{ person: UserResponse }> = ({ person }) => {
   if (person.pending) return <Pill tone="accent">Waiting For Approval</Pill>;
@@ -167,7 +168,8 @@ export const PeopleSection: FC = () => {
           onClose={() => setAsking(undefined)}
           onConfirm={async () => setEnrollment(await resetPassword(asking.person.id))}
         >
-          {nameOf(asking.person)} is signed out everywhere, and the current password stops working.
+          {nameOf(asking.person)} ({asking.person.username}) is signed out everywhere, and the
+          current password stops working.
         </Confirm>
       )}
       {asking?.what === "delete" && (
@@ -177,7 +179,8 @@ export const PeopleSection: FC = () => {
           onClose={() => setAsking(undefined)}
           onConfirm={() => remove.mutateAsync(asking.person.id)}
         >
-          The devices of {nameOf(asking.person)} stay and have no owner until you choose one.
+          The devices of {nameOf(asking.person)} ({asking.person.username}) stay and have no owner
+          until you choose one.
         </Confirm>
       )}
     </Card>

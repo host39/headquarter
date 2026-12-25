@@ -89,7 +89,7 @@ pub async fn create_command(
     }
     Ok((
         StatusCode::CREATED,
-        Json(list(commands.len() as u64, commands)),
+        Json(list(&state, commands.len() as u64, commands).await?),
     ))
 }
 
@@ -114,7 +114,7 @@ pub async fn get_command(
         .commands
         .get(&caller, parse(&command_id, "Command")?)
         .await?;
-    Ok(respond(command))
+    respond(&state, command).await
 }
 
 #[utoipa::path(
@@ -140,7 +140,7 @@ pub async fn approve_command(
         .approve(&caller, parse(&command_id, "Command")?)
         .await?;
     state.polls.wake(command.device);
-    Ok(respond(command))
+    respond(&state, command).await
 }
 
 #[utoipa::path(
@@ -165,7 +165,7 @@ pub async fn decline_command(
         .commands
         .decline(&caller, parse(&command_id, "Command")?)
         .await?;
-    Ok(respond(command))
+    respond(&state, command).await
 }
 
 #[utoipa::path(
@@ -190,7 +190,7 @@ pub async fn cancel_command(
         .commands
         .cancel(&caller, parse(&command_id, "Command")?)
         .await?;
-    Ok(respond(command))
+    respond(&state, command).await
 }
 
 #[derive(Debug, Default, Deserialize, IntoParams)]
@@ -226,7 +226,7 @@ pub async fn list_device_commands(
         .commands
         .list(&caller, parse(&device_id, "Device")?, page)
         .await?;
-    Ok(Json(list(result.total, result.items)))
+    Ok(Json(list(&state, result.total, result.items).await?))
 }
 
 #[derive(Debug, Default, Deserialize, IntoParams)]
@@ -289,23 +289,42 @@ pub async fn list_activity(
     };
     let page = page(query.limit, query.offset)?;
     let result = state.devices.activity(&caller, filter, page).await?;
+    let senders: Vec<Uuid> = result.items.iter().filter_map(serializer::sender).collect();
+    let names = state.commands.usernames(&senders).await?;
     Ok(Json(ListResponse {
         total: result.total,
-        items: result.items.into_iter().map(serializer::activity).collect(),
+        items: result
+            .items
+            .into_iter()
+            .map(|entry| serializer::activity(entry, &names))
+            .collect(),
     }))
 }
 
-fn respond(command: Command) -> Json<DetailsResponse<CommandDto>> {
-    Json(DetailsResponse {
-        data: serializer::command(command),
-    })
+async fn respond(state: &AppState, command: Command) -> CommandResponse {
+    let names = state.commands.usernames(&[command.requested_by]).await?;
+    Ok(Json(DetailsResponse {
+        data: serializer::command(command, &names),
+    }))
 }
 
-fn list(total: u64, commands: Vec<Command>) -> ListResponse<CommandDto> {
-    ListResponse {
+async fn list(
+    state: &AppState,
+    total: u64,
+    commands: Vec<Command>,
+) -> Result<ListResponse<CommandDto>, HttpError> {
+    let senders: Vec<Uuid> = commands
+        .iter()
+        .map(|command| command.requested_by)
+        .collect();
+    let names = state.commands.usernames(&senders).await?;
+    Ok(ListResponse {
         total,
-        items: commands.into_iter().map(serializer::command).collect(),
-    }
+        items: commands
+            .into_iter()
+            .map(|command| serializer::command(command, &names))
+            .collect(),
+    })
 }
 
 fn page(limit: Option<u32>, offset: u32) -> Result<PaginationOptions, DomainError> {

@@ -1,6 +1,7 @@
 import type { DeviceDto } from "@headquarter/contracts";
+import { useQuery } from "@tanstack/react-query";
 import { describe } from "@web/api/client";
-import { actOnDevice } from "@web/api/devices";
+import { actOnDevice, fetchDevice } from "@web/api/devices";
 import { isAdministrator, useUser } from "@web/auth/session";
 import { Button } from "@web/components/Button/Button";
 import { Fact } from "@web/components/Card/Card";
@@ -19,6 +20,21 @@ type ApprovalProps = {
   keys?: boolean;
 };
 
+/** The device an approval would replace. Nobody replaces one they have not been shown. */
+function useReplaced({ name, replaces }: DeviceDto, enabled: boolean) {
+  const { data, error } = useQuery({
+    queryKey: ["devices", replaces, "device"],
+    queryFn: () => fetchDevice(replaces ?? ""),
+    enabled: enabled && replaces !== null,
+  });
+  return {
+    replaced: data,
+    blind: replaces !== null && !data,
+    title: replaces ? `Replace ${data?.name ?? "A Device"}` : `Approve ${name}`,
+    failure: error,
+  };
+}
+
 /** Approve and Reject for a device that waits, after a look at its key. */
 export const Approval: FC<ApprovalProps> = ({ device, keys = false }) => {
   const administrator = isAdministrator(useUser());
@@ -29,6 +45,8 @@ export const Approval: FC<ApprovalProps> = ({ device, keys = false }) => {
     ["devices", "activity"],
     { quiet: true }
   );
+  const { replaced, blind, title, failure } = useReplaced(device, administrator);
+  const approve = device.replaces ? "Replace" : "Approve";
   const close = () => setAsking(undefined);
   useShortcut("a", keys && administrator && (() => setAsking("approve")));
   useShortcut("r", keys && administrator && (() => setAsking("reject")));
@@ -50,18 +68,28 @@ export const Approval: FC<ApprovalProps> = ({ device, keys = false }) => {
       </Button>
       {asking === "approve" && (
         <Dialog
-          title={`Approve ${device.name}`}
+          title={title}
           onClose={close}
-          onSubmit={() => act.mutate("approve", { onSuccess: close })}
+          onSubmit={() => !blind && act.mutate("approve", { onSuccess: close })}
           footer={
             <>
               <Button onClick={close}>Cancel</Button>
-              <Button type="submit" variant="primary" disabled={act.isPending}>
-                Approve
+              <Button type="submit" variant="primary" disabled={act.isPending || blind}>
+                {approve}
               </Button>
             </>
           }
         >
+          {device.replaces && (
+            <>
+              <p className="mb-3 text-[13px]">
+                This replaces a device you already have. Its old key stops working for good, so the
+                machine that runs it now can no longer connect.
+              </p>
+              <Fact name="Replaced Device">{replaced?.name}</Fact>
+              <Fact name="Its Owner">{replaced && personName(replaced.ownerId)}</Fact>
+            </>
+          )}
           <Fact name="Device Type">{PLATFORMS[device.platform]}</Fact>
           <Fact name="Hostname">{details?.hostname}</Fact>
           <Fact name="Address">{details?.address ?? "Unknown"}</Fact>
@@ -73,7 +101,7 @@ export const Approval: FC<ApprovalProps> = ({ device, keys = false }) => {
           <p className="mt-1.5 rounded-lg bg-neutral-tint p-3 font-mono text-[13px] break-all">
             {details?.fingerprint}
           </p>
-          <Problem text={act.error && describe(act.error)} />
+          <Problem text={(act.error ?? failure) && describe(act.error ?? failure)} />
         </Dialog>
       )}
       {asking === "reject" && (

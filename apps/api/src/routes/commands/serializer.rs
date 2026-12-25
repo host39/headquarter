@@ -1,12 +1,24 @@
 //! Maps commands and audit entries to the wire contracts, and wire filters to domain types.
 
+use std::collections::BTreeMap;
+
 use headquarter_contracts::{ActivityDto, CommandDto, CommandState as StateDto};
 use headquarter_core::{
     Audit, AuditAction, Command, CommandState, DomainError, DomainResult, rfc3339,
 };
 use headquarter_protocol::{Action, CapabilityId};
+use uuid::Uuid;
 
-pub fn command(command: Command) -> CommandDto {
+/// The account that sent the change an audit entry is about.
+pub fn sender(entry: &Audit) -> Option<Uuid> {
+    entry
+        .details
+        .get("requestedBy")
+        .and_then(|id| id.as_str())
+        .and_then(|id| id.parse().ok())
+}
+
+pub fn command(command: Command, names: &BTreeMap<Uuid, String>) -> CommandDto {
     CommandDto {
         id: command.id.to_string(),
         device_id: command.device.to_string(),
@@ -15,6 +27,7 @@ pub fn command(command: Command) -> CommandDto {
         state: state(command.state),
         reason: command.reason,
         requested_by: command.requested_by.to_string(),
+        requested_by_name: names.get(&command.requested_by).cloned(),
         approved_by: command.approved_by.map(|id| id.to_string()),
         created_at: rfc3339(command.created_at),
         approved_at: command.approved_at.map(rfc3339),
@@ -48,8 +61,9 @@ pub fn action(capability: &str, arguments: serde_json::Value) -> DomainResult<Ac
         .map_err(|error| DomainError::validation(error.to_string()).with_field("arguments"))
 }
 
-pub fn activity(entry: Audit) -> ActivityDto {
+pub fn activity(entry: Audit, names: &BTreeMap<Uuid, String>) -> ActivityDto {
     ActivityDto {
+        sender_name: sender(&entry).and_then(|id| names.get(&id).cloned()),
         id: entry.id.to_string(),
         at: rfc3339(entry.at),
         actor_id: entry.actor.map(|id| id.to_string()),

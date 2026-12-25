@@ -18,4 +18,6 @@ pub struct ActivityDto {
     /// What changed, by action; never a secret.
     #[schema(value_type = Object)]
     pub details: serde_json::Value,
+    /// For an entry about a change: the username of the administrator who sent it.
+    pub sender_name: Option<String>,
 }

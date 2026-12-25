@@ -9,13 +9,17 @@ export type CommandDto = { id: string, deviceId: string, capability: string, arg
 /**
  * Why it was refused (`read_only`, `policy.device_off`, `policy.owner_off`, `unsupported`,
  * `invalid`), failed (the device's words) or cancelled (`owner.declined`,
- * `permission.removed`).
+ * `permission.removed`, `withdrawn`).
  */
 reason: string | null, 
 /**
  * The administrator who sent it.
  */
 requestedBy: string, 
+/**
+ * Their username; `null` when the account was deleted.
+ */
+requestedByName: string | null, 
 /**
  * The owner who approved or declined it.
  */

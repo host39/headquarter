@@ -1,5 +1,6 @@
 import { errorResponseSchema, REQUEST_ID_HEADER } from "@headquarter/contracts";
 import { getToken, setToken } from "@web/auth/token";
+import { reveal } from "@web/lib/reveal";
 import { log } from "@web/logging";
 
 type ResponseSchema<T> = {
@@ -83,7 +84,7 @@ export async function apiFetch<T>(
   options?: RequestOptions
 ): Promise<T> {
   const response = await send(path, options);
-  return schema.parse(await response.json());
+  return schema.parse(JSON.parse(await response.text(), (_key, value) => reveal(value)));
 }
 
 /** `path` with the values that are set as its query. */

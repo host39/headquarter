@@ -26,7 +26,7 @@ import { Pill } from "@web/components/Pill";
 import { Loaded } from "@web/components/Suspense/Loaded";
 import { REFRESH_MS, useCommands, usePersonName, useReads, useTelemetry } from "@web/hooks/data";
 import { useCurrentInView } from "@web/hooks/useCurrentInView";
-import { changeText } from "@web/lib/activity";
+import { changeText, sentBy } from "@web/lib/activity";
 import { copy } from "@web/lib/copy";
 import { kindName, PLATFORMS } from "@web/lib/devices";
 import { addresses } from "@web/lib/fields";
@@ -213,13 +213,13 @@ const WaitingChanges: FC<{ device: DeviceDto }> = ({ device }) => {
   const waiting = (useCommands(device.id).data ?? []).filter(
     ({ state }) => state === "awaitingOwner" || state === "queued"
   );
-  return waiting.map(({ id, state, capability, arguments: input }) => (
+  return waiting.map(({ id, state, capability, arguments: input, requestedByName }) => (
     <section
       key={id}
       className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-accent-tint px-4 py-3"
     >
       <p className="min-w-48 flex-1 font-medium">
-        {changeText(capability, input)}
+        {changeText(capability, input) + sentBy(requestedByName)}
         <span className="block text-[13px] font-normal text-muted">
           {state === "queued" ? "Waiting for the device" : "Waiting for the owner"}
         </span>

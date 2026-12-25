@@ -16,4 +16,8 @@ action: string,
 /**
  * What changed, by action; never a secret.
  */
-details: JsonValue, };
+details: JsonValue, 
+/**
+ * For an entry about a change: the username of the administrator who sent it.
+ */
+senderName: string | null, };

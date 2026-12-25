@@ -625,6 +625,7 @@ export const commandSchema = z.object({
   state: commandStateSchema,
   reason: z.string().nullable(),
   requestedBy: z.uuid(),
+  requestedByName: z.string().nullable(),
   approvedBy: z.uuid().nullable(),
   createdAt: z.iso.datetime({ offset: true }),
   approvedAt: z.iso.datetime({ offset: true }).nullable(),
@@ -640,4 +641,5 @@ export const activitySchema = z.object({
   deviceId: z.uuid().nullable(),
   action: z.string(),
   details: z.json(),
+  senderName: z.string().nullable(),
 }) satisfies z.ZodType<ActivityDto>;
