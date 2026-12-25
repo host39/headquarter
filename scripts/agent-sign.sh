@@ -2,7 +2,8 @@
 # Signs an assembled agent release (ADR-012): minisign signs release.json with the release key
 # from AGENT_RELEASE_KEY (the secret key file's text, created with `minisign -G -W`), then the
 # signature is checked against the committed public keys, packages/protocol/release.pub, which
-# the agent embeds (#31). SHA256SUMS is rewritten to cover the signature and every other file of the release.
+# the agent embeds (#31). SHA256SUMS is rewritten to cover every artifact release.json names, release.json, the signature
+# and the SBOM; a named file that is missing stops it.
 #
 #   AGENT_RELEASE_KEY=... scripts/agent-sign.sh <output>
 set -euo pipefail
@@ -43,4 +44,11 @@ if [[ -z "$verified" ]]; then
   echo "The signature does not match a key in packages/protocol/release.pub" >&2
   exit 1
 fi
-(cd "$output" && shopt -s nullglob && sha256sum -- *.tar.gz *.deb *.apk *.json *.minisig > SHA256SUMS)
+artifacts=$(jq -r '.artifacts[].file' "$output/release.json")
+mapfile -t files <<< "$artifacts"
+(
+  cd "$output"
+  shopt -s nullglob
+  # sha256sum fails on a file that is not there.
+  sha256sum -- "${files[@]}" release.json release.json.minisig *.cdx.json > SHA256SUMS
+)
