@@ -10,6 +10,7 @@ use headquarter_protocol::{DevicePolicy, FieldId, KeyHash, Platform, Policy, Tok
 use jiff::{SignedDuration, Timestamp, civil::Date};
 use uuid::Uuid;
 
+use crate::DomainError;
 use crate::domains::apps::AppRepository;
 use crate::domains::commands::{Command, CommandRepository, CommandState};
 use crate::domains::devices::{
@@ -101,6 +102,8 @@ struct Store {
     commands: HashMap<Uuid, Command>,
     releases: HashMap<String, (Release, HashMap<String, Vec<u8>>)>,
     deletions: Vec<Deletion>,
+    /// The next `bump_settings` fails.
+    failing: bool,
 }
 
 impl Store {
@@ -120,6 +123,11 @@ impl Store {
 pub struct MemoryDevices(Mutex<Store>);
 
 impl MemoryDevices {
+    /// Makes the next `bump_settings` fail.
+    pub fn fail_bump(&self) {
+        self.store().failing = true;
+    }
+
     /// Every audit entry written so far, oldest first.
     pub fn audit(&self) -> Vec<Audit> {
         self.store().audit.clone()
@@ -638,6 +646,9 @@ impl DeviceRepository for MemoryDevices {
 
     async fn bump_settings(&self, audit: &Audit) -> DomainResult<()> {
         let mut store = self.store();
+        if std::mem::take(&mut store.failing) {
+            return Err(DomainError::internal("memory.bump-settings", "failing"));
+        }
         for device in store.devices.values_mut() {
             device.settings += 1;
         }

@@ -59,6 +59,9 @@ pub struct HubKey {
     /// Pending and active devices whose agent has not fetched its latest settings. During a
     /// rotation these have not stored the next pin yet.
     pub behind: Vec<Uuid>,
+    /// Whether the agents were told about the next key; `false` when starting the rotation
+    /// stopped half way. `true` without a rotation.
+    pub announced: bool,
 }
 
 /// Input of [`DeviceService::update`]; `None` keeps a value.
@@ -595,8 +598,13 @@ impl DeviceService {
 
     pub async fn hub_key(&self, caller: &Caller) -> DomainResult<HubKey> {
         administrator(caller)?;
+        let pins = self.keys.pins();
         Ok(HubKey {
-            pins: self.keys.pins(),
+            announced: match pins.next {
+                Some(next) => self.announced(next).await?,
+                None => true,
+            },
+            pins,
             behind: self.devices.behind().await?,
         })
     }
@@ -605,13 +613,15 @@ impl DeviceService {
     /// (ADR-009, "Hub Key Rotation").
     pub async fn start_hub_rotation(&self, caller: &Caller) -> DomainResult<HubKey> {
         let actor = administrator(caller)?;
-        if self.keys.pins().next.is_some() {
-            return Err(rotation_state("A hub key rotation is already in progress."));
-        }
-        let next = self
-            .keys
-            .start()
-            .map_err(|error| DomainError::internal("devices.hub-key.start.failed", error))?;
+        // A start that stopped before the agents were told goes on with the same key.
+        let next = match self.keys.pins().next {
+            Some(next) if !self.announced(next).await? => next,
+            Some(_) => return Err(rotation_state("A hub key rotation is already in progress.")),
+            None => self
+                .keys
+                .start()
+                .map_err(|error| DomainError::internal("devices.hub-key.start.failed", error))?,
+        };
         self.hub_changed(
             actor,
             AuditAction::HubRotationStarted,
@@ -628,6 +638,11 @@ impl DeviceService {
         let Some(next) = self.keys.pins().next else {
             return Err(rotation_state("No hub key rotation is in progress."));
         };
+        if !self.announced(next).await? {
+            return Err(rotation_state(
+                "The start of this rotation did not finish. Start it again first.",
+            ));
+        }
         let behind = self.devices.behind().await?.len();
         self.keys
             .complete()
@@ -668,6 +683,31 @@ impl DeviceService {
     ) -> DomainResult<()> {
         let audit = Audit::new(self.clock.now(), Some(actor), None, action, details);
         self.devices.bump_settings(&audit).await
+    }
+
+    /// Whether the agents were told about `next`: the entry of the start is written in the same
+    /// step that moves their settings on.
+    async fn announced(&self, next: KeyHash) -> DomainResult<bool> {
+        let entries = self
+            .devices
+            .activity(ActivityQuery {
+                actions: vec![AuditAction::HubRotationStarted],
+                owner: None,
+                device: None,
+                actor: None,
+                from: None,
+                to: None,
+                page: PaginationOptions {
+                    limit: 1,
+                    offset: 0,
+                },
+            })
+            .await?;
+        let fingerprint = next.fingerprint();
+        Ok(entries
+            .items
+            .first()
+            .is_some_and(|entry| entry.details["next"] == fingerprint.as_str()))
     }
 
     async fn find(&self, id: Uuid) -> DomainResult<Device> {
@@ -1096,6 +1136,36 @@ mod tests {
         );
         let user = account(Level::User);
         assert!(setup.service.rotate_key(&user, active.id).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_half_started_hub_rotation_cannot_finish() {
+        let setup = setup();
+        setup.device(None, 1, true).await;
+        setup.repository.fail_bump();
+        let start = setup.service.start_hub_rotation(&setup.admin).await;
+        assert!(start.is_err());
+        let half = setup.service.hub_key(&setup.admin).await.expect("key");
+        assert!(half.pins.next.is_some() && !half.announced);
+        let error = setup
+            .service
+            .complete_hub_rotation(&setup.admin)
+            .await
+            .expect_err("unfinished");
+        assert_eq!(error.code(), "HUB_ROTATION_STATE");
+        // Starting again tells the agents about the same key.
+        let repaired = setup
+            .service
+            .start_hub_rotation(&setup.admin)
+            .await
+            .expect("repaired");
+        assert!(repaired.announced);
+        assert_eq!(repaired.pins, half.pins);
+        setup
+            .service
+            .complete_hub_rotation(&setup.admin)
+            .await
+            .expect("completed");
     }
 
     #[tokio::test]
