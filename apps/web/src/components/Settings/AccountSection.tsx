@@ -120,9 +120,12 @@ const NameDialog: FC<{ name: string; onClose: () => void }> = ({ name, onClose }
 };
 
 const PasswordDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
+  const user = useUser();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
-  const save = useChange(() => changePassword(current, next), ["sessions"], { quiet: true });
+  const save = useChange(() => changePassword(user.username, current, next), ["sessions"], {
+    quiet: true,
+  });
   return (
     <Dialog
       title="Change Password"
