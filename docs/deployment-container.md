@@ -46,16 +46,19 @@ TOKEN=$(printf '%s\n' "$password" | docker compose run --rm --no-deps -T api adm
 unset password
 ```
 
-Later, swap `admin admin` for `session <username>` to get a new token. Every API call below sends it as `Authorization: Bearer $TOKEN`.
+Later, swap `admin admin` for `session <username>` to get a new token. Every API call below sends it as `Authorization: Bearer $TOKEN`, read by `curl` from standard input (`-H @-`): an argument of a command shows in the list of processes, which every account on the machine can read. `printf` is part of the shell, so it starts no process of its own.
 
 ### The Hub's Own Agent
 
 The hub machine runs an agent too ([multi-node architecture](./multi-node-architecture.md)), managed like every other device. Create an enrollment token for it. Approval can be off here, since you install the agent yourself right away:
 
 ```bash
-curl --fail -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name":"Hub","platform":"linux","requireApproval":false}' \
-  http://127.0.0.1:3000/api/v1/enrollment-tokens | jq -r .data.token > token
+mkdir -p -m 700 ~/headquarter-private
+printf 'Authorization: Bearer %s\n' "$TOKEN" |
+  curl --fail -sS -H @- -H 'Content-Type: application/json' \
+    -d '{"name":"Hub","platform":"linux","requireApproval":false}' \
+    http://127.0.0.1:3000/api/v1/enrollment-tokens |
+  (umask 077 && jq -r .data.token > ~/headquarter-private/token)
 ```
 
 Install the agent from the `.deb` or tarball of the latest [release](https://github.com/host39/headquarter/releases) for the hub's architecture ([Linux packages](../apps/agent/README.md#linux-packages)). Until the first signed release is published, build the packages from this checkout with `scripts/agent-build.sh` and `scripts/agent-release.sh` ([release builds](../apps/agent/README.md#release-builds)). Point the agent at the device listener, enroll it and start it:
@@ -63,14 +66,15 @@ Install the agent from the `.deb` or tarball of the latest [release](https://git
 ```bash
 sudo apt install ./headquarter-agent_<version>_amd64.deb
 echo '{ "hub": "127.0.0.1:3443" }' | sudo install -m 0640 -g headquarter-agent /dev/stdin /etc/headquarter-agent/config.json
-sudo -u headquarter-agent headquarter-agent enroll < token && rm token
+sudo -u headquarter-agent headquarter-agent enroll < ~/headquarter-private/token && rm ~/headquarter-private/token
 sudo systemctl enable --now headquarter-agent
 ```
 
 Use `DEVICE_ADDRESS` instead of `127.0.0.1` in `hub` if you changed it. The device now shows as `active`, with the agent's hostname and version:
 
 ```bash
-curl --fail -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3000/api/v1/devices | jq '.items[] | {name, state, details}'
+printf 'Authorization: Bearer %s\n' "$TOKEN" |
+  curl --fail -sS -H @- http://127.0.0.1:3000/api/v1/devices | jq '.items[] | {name, state, details}'
 ```
 
 For other devices, leave `requireApproval` out (it is on by default). After `enroll`, compare the fingerprint it printed with the device's `details.fingerprint` and approve it with `POST /api/v1/devices/{deviceId}/approve`.
@@ -80,7 +84,8 @@ For other devices, leave `requireApproval` out (it is on by default). After `enr
 `setup.sh` also creates `deploy/apps/apps.yaml` from [deploy/apps.sample.yaml](../deploy/apps.sample.yaml). The server reads it as `/etc/headquarter/apps.yaml` (read only) and reloads it within 5 seconds of an edit; icon files can sit next to it and be named as `/etc/headquarter/<file>`. The format, who sees what and the health checks are in [apps.md](./apps.md). Check what the hub loaded, and any error with its line:
 
 ```bash
-curl --fail -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3000/api/v1/app-configuration | jq '.data | {loadedAt, error, counts}'
+printf 'Authorization: Bearer %s\n' "$TOKEN" |
+  curl --fail -sS -H @- http://127.0.0.1:3000/api/v1/app-configuration | jq '.data | {loadedAt, error, counts}'
 ```
 
 ## Device Logs
@@ -139,8 +144,12 @@ Startup applies pending [migrations](./adr/002-database-migrations-and-seed.md) 
 To run the server with an account that cannot change the schema, apply each release's migrations with a separate account first and set `AUTO_MIGRATE=false`:
 
 ```bash
-docker compose run --rm --no-deps -e DB_USER=<owner> -e DB_PASSWORD=<password> api migrate
+read -rsp 'Password of the schema owner: ' DB_PASSWORD; echo; export DB_PASSWORD
+docker compose run --rm --no-deps -e DB_USER=<owner> -e DB_PASSWORD api migrate
+unset DB_PASSWORD
 ```
+
+`-e DB_PASSWORD` without a value passes the one of your shell, so it stays out of the history and of the list of processes.
 
 Grant the runtime account `SELECT` on `_sqlx_migrations` and `auth._sqlx_migrations` alongside its application permissions. Without auto-migration, startup requires an exact match between the recorded migrations and the embedded versions and checksums, and stops before it listens on missing history, a mismatch or a database failure. `DB_READONLY_USER` and `DB_READONLY_PASSWORD` on the `migrate` command also manage the readonly role.
 
@@ -157,23 +166,30 @@ docker compose up -d
 A hub has three things to back up, each on its own: the database, the device listener key and `deploy/.env`. Keep the copies off the hub.
 
 ```bash
-docker compose exec -T postgres pg_dump -U headquarter -Fc headquarter > headquarter-$(date +%F).dump
-docker compose cp api:/data/device-key.der device-key.der
-cp .env headquarter.env
+mkdir -p -m 700 ~/headquarter-private
+(
+  umask 077
+  docker compose exec -T postgres pg_dump -U headquarter -Fc headquarter > ~/headquarter-private/headquarter-$(date +%F).dump
+  docker compose cp api:/data/device-key.der ~/headquarter-private/device-key.der
+  cp .env ~/headquarter-private/headquarter.env
+)
+chmod 600 ~/headquarter-private/*
 ```
+
+The files hold every secret of the hub, so they stay in a folder only you can open, outside the checkout. The `umask` is for these commands alone: set for the whole shell, it would make files from a later `git pull` unreadable for the containers.
 
 One dump covers device state, metric history and the audit log, so they restore together. Add `--exclude-table-data='telemetry_samples*'` to leave out the raw samples of the last 48 hours; the hourly history stays. During a key rotation, also copy `/data/device-key.der.next`. `.env` holds `AUTH_OPAQUE_SETUP` and `AUTH_ENCRYPTION_KEY`: without them no password works and display names cannot be read.
 
 Data the hub deletes, such as history a device owner stops sharing, stays in older backups until they age out, so keep backups for 30 days or less. The hub does not promise secure erasure (ADR-011). The `logs` volume is left out of backups: device logs are short-lived by design.
 
-To restore on a fresh machine, put `.env` back in `deploy/`, restore the key into the volume before the first start, then the database:
+To restore on a fresh machine, copy the three files to `~/headquarter-private` (mode `0700`), put `headquarter.env` back as `deploy/.env` with mode `0600`, restore the key into the volume before the first start, then the database:
 
 ```bash
 docker compose create
-docker run --rm -v headquarter_data:/data -v "$PWD":/backup busybox \
+docker run --rm -v headquarter_data:/data -v "$HOME/headquarter-private":/backup:ro busybox \
   sh -c 'cp /backup/device-key.der /data/ && chown 10001:10001 /data/device-key.der && chmod 600 /data/device-key.der'
 docker compose up -d --wait postgres
-docker compose exec -T postgres pg_restore -U headquarter -d headquarter --clean --if-exists < headquarter-<date>.dump
+docker compose exec -T postgres pg_restore -U headquarter -d headquarter --clean --if-exists < ~/headquarter-private/headquarter-<date>.dump
 docker compose run --rm --no-deps -T api restored
 DEVICE_ADDRESS=127.0.0.1 docker compose up -d
 ```
