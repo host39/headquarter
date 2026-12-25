@@ -49,6 +49,7 @@ wait_for() {
 api=http://localhost:3200
 mcp=http://localhost:3201
 sql "CREATE DATABASE $database"
+export AUTH_PUBLIC_URL="$api"
 export DB_NAME="$database" PORT=3200 DEVICE_PORT=3643 DEVICE_KEY_FILE="$work/device-key.der"
 
 export MCP_BROWSER_PASSWORD="mcp-browser-$RANDOM$RANDOM$RANDOM"

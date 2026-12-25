@@ -41,4 +41,4 @@ if ! grep -qE '^AUTH_OPAQUE_SETUP=.' .env; then
   [[ -n "$setup" ]]
   fill AUTH_OPAQUE_SETUP "$setup"
 fi
-echo "deploy/.env is ready. Set DEVICE_ADDRESS in it, then run: docker compose up -d"
+echo "deploy/.env is ready. Set DEVICE_ADDRESS and AUTH_PUBLIC_URL in it, then run: docker compose up -d"

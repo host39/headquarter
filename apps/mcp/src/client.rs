@@ -74,6 +74,8 @@ pub struct Caller<'a> {
 
 pub struct Server {
     base: Url,
+    /// The origin people open the hub at, which a password sign-in is made for.
+    hub: String,
     client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
 }
 
@@ -103,9 +105,22 @@ impl Server {
             .enable_http1()
             .wrap_connector(http);
         Self {
+            hub: base.origin().ascii_serialization(),
             base,
             client: Client::builder(TokioExecutor::new()).build(https),
         }
+    }
+
+    /// For an API reached at another address than the one people open the hub at (`url`, the
+    /// hub's `AUTH_PUBLIC_URL`).
+    pub fn opened_at(mut self, url: &str) -> McpResult<Self> {
+        self.hub = parse(url, false)?.origin().ascii_serialization();
+        Ok(self)
+    }
+
+    /// The origin people open the hub at.
+    pub fn hub(&self) -> &str {
+        &self.hub
     }
 
     pub fn base(&self) -> &str {

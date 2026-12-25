@@ -90,6 +90,7 @@ People sign in through [RSAuth](https://github.com/atb00ker/rsauth) ([ADR-005](.
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
+| `AUTH_PUBLIC_URL` | Yes | none | The origin people open the hub at, such as `https://hq.example.lan`; plain `http://` only for `localhost`. A sign-in is made for this address, so signing in at any other fails with "Invalid username or password." |
 | `AUTH_OPAQUE_SETUP` | Yes | none | The OPAQUE server setup. Generate once with `server opaque-setup` (in the container: `docker run --rm --log-driver=none <image> opaque-setup`) and keep it in the secret store; every instance shares it, and changing it locks every password out |
 | `AUTH_ENCRYPTION_KEY` | Yes | none | 32 random bytes as base64url (`openssl rand -base64 32 \| tr '+/' '-_' \| tr -d '=\n'`). Seals display names at rest; back it up apart from the database |
 | `AUTH_SETUP_TOKEN` | No | random, logged once | Token for the first registration, which creates the first administrator. Set it when several instances run, and for `server admin <username>`, which registers the first administrator with it |

@@ -90,7 +90,7 @@ mod tests {
     use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, WWW_AUTHENTICATE};
     use axum::http::{Method, Request, StatusCode};
     use headquarter_middleware::REQUEST_ID_HEADER;
-    use rsauth::testing::FakeOpaque;
+    use rsauth::testing::{FakeOpaque, SERVER};
     use rsauth::{ClientInfo, Invitee, Role};
     use serde_json::json;
 
@@ -182,6 +182,7 @@ mod tests {
             .login_finish(
                 login.token.expose(),
                 &FakeOpaque::finalization(PASSPHRASE),
+                &FakeOpaque::proof(SERVER, PASSPHRASE),
                 &client,
             )
             .await

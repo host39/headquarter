@@ -19,7 +19,7 @@ use headquarter_database::{DbConfig, DbSsl};
 use headquarter_middleware::{AuthConfig, RsAuth};
 use headquarter_protocol::{KeyHash, Keys};
 use http_body_util::BodyExt;
-use rsauth::testing::{FakeOpaque, Fakes};
+use rsauth::testing::{FakeOpaque, Fakes, SERVER};
 use rsauth::{ClientInfo, Invitee, Role};
 use serde_json::Value;
 use tower::ServiceExt;
@@ -64,6 +64,7 @@ pub const SETUP_TOKEN: &str = "test-only-setup-token";
 /// RSAuth on in-memory fakes, with password sign-in and a fixed setup token.
 pub async fn auth() -> RsAuth {
     let config = AuthConfig::builder()
+        .public_url(SERVER)
         .setup_token(SETUP_TOKEN)
         .opaque_setup(Fakes::SETUP)
         .build()
@@ -279,6 +280,7 @@ pub async fn account(auth: &RsAuth, admin: &Account, username: &str, role: Role)
         .login_finish(
             login.token.expose(),
             &FakeOpaque::finalization(PASSPHRASE),
+            &FakeOpaque::proof(SERVER, PASSPHRASE),
             &client,
         )
         .await

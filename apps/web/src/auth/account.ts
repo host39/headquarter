@@ -2,6 +2,7 @@
 
 import {
   authRoutes,
+  bindToServer,
   enrollmentBodySchema,
   mfaChallengeBodySchema,
   newPasswordSchema,
@@ -41,6 +42,11 @@ async function loadOpaque() {
   return opaque;
 }
 
+/** Ties a password sign-in to this address, so that no other server can pass it on. */
+function proveHere(sessionKey: string): Promise<string> {
+  return bindToServer(window.location.origin, sessionKey);
+}
+
 /** Only this side can check a new password: the server never sees it. */
 function checkPassword(password: string): void {
   const checked = newPasswordSchema.safeParse(password);
@@ -61,7 +67,11 @@ export async function signIn(username: string, password: string): Promise<Challe
   if (!login) throw new Error("The username or the password is wrong.");
   const response = await send(
     route(authRoutes.opaqueLoginFinish),
-    post({ login: started.data.login, credentialFinalization: login.finishLoginRequest })
+    post({
+      login: started.data.login,
+      credentialFinalization: login.finishLoginRequest,
+      serverProof: await proveHere(login.sessionKey),
+    })
   );
   const body: unknown = await response.json();
   if (response.status === 202) {
@@ -203,6 +213,7 @@ export async function changePassword(
   const finish = {
     change: data.change,
     credentialFinalization: login.finishLoginRequest,
+    serverProof: await proveHere(login.sessionKey),
     registrationRecord,
   };
   await send(route(authRoutes.opaquePasswordFinish), post(finish));

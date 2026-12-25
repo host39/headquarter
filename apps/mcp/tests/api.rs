@@ -28,11 +28,13 @@ use headquarter_core::{
 use headquarter_database::{DbConfig, DbSsl};
 use headquarter_mcp::client::Server;
 use headquarter_mcp::oauth::{Approval, Authority, Grant};
-use headquarter_mcp::{Bridge, Profile, Store, http};
-use headquarter_middleware::{AuthConfig, RsAuth};
+use headquarter_mcp::{Bridge, Profile, Store, http, signin};
+use headquarter_middleware::{AuthConfig, RsAuth, generate_setup, register_first};
 use headquarter_protocol::{CapabilityId, DevicePolicy, KeyHash, Keys, Platform};
 use hyper::Method;
-use rsauth::testing::{FakeOpaque, Fakes};
+use rsauth::opaque::Server as OpaqueServer;
+use rsauth::ports::RandomTokens;
+use rsauth::testing::{FakeOpaque, Fakes, SERVER};
 use rsauth::{ClientInfo, Invitee, Role};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -84,6 +86,7 @@ fn config() -> AppConfig {
 
 async fn auth() -> RsAuth {
     let config = AuthConfig::builder()
+        .public_url(SERVER)
         .setup_token(SETUP_TOKEN)
         .opaque_setup(Fakes::SETUP)
         .build()
@@ -143,6 +146,7 @@ async fn account(auth: &RsAuth, admin: &str, username: &str, role: Role) -> (Str
         .login_finish(
             login.token.expose(),
             &FakeOpaque::finalization(PASSPHRASE),
+            &FakeOpaque::proof(SERVER, PASSPHRASE),
             &client,
         )
         .await
@@ -757,4 +761,49 @@ async fn the_http_transport_signs_each_person_in_on_their_own() {
     let refresh_token = fresh["refresh_token"].as_str().expect("refresh token");
     let (_, _, refused) = send(&app, refresh(refresh_token)).await;
     assert_eq!(refused["error"], "invalid_grant");
+}
+
+/// A hub reached at an internal address takes a password sign-in only when it was made for the
+/// address people open it at.
+#[tokio::test]
+async fn a_password_sign_in_is_made_for_the_hubs_public_address() {
+    let config = AuthConfig::builder()
+        .public_url(SERVER)
+        .setup_token(SETUP_TOKEN)
+        .opaque_setup(generate_setup())
+        .build()
+        .expect("test auth config");
+    // The real OPAQUE server and hashes, for the real client.
+    let mut ports = Fakes::new().ports().opaque(Arc::new(OpaqueServer::new()));
+    ports.tokens = Arc::new(RandomTokens);
+    let auth = RsAuth::builder()
+        .ports(ports)
+        .config(config)
+        .build()
+        .await
+        .expect("in-memory RSAuth");
+    register_first(&auth, "admin", PASSPHRASE, SETUP_TOKEN)
+        .await
+        .expect("first administrator");
+    let app = Router::new().nest("/api", Router::from(auth.router()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .expect("serve");
+    });
+
+    let internal = Server::new(&base).expect("client");
+    signin::password(&internal, "admin", PASSPHRASE, "test", None)
+        .await
+        .expect_err("made for the internal address");
+    let hub = internal.opened_at(SERVER).expect("public address");
+    let token = signin::password(&hub, "admin", PASSPHRASE, "test", None)
+        .await
+        .expect("signed in");
+    auth.service().verify(&token).await.expect("session");
 }
