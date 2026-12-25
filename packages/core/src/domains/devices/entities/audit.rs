@@ -61,10 +61,13 @@ pub enum AuditAction {
     /// A reload of the apps file changed an app's access level; `details` has the app, `from`
     /// and `to` (#35).
     AppAccessChanged,
+    /// The log store reached its size cap, and the hub removed the oldest lines of this device,
+    /// which used the most; `details.before` is the time up to which they went.
+    LogsCapped,
 }
 
 impl AuditAction {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::TokenCreated,
         Self::TokenCancelled,
         Self::DeviceEnrolled,
@@ -98,6 +101,7 @@ impl AuditAction {
         Self::LogPathAdded,
         Self::LogPathRemoved,
         Self::AppAccessChanged,
+        Self::LogsCapped,
     ];
 
     pub fn parse(id: &str) -> Option<Self> {
@@ -139,6 +143,7 @@ impl AuditAction {
             Self::LogPathAdded => "device.log-path-added",
             Self::LogPathRemoved => "device.log-path-removed",
             Self::AppAccessChanged => "app.access-changed",
+            Self::LogsCapped => "device.logs-capped",
         }
     }
 }
@@ -170,6 +175,24 @@ impl Audit {
             action,
             details,
         }
+    }
+
+    /// One entry for each device, action and hour: a later one in the same hour takes its place,
+    /// so that a device cannot fill the log.
+    pub(crate) fn hourly(mut self) -> Self {
+        let mut bytes = self.device.unwrap_or_default().into_bytes();
+        // The hour goes where the version and variant marks below leave every bit of it.
+        let hour = u32::try_from(self.at.as_second().div_euclid(3600)).unwrap_or(u32::MAX);
+        let mix = hour.to_be_bytes().into_iter().chain([self.action as u8]);
+        bytes
+            .iter_mut()
+            .zip(mix)
+            .for_each(|(byte, mix)| *byte ^= mix);
+        // Marked version 8, so that it never meets the id of an entry written only once.
+        bytes[6] = (bytes[6] & 0x0f) | 0x80;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        self.id = Uuid::from_bytes(bytes);
+        self
     }
 }
 

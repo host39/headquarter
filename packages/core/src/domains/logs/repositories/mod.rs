@@ -30,8 +30,8 @@ pub trait LogStore: Send + Sync {
     async fn size(&self) -> DomainResult<u64>;
     /// Bytes the stored lines of one device take on disk.
     async fn device_size(&self, device: Uuid) -> DomainResult<u64>;
-    /// The time of the oldest stored line.
-    async fn oldest(&self) -> DomainResult<Option<Timestamp>>;
+    /// How many bytes of fields the stored lines of one device hold, by the start of each hour.
+    async fn hourly_bytes(&self, device: Uuid) -> DomainResult<BTreeMap<Timestamp, u64>>;
 }
 
 /// Deletions recorded by sharing changes ([`DeviceRepository::share`](crate::DeviceRepository::share))

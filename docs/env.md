@@ -48,7 +48,7 @@ Device logs (#36) are off unless `VICTORIALOGS_URL` names a VictoriaLogs server;
 | --- | --- | --- | --- |
 | `VICTORIALOGS_URL` | No | none (logs off) | VictoriaLogs base URL, `http://host:port`, on a private network: the API has no authentication |
 | `LOGS_RETENTION_DAYS` | No | `14` | Days a log source keeps its lines unless its owner chooses 1 to 90 |
-| `LOGS_MAX_MB` | No | `1024` | Size cap of the log store in MiB, at least 100; checked every 10 minutes, the oldest day goes first |
+| `LOGS_MAX_MB` | No | `1024` | Size cap of the log store in MiB, at least 100; checked every 10 minutes, the oldest day of the device that uses most goes first. With Docker Compose, `LOGS_STORE_MAX_MB` (default `2048`) caps VictoriaLogs itself and has to stay well above this |
 
 ## Apps
 

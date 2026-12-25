@@ -11,17 +11,19 @@ use headquarter_protocol::{
     Capabilities, CapabilityId, Command as Wire, DevicePolicy, Enrolled, FieldId, KeyHash,
     PollAnswer, Report, Results, Rotate, Sample, Settings,
 };
+use jiff::Timestamp;
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::domains::commands::{CommandService, withdraw};
 use crate::domains::devices::entities::{Audit, AuditAction, Device, DeviceState, cloned};
-use crate::domains::devices::repositories::{Announcement, DeviceRepository};
+use crate::domains::devices::repositories::{ActivityQuery, Announcement, DeviceRepository};
 use crate::domains::devices::services::device_service::changed;
 use crate::ports::accounts::Accounts;
 use crate::ports::clock::Clock;
 use crate::ports::hub_keys::HubKeys;
 use crate::shared::errors::{DomainError, DomainResult};
+use crate::shared::types::PaginationOptions;
 
 #[derive(Clone)]
 pub struct AgentService {
@@ -174,13 +176,21 @@ impl AgentService {
         let audits = if device.device_policy == message.policy {
             Vec::new()
         } else {
-            vec![Audit::new(
-                now,
-                None,
-                Some(device.id),
-                AuditAction::DevicePolicyChanged,
-                difference(&device.device_policy, &message.policy),
-            )]
+            // The entry of this hour tells the change since the hour began, so that a later
+            // change does not hide an earlier one.
+            let before = self.before_this_hour(&device, now).await?;
+            let mut details = difference(&before, &message.policy);
+            details["before"] = json!(before);
+            vec![
+                Audit::new(
+                    now,
+                    None,
+                    Some(device.id),
+                    AuditAction::DevicePolicyChanged,
+                    details,
+                )
+                .hourly(),
+            ]
         };
         let device = Device {
             agent: message.agent,
@@ -193,6 +203,34 @@ impl AgentService {
             return Err(changed());
         }
         withdraw(self.devices.as_ref(), &device, now).await
+    }
+
+    /// The device policy as it was when the hour of `now` began: the one this hour's entry
+    /// started from, else the current one.
+    async fn before_this_hour(
+        &self,
+        device: &Device,
+        now: Timestamp,
+    ) -> DomainResult<DevicePolicy> {
+        let second = now.as_second();
+        let entries = self
+            .devices
+            .activity(ActivityQuery {
+                device: Some(device.id),
+                actions: vec![AuditAction::DevicePolicyChanged],
+                from: Some(Timestamp::constant(second - second.rem_euclid(3600), 0)),
+                page: PaginationOptions {
+                    limit: 1,
+                    offset: 0,
+                },
+                ..ActivityQuery::default()
+            })
+            .await?;
+        let held = entries
+            .items
+            .first()
+            .and_then(|entry| serde_json::from_value(entry.details["before"].clone()).ok());
+        Ok(held.unwrap_or_else(|| device.device_policy.clone()))
     }
 
     /// Checks a report and returns the values the owner shares. A field outside the device

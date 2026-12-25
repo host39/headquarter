@@ -1,5 +1,5 @@
 mod telemetry_service;
 
 pub use crate::domains::telemetry::services::telemetry_service::{
-    FieldChange, LogChange, RAW_WINDOW, SharingUpdate, TelemetryService,
+    FieldChange, INSTANCES, LogChange, RAW_WINDOW, SharingUpdate, TelemetryService,
 };

@@ -42,6 +42,10 @@ const AHEAD: SignedDuration = SignedDuration::from_mins(5);
 /// A clock offset up to this many milliseconds is left alone (ADR-008).
 const OFFSET_MS: i64 = 5_000;
 
+/// Most mounts or sensors of one field that are kept as history; a field has at most this many
+/// each hour, so a device adds a known number of rows.
+pub const INSTANCES: usize = 64;
+
 /// Tries to store a report before giving up on a device that keeps changing.
 const ATTEMPTS: usize = 3;
 
@@ -613,11 +617,14 @@ fn split(
     now: Timestamp,
 ) -> (Vec<Reading>, Vec<Point>) {
     let shared = device.effective().fields;
+    let mut taken: BTreeSet<(FieldId, i64)> = BTreeSet::new();
     let mut latest: BTreeMap<FieldId, Reading> = BTreeMap::new();
     let mut points = Vec::new();
     for (time, values) in samples {
         for (field, value) in values.iter().filter(|(field, _)| shared.contains(field)) {
-            if device.history(*field) != History::Latest {
+            let minute = time.as_second().div_euclid(60);
+            if device.history(*field) != History::Latest && taken.insert((*field, minute)) {
+                let time = &Timestamp::constant(minute * 60, 0);
                 match value {
                     Value::Number(number) => points.push(Point {
                         field: *field,
@@ -626,7 +633,8 @@ fn split(
                         value: *number,
                     }),
                     Value::Gauges(gauges) => {
-                        points.extend(gauges.iter().map(|(instance, number)| Point {
+                        let gauges = gauges.iter().take(INSTANCES);
+                        points.extend(gauges.map(|(instance, number)| Point {
                             field: *field,
                             instance: instance.clone(),
                             time: *time,
@@ -1156,5 +1164,24 @@ mod tests {
                 .readings(device.id)
                 .contains_key(&FieldId::Containers)
         );
+    }
+
+    #[test]
+    fn history_keeps_one_sample_a_minute_and_a_few_instances() {
+        let mut device = crate::testing::device(Platform::Linux);
+        device.owner_policy.fields.insert(FieldId::Disk);
+        device.device_policy.fields.insert(FieldId::Disk);
+        device.history.insert(FieldId::Disk, History::Week);
+        let mounts: BTreeMap<String, f64> = (0..200).map(|n| (format!("/mnt/{n}"), 1.0)).collect();
+        let start = Timestamp::constant(1_800_000_000, 0);
+        let samples: Vec<(Timestamp, BTreeMap<FieldId, Value>)> = (0..120)
+            .map(|second| {
+                let values = BTreeMap::from([(FieldId::Disk, Value::Gauges(mounts.clone()))]);
+                (start + SignedDuration::from_secs(second), values)
+            })
+            .collect();
+        let (readings, points) = split(&device, &samples, start);
+        assert_eq!(readings.len(), 1);
+        assert_eq!(points.len(), 2 * INSTANCES);
     }
 }

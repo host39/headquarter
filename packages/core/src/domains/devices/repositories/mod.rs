@@ -82,6 +82,8 @@ pub trait DeviceRepository: CommandRepository + ReleaseRepository {
     /// Pending and active devices whose agent does not hold its latest settings version.
     async fn behind(&self) -> DomainResult<Vec<Uuid>>;
 
+    /// Writes one audit entry that goes with no other change.
+    async fn note(&self, audit: &Audit) -> DomainResult<()>;
     /// Audit entries, newest first.
     async fn activity(&self, query: ActivityQuery) -> DomainResult<PaginatedResult<Audit>>;
 }

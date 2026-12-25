@@ -14,7 +14,7 @@ Constraints from earlier decisions and from the owner:
 
 - The hub is Rust, axum and sqlx on PostgreSQL from the template ([ADR-002](./002-database-migrations-and-seed.md), [ADR-003](./003-rust-backend-stack.md)). The compose file runs the stock `postgres` image. The template ships no SQLite support today.
 - Agents report every 15 minutes by default, never more often than once a minute; samples carry their own time and arrive in batches after an outage from a bounded buffer of 64 KiB on OpenWrt and 1 MiB on Linux ([ADR-008](./008-agent-transport-and-wire-protocol.md)).
-- Each field has an owner-chosen history of Latest Only, 7, 30 or 90 days; each log source has its own retention and minimum level; apps can override log retention; the Activity log keeps 1 year or forever (#21, #36, #46, design notes on #22).
+- Each field has an owner-chosen history of Latest Only, 7, 30 or 90 days; each log source has its own retention and minimum level; apps can override log retention; the Activity log is not deleted.
 - Fields that are not shared are never collected, and turning a field off deletes its stored history ([ADR-010](./010-consent-and-permission-model.md)).
 - Decided by the owner (2026-12-18): log storage has a configurable total size cap on top of day-based retention; when it is reached, the oldest lines are deleted first (#46). The on-device log buffer has its own cap (#52), outside this ADR.
 - Pre-1.0.0: no code that is not needed yet, no compatibility paths.
@@ -67,7 +67,7 @@ Deleting whole days removes the oldest lines first, as decided; the cost is that
 
 **Memory** is capped with `-memory.allowedBytes` (the deployment guide gives a value for 1 GB boards), since VictoriaLogs otherwise sizes its caches from the machine's total memory.
 
-**As built (#36, 2026-12-19).** `VICTORIALOGS_URL` turns logs on; `LOGS_RETENTION_DAYS` sets the hub default and `LOGS_MAX_MB` the cap (an environment variable until Settings exists). Stream fields are `device` and `source` (`journal`, `docker`, `podman`, `logread` or `file`); `name`, `level`, `path`, `app` and the other extras are plain fields. Retention is chosen per log source and per file path (1 to 90 days). The compose service sets `-memory.allowedPercent=20` rather than a byte count, and its `-retention.maxDiskSpaceUsageBytes` backstop equals `LOGS_MAX_MB`, so VictoriaLogs drops whole days itself if the hub's job stops. Consent deletions go through the `log_deletions` table and are started and retried every 10 minutes; a device deletion records one for the whole device. Per-app retention (#46) is not built. The device Logs tab (#45) shows the storage of that device's lines, read with LogsQL's `block_stats` over the device's streams; on 250,000 synthetic lines its sum was within 0.1% of `vl_data_size_bytes`, and it answers in milliseconds since it reads block headers only.
+**As built (#36, 2026-12-19).** `VICTORIALOGS_URL` turns logs on; `LOGS_RETENTION_DAYS` sets the hub default and `LOGS_MAX_MB` the cap (an environment variable until Settings exists). Stream fields are `device` and `source` (`journal`, `docker`, `podman`, `logread` or `file`); `name`, `level`, `path`, `app` and the other extras are plain fields. Retention is chosen per log source and per file path (1 to 90 days). The compose service sets `-memory.allowedPercent=20` rather than a byte count, and its `-retention.maxDiskSpaceUsageBytes` backstop is `LOGS_STORE_MAX_MB` (2 GiB by default), so VictoriaLogs drops whole days itself only if the hub's job stops. Over `LOGS_MAX_MB` the hub removes the oldest day of the device that uses most, and Activity names the device. History keeps one sample of each field a minute and at most 64 mounts or sensors of a field each hour, and a change of the device policy is one Activity entry for each device and hour. Activity is not deleted. Consent deletions go through the `log_deletions` table and are started and retried every 10 minutes; a device deletion records one for the whole device. Per-app retention (#46) is not built. The device Logs tab (#45) shows the storage of that device's lines, read with LogsQL's `block_stats` over the device's streams; on 250,000 synthetic lines its sum was within 0.1% of `vl_data_size_bytes`, and it answers in milliseconds since it reads block headers only.
 
 ### Old and Low-Power Hardware
 
@@ -75,7 +75,7 @@ The owner's requirement (2026-12-19) is that RAM, CPU and similar gauges are alw
 
 ### Audit Log
 
-The Activity log from ADR-010 keeps **1 year by default**, with Forever as the other choice. It is never counted against the log cap and never deleted by consent changes, since it records who did what rather than device data. A daily job removes entries past the retention.
+The Activity log from ADR-010 is **not deleted**; a time limit can come later if the operator needs one. It is never counted against the log cap and never deleted by consent changes, since it records who did what rather than device data.
 
 ### Consent Deletion
 

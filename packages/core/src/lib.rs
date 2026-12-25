@@ -33,8 +33,8 @@ pub use crate::domains::logs::{
 };
 pub use crate::domains::releases::{KEEP, Release, ReleaseRepository, ReleaseService};
 pub use crate::domains::telemetry::{
-    Bucket, FieldChange, FieldState, Ingested, LogChange, Overview, Point, RAW_WINDOW, Range,
-    Reading, Series, SharedCapability, SharedField, Sharing, SharingUpdate, Status, Stored,
+    Bucket, FieldChange, FieldState, INSTANCES, Ingested, LogChange, Overview, Point, RAW_WINDOW,
+    Range, Reading, Series, SharedCapability, SharedField, Sharing, SharingUpdate, Status, Stored,
     TelemetryRepository, TelemetryService,
 };
 // Ports (interfaces implemented by adapters in other crates)

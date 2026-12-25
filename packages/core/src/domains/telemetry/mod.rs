@@ -16,5 +16,5 @@ pub use crate::domains::telemetry::entities::{
 };
 pub use crate::domains::telemetry::repositories::{Stored, TelemetryRepository};
 pub use crate::domains::telemetry::services::{
-    FieldChange, LogChange, RAW_WINDOW, SharingUpdate, TelemetryService,
+    FieldChange, INSTANCES, LogChange, RAW_WINDOW, SharingUpdate, TelemetryService,
 };

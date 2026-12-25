@@ -29,6 +29,16 @@ CREATE TABLE telemetry_samples (
 -- The rollup job reads the hours that received samples since its last run.
 CREATE INDEX telemetry_samples_received_at_idx ON telemetry_samples (received_at);
 
+-- The mounts and sensors each field has samples of in an hour, to hold their number without
+-- reading the samples. Kept as long as the samples.
+CREATE TABLE telemetry_instances (
+  hour      timestamptz NOT NULL,
+  device_id uuid        NOT NULL REFERENCES devices (id) ON DELETE CASCADE,
+  field     text        NOT NULL,
+  instance  text        NOT NULL,
+  PRIMARY KEY (device_id, field, hour, instance)
+);
+
 CREATE TABLE telemetry_hourly (
   hour      timestamptz      NOT NULL,
   minimum   double precision NOT NULL,

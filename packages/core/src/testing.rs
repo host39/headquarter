@@ -103,6 +103,16 @@ struct Store {
     deletions: Vec<Deletion>,
 }
 
+impl Store {
+    /// Writes audit entries; one with a held id takes its place.
+    fn record(&mut self, audits: &[Audit]) {
+        for audit in audits {
+            self.audit.retain(|held| held.id != audit.id);
+            self.audit.push(audit.clone());
+        }
+    }
+}
+
 /// [`DeviceRepository`], [`CommandRepository`], [`ReleaseRepository`] and [`TelemetryRepository`] in memory, with the same transaction and
 /// revision rules as Postgres. Owners are not checked against accounts. Rollups are computed
 /// from the raw samples when read, which are never dropped.
@@ -365,13 +375,31 @@ impl LogStore for MemoryLogs {
         Ok(lines.map(|line| line.message.len() as u64).sum())
     }
 
-    async fn oldest(&self) -> DomainResult<Option<Timestamp>> {
-        Ok(self.state().lines.iter().map(|line| line.time).min())
+    async fn hourly_bytes(&self, device: Uuid) -> DomainResult<BTreeMap<Timestamp, u64>> {
+        let mut hours = BTreeMap::new();
+        for line in self
+            .state()
+            .lines
+            .iter()
+            .filter(|line| line.device == device)
+        {
+            let second = line.time.as_second();
+            let hour = Timestamp::constant(second - second.rem_euclid(3600), 0);
+            *hours.entry(hour).or_default() += line.message.len() as u64;
+        }
+        Ok(hours)
     }
 }
 
 #[async_trait]
 impl DeviceRepository for MemoryDevices {
+    async fn note(&self, audit: &Audit) -> DomainResult<()> {
+        let mut store = self.store();
+        store.audit.retain(|held| held.id != audit.id);
+        store.audit.push(audit.clone());
+        Ok(())
+    }
+
     async fn insert_token(&self, token: &EnrollmentToken, audit: &Audit) -> DomainResult<()> {
         let mut store = self.store();
         store.tokens.insert(token.id, token.clone());
@@ -463,7 +491,7 @@ impl DeviceRepository for MemoryDevices {
             return Ok(false);
         }
         store.write(device);
-        store.audit.extend_from_slice(audits);
+        store.record(audits);
         Ok(true)
     }
 
@@ -486,7 +514,7 @@ impl DeviceRepository for MemoryDevices {
             },
         );
         store.forget(device.id, forget);
-        store.audit.extend_from_slice(audits);
+        store.record(audits);
         Ok(true)
     }
 
@@ -699,7 +727,7 @@ impl CommandRepository for MemoryDevices {
         for command in commands {
             store.commands.insert(command.id, command.clone());
         }
-        store.audit.extend_from_slice(audits);
+        store.record(audits);
         Ok(())
     }
 
