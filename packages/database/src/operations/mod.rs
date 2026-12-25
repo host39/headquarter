@@ -3,6 +3,7 @@
 pub mod describe;
 pub mod migrate;
 pub mod readonly;
+pub mod restored;
 
 use headquarter_core::{BoxError, Environment, LogLevel};
 use headquarter_logger::{LoggerOptions, Output};

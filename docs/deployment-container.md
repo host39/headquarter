@@ -2,7 +2,7 @@
 
 The hub is two containers: the [API image](../apps/api/Dockerfile) and PostgreSQL, started by [deploy/compose.yaml](../deploy/compose.yaml). That is the whole minimal hub: device state, metric history and charts live in PostgreSQL, so it runs on old or low-power machines ([ADR-011](./adr/011-metric-and-log-storage.md)). Device logs need a third container, VictoriaLogs, which a hub without room for it leaves out (see [Device Logs](#device-logs)).
 
-The API image runs a static Rust server as UID and GID `10001` in a `scratch` image that holds only `/server`, the built web app (`/web`) and a CA bundle. The same binary applies migrations (`server migrate`), generates `AUTH_OPAQUE_SETUP` (`server opaque-setup`), imports agent releases (`server release <dir>`) and runs the operator's account commands (`server admin`, `server session`). A reverse proxy on the host terminates HTTPS for the administration API; agents connect to the hub's own TLS listener.
+The API image runs a static Rust server as UID and GID `10001` in a `scratch` image that holds only `/server`, the built web app (`/web`) and a CA bundle. The same binary applies migrations (`server migrate`), cleans up after a restored backup (`server restored`), generates `AUTH_OPAQUE_SETUP` (`server opaque-setup`), imports agent releases (`server release <dir>`) and runs the operator's account commands (`server admin`, `server session`). A reverse proxy on the host terminates HTTPS for the administration API; agents connect to the hub's own TLS listener.
 
 ## Requirements
 
@@ -174,8 +174,11 @@ docker run --rm -v headquarter_data:/data -v "$PWD":/backup busybox \
   sh -c 'cp /backup/device-key.der /data/ && chown 10001:10001 /data/device-key.der && chmod 600 /data/device-key.der'
 docker compose up -d --wait postgres
 docker compose exec -T postgres pg_restore -U headquarter -d headquarter --clean --if-exists < headquarter-<date>.dump
-docker compose up -d
+docker compose run --rm --no-deps -T api restored
+DEVICE_ADDRESS=127.0.0.1 docker compose up -d
 ```
+
+A dump brings back everything that was ended after it was made: a revoked device, a signed-out session, sharing that its owner switched off. Run `restored` before the server starts. It ends all sessions and access tokens, cancels waiting changes and unused enrollment tokens, removes invitation and password reset links (send new ones), has every agent fetch its settings anew, and lists the devices with the time of their last Activity entry. The last command keeps the device port on the hub itself while you go through that list: revoke what should not be there and ask owners to check what they share. Check accounts, roles and passwords changed since the dump too. Then run `docker compose up -d` to open the port on `DEVICE_ADDRESS` again.
 
 ## Low-Power Hardware
 
