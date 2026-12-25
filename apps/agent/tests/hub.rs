@@ -620,6 +620,27 @@ fn phone_runs_report_and_keep_samples_while_the_hub_is_away() {
         .expect("buffer");
     assert_eq!(buffer, b"[]");
 
+    // A file sealed with a key the phone has lost is dropped, not a reason to stop.
+    fs::write(
+        config.state.join(headquarter_agent::store::BUFFER),
+        b"sealed with another key",
+    )
+    .expect("damaged");
+    let reported = hub.device(id).last_seen_at;
+    thread::sleep(Duration::from_millis(300));
+    cycle(&config).expect("run past the damaged file");
+    assert!(hub.device(id).last_seen_at > reported);
+
+    // Enrolling again starts clean.
+    store
+        .write(headquarter_agent::store::BUFFER, b"[{}]")
+        .expect("waiting");
+    enroll(&config, &mut Modules::builtin(&config), hub.token()).expect("enrolled again");
+    assert_eq!(
+        store.read(headquarter_agent::store::BUFFER).expect("read"),
+        None
+    );
+
     drop(hub);
     fs::remove_dir_all(&directory).expect("cleanup");
 }

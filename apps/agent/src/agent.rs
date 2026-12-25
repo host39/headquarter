@@ -12,7 +12,7 @@
 //! [ADR-008]: https://github.com/host39/headquarter/blob/main/docs/adr/008-agent-transport-and-wire-protocol.md
 //! [ADR-010]: https://github.com/host39/headquarter/blob/main/docs/adr/010-consent-and-permission-model.md
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::io;
 #[cfg(feature = "update")]
 use std::path::Path;
@@ -24,9 +24,9 @@ use headquarter_protocol::limits::{
     BODY_BYTES, LOG_LINES, MAX_RESULTS, POLL_BYTES, POLL_COMMANDS, TEXT_BYTES,
 };
 use headquarter_protocol::{
-    Action, Background, Capabilities, Command, CommandResult, DevicePolicy, Keys, Line, Logs,
-    Outcome, Platform, Poll, PollAnswer, Refusal, Report, Results, Rotate, Sample, Settings, State,
-    paths,
+    Action, Background, Capabilities, Command, CommandResult, DevicePolicy, FieldId, Keys, Line,
+    Logs, Outcome, Platform, Poll, PollAnswer, Refusal, Report, Results, Rotate, Sample, Settings,
+    State, paths,
 };
 #[cfg(feature = "update")]
 use headquarter_protocol::{Download, limits::ARTIFACT_BYTES};
@@ -226,7 +226,13 @@ impl Agent {
     ///
     /// [ADR-013]: https://github.com/host39/headquarter/blob/main/docs/adr/013-android-agent-without-ui.md
     pub fn cycle(mut self) -> Result<Cycle, Failure> {
-        if let Some(bytes) = self.store.read(BUFFER).map_err(Failure::State)? {
+        let waiting = match self.store.read(BUFFER) {
+            Ok(waiting) => waiting,
+            // Sealed with a key the phone has lost since: dropped like one that does not parse.
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => None,
+            Err(error) => return Err(Failure::State(error)),
+        };
+        if let Some(bytes) = waiting {
             // A buffer that does not parse is dropped rather than blocking every later run.
             let samples: Vec<Sample> = serde_json::from_slice(&bytes).unwrap_or_default();
             for sample in samples {
@@ -528,8 +534,17 @@ impl Agent {
 
     fn send_reports(&mut self) -> Result<(), Failure> {
         while !self.buffer.is_empty() {
-            let samples = self.buffer.batch(BATCH_BYTES, usize::MAX);
+            let mut samples = self.buffer.batch(BATCH_BYTES, usize::MAX);
             let count = samples.len();
+            // What was switched off while the samples waited does not leave the device.
+            keep_shared(
+                &mut samples,
+                &self.policy.effective(&self.saved.settings.policy).fields,
+            );
+            if samples.is_empty() {
+                self.buffer.remove(count);
+                continue;
+            }
             let report = Report {
                 samples,
                 sent: now(),
@@ -862,6 +877,14 @@ pub(crate) fn clean(reason: &str) -> String {
     }
 }
 
+/// Takes values of fields outside `shared` out of `samples`, and samples left empty.
+fn keep_shared(samples: &mut Vec<Sample>, shared: &BTreeSet<FieldId>) {
+    for sample in samples.iter_mut() {
+        sample.values.retain(|field, _| shared.contains(field));
+    }
+    samples.retain(|sample| !sample.values.is_empty());
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
@@ -962,6 +985,23 @@ mod tests {
 
     fn state(agent: &Agent) -> PathBuf {
         agent.config.state.clone()
+    }
+
+    #[test]
+    fn waiting_samples_lose_what_is_switched_off_by_now() {
+        let sample = |fields: &[FieldId]| Sample {
+            time: 1,
+            values: fields
+                .iter()
+                .map(|field| (*field, Value::Number(1.0)))
+                .collect(),
+        };
+        let mut samples = vec![
+            sample(&[FieldId::Cpu, FieldId::Memory]),
+            sample(&[FieldId::Memory]),
+        ];
+        keep_shared(&mut samples, &BTreeSet::from([FieldId::Cpu]));
+        assert_eq!(samples, [sample(&[FieldId::Cpu])]);
     }
 
     #[test]

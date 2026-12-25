@@ -17,7 +17,7 @@ use crate::error::Failure;
 use crate::http::{Connection, encode};
 use crate::identity::Identity;
 use crate::modules::Modules;
-use crate::store::{ENROLL_KEY, KEY, NEXT_KEY, Saved};
+use crate::store::{BUFFER, ENROLL_KEY, KEY, NEXT_KEY, Saved};
 use crate::system::{hostname, now, platform};
 use crate::tls;
 
@@ -74,6 +74,8 @@ pub fn enroll(config: &Config, modules: &mut Modules, token: Token) -> Result<En
         })
         .and_then(|()| store.rename(ENROLL_KEY, KEY))
         .and_then(|()| store.remove(NEXT_KEY))
+        // Samples that wait were taken for the enrollment before, perhaps for another hub.
+        .and_then(|()| store.remove(BUFFER))
         .map_err(Failure::State)?;
     tracing::info!(
         device = %enrolled.device,
