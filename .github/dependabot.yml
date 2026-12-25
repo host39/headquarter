@@ -47,6 +47,7 @@ updates:
     directories:
       - /
       - /deploy
+      - /apps/agent/containers-proxy
     schedule:
       interval: monthly
     cooldown:
