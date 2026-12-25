@@ -95,7 +95,7 @@ webpki-roots = "1.0.12"
 # The Windows agent (ADR-017): the service it runs as, and the Win32 calls of its collectors, on the
 # version socket2 already brings.
 windows-service = "0.8.1"
-windows-sys = "0.61.2"
+windows-sys = "0.101.0"
 zeroize = "1.9.2"
 
 [workspace.lints.rust]
