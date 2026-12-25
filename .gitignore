@@ -40,3 +40,9 @@ Thumbs.db
 
 # Python (hook scripts)
 __pycache__/
+
+# what a hub's backup and enrollment leave behind (docs/deployment-container.md)
+*.dump
+device-key.der*
+headquarter.env
+/token
