@@ -404,8 +404,11 @@ fn search(query: &LogQuery) -> String {
 }
 
 fn target(target: &LogTarget) -> String {
+    let since = target
+        .since
+        .map_or_else(String::new, |since| format!(" _time:>={}", time(since)));
     format!(
-        "({} ({}))",
+        "({} ({}){since})",
         stream(target.device),
         target.keys.iter().map(key).collect::<Vec<_>>().join(" OR ")
     )
@@ -475,7 +478,7 @@ fn quote(value: &str) -> String {
 }
 
 fn time(time: Timestamp) -> String {
-    format!("{time:.0}")
+    format!("{time:.3}")
 }
 
 /// The sum of `vl_data_size_bytes` (stored lines and indexes) in a metrics page.
@@ -538,7 +541,7 @@ mod tests {
         };
         assert_eq!(
             logsql(&filter),
-            r#"_time:<2026-12-05T00:00:00Z (({device="01900000-0000-7000-8000-000000000001"} -source:="journal" -(source:="docker" name:="jellyfin")))"#
+            r#"_time:<2026-12-05T00:00:00.000Z (({device="01900000-0000-7000-8000-000000000001"} -source:="journal" -(source:="docker" name:="jellyfin")))"#
         );
         let app = LogFilter {
             before: Some(before),
@@ -551,14 +554,14 @@ mod tests {
         };
         assert_eq!(
             logsql(&app),
-            r#"_time:<2026-12-05T00:00:00Z (({device="01900000-0000-7000-8000-000000000001"} (source:="docker") name:="jellyfin"))"#
+            r#"_time:<2026-12-05T00:00:00.000Z (({device="01900000-0000-7000-8000-000000000001"} (source:="docker") name:="jellyfin"))"#
         );
         assert_eq!(
             logsql(&LogFilter {
                 before: Some(before),
                 selectors: None
             }),
-            "_time:<2026-12-05T00:00:00Z"
+            "_time:<2026-12-05T00:00:00.000Z"
         );
         assert_eq!(logsql(&LogFilter::default()), "*");
     }
@@ -569,6 +572,7 @@ mod tests {
         let query = LogQuery {
             targets: vec![LogTarget {
                 device: device(),
+                since: None,
                 keys: vec![
                     LogKey::Source(Source::Journal),
                     LogKey::Path("/var/log/nginx/*.log".to_owned()),
@@ -583,11 +587,12 @@ mod tests {
         };
         assert_eq!(
             search(&query),
-            r#"_time:[2026-12-18T00:00:00Z, 2026-12-19T00:00:00Z) (({device="01900000-0000-7000-8000-000000000001"} (source:="journal" OR path:="/var/log/nginx/*.log"))) level:in("warning", "error") i("failed password")"#
+            r#"_time:[2026-12-18T00:00:00.000Z, 2026-12-19T00:00:00.000Z) (({device="01900000-0000-7000-8000-000000000001"} (source:="journal" OR path:="/var/log/nginx/*.log"))) level:in("warning", "error") i("failed password")"#
         );
         let docker = LogTarget {
             device: device(),
             keys: vec![LogKey::Source(Source::Docker)],
+            since: None,
         };
         let app = LogQuery {
             targets: vec![docker.clone(), docker],
@@ -604,7 +609,7 @@ mod tests {
         };
         assert_eq!(
             search(&app),
-            r#"_time:[2026-12-18T00:00:00Z, 2026-12-19T00:00:00Z) (({device="01900000-0000-7000-8000-000000000001"} (source:="docker")) OR ({device="01900000-0000-7000-8000-000000000001"} (source:="docker"))) (app:="jellyfin" OR (source:="docker" name:="media"))"#
+            r#"_time:[2026-12-18T00:00:00.000Z, 2026-12-19T00:00:00.000Z) (({device="01900000-0000-7000-8000-000000000001"} (source:="docker")) OR ({device="01900000-0000-7000-8000-000000000001"} (source:="docker"))) (app:="jellyfin" OR (source:="docker" name:="media"))"#
         );
     }
 

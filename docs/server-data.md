@@ -53,7 +53,8 @@ Between a device and the hub, both sides prove their key with mutual TLS.
 
 ## Leftovers and Copies
 
-- Turning a field off deletes its values, samples, history and log lines. Backups keep them until they are deleted.
+- Administrators see the hostname the agent gave when it enrolled and the address it connects from on every device, also while its owner does not share Hostname or Addresses: the hub needs both to tell devices apart.
+- Turning a field off, in the portal or in the device's own config, deletes its values, samples, history and log lines. A field the device reports as unavailable, such as a sensor missing at one start, keeps its history. Backups keep them until they are deleted.
 - The hub does not search log lines for secrets.
 - The request log has the method, path, status and duration of each request, never a body or query.
 

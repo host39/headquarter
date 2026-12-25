@@ -266,7 +266,8 @@ impl LogService {
             match Timestamp::from_millisecond(millis(line.time).saturating_add(shift)).ok() {
                 Some(time) if time <= now + AHEAD && time >= oldest => {
                     let mut stored = StoredLine {
-                        time,
+                        // Never ahead of the hub, so a later sharing change covers it.
+                        time: time.min(now),
                         device: device.id,
                         level: line.level,
                         source: line.source,
@@ -330,11 +331,8 @@ impl LogService {
             });
         }
         let window = self.window(&request)?;
-        let target = LogTarget {
-            device: device.id,
-            keys,
-        };
-        let lines = store.query(&window.query(vec![target], None)).await?;
+        let targets = targets(device.id, keys, &self.deletions.pending().await?);
+        let lines = store.query(&window.query(targets, None)).await?;
         Ok(DeviceLogs {
             status: LogStatus::Collecting,
             lines,
@@ -356,16 +354,13 @@ impl LogService {
         let Some(store) = &self.store else {
             return Ok(empty(LogStatus::Off));
         };
+        let pending = self.deletions.pending().await?;
         let targets: Vec<LogTarget> = match wanted.device {
             Some(id) => vec![self.readable(caller, id).await?],
             None => self.all_readable(caller).await?,
         }
         .iter()
-        .map(|device| LogTarget {
-            device: device.id,
-            keys: shared(device),
-        })
-        .filter(|target| !target.keys.is_empty())
+        .flat_map(|device| targets(device.id, shared(device), &pending))
         .collect();
         if targets.is_empty() {
             return Ok(empty(LogStatus::NotShared));
@@ -404,6 +399,7 @@ impl LogService {
         let window = self.window(&request)?;
         let mut status = LogStatus::SourceOff;
         let mut lines = Vec::new();
+        let pending = self.deletions.pending().await?;
         for (id, app) in devices {
             let Some(device) = self.devices.get(id).await? else {
                 continue;
@@ -423,8 +419,8 @@ impl LogService {
                 continue;
             }
             status = LogStatus::Collecting;
-            let target = LogTarget { device: id, keys };
-            lines.extend(store.query(&window.query(vec![target], Some(app))).await?);
+            let targets = targets(id, keys, &pending);
+            lines.extend(store.query(&window.query(targets, Some(app))).await?);
         }
         lines.sort_by_key(|line| std::cmp::Reverse(line.time));
         lines.truncate(window.limit as usize);
@@ -588,9 +584,19 @@ impl LogService {
             Some(task) if running.contains(task) => Ok(false),
             Some(_) => self.deletions.finished(deletion.id).await.map(|()| false),
             None => {
+                // A source shared again since keeps what it sent after the change.
+                let reshared = self
+                    .devices
+                    .get(deletion.device)
+                    .await?
+                    .is_some_and(|device| {
+                        shared(&device)
+                            .iter()
+                            .any(|key| deletion.keys.contains(key))
+                    });
                 let task = store
                     .delete(&LogFilter {
-                        before: None,
+                        before: reshared.then_some(deletion.at),
                         selectors: Some(vec![LogSelector {
                             device: deletion.device,
                             keys: deletion.keys,
@@ -852,6 +858,28 @@ fn shared(device: &Device) -> Vec<LogKey> {
         .collect()
 }
 
+/// What a read of `keys` on a device looks at: a source whose deletion is still pending holds
+/// only the lines from the change on, so that a new owner never sees the earlier one's.
+fn targets(device: Uuid, keys: Vec<LogKey>, pending: &[Deletion]) -> Vec<LogTarget> {
+    let mut groups: BTreeMap<Option<Timestamp>, Vec<LogKey>> = BTreeMap::new();
+    for key in keys {
+        let since = pending
+            .iter()
+            .filter(|deletion| deletion.device == device && deletion.keys.contains(&key))
+            .map(|deletion| deletion.at)
+            .max();
+        groups.entry(since).or_default().push(key);
+    }
+    groups
+        .into_iter()
+        .map(|(since, keys)| LogTarget {
+            device,
+            keys,
+            since,
+        })
+        .collect()
+}
+
 /// Adds a device's retention to `groups`: the lines of its apps with their own days under those
 /// days, its sources with their own days under those days, and every other line of the device
 /// under the hub default.
@@ -1083,6 +1111,53 @@ mod tests {
             dropped: 0,
             sent,
         }
+    }
+
+    #[tokio::test]
+    async fn a_source_shared_again_shows_nothing_from_before_and_keeps_what_follows() {
+        let setup = setup();
+        let device = setup.device().await;
+        setup.share(&device, &[(FieldId::Journal, on())]).await;
+        let send = async |message: &str| {
+            let device = setup.reload(&device).await;
+            let line = line(setup.sent(), Level::Error, Source::Journal, message);
+            setup
+                .logs
+                .ingest(
+                    &device,
+                    batch(vec![line], setup.sent()),
+                    &AppTags::default(),
+                )
+                .await
+                .expect("stored");
+        };
+        send("earlier").await;
+        setup.clock.advance(SignedDuration::from_secs(60));
+        let off = FieldChange {
+            shared: Some(false),
+            ..FieldChange::default()
+        };
+        setup.share(&device, &[(FieldId::Journal, off)]).await;
+        setup.clock.advance(SignedDuration::from_secs(60));
+        setup.share(&device, &[(FieldId::Journal, on())]).await;
+        send("later").await;
+        setup.clock.advance(SignedDuration::from_secs(1));
+
+        // Before the deletion ran.
+        let messages = async || -> Vec<String> {
+            let request = LogRequest::default();
+            let logs = setup.logs.read(&setup.owner, device.id, request).await;
+            logs.expect("read")
+                .lines
+                .into_iter()
+                .map(|line| line.message)
+                .collect()
+        };
+        assert_eq!(messages().await, ["later"]);
+        setup.logs.delete_pending().await.expect("started");
+        setup.store.finish();
+        let left: Vec<String> = setup.store.lines().into_iter().map(|l| l.message).collect();
+        assert_eq!(left, ["later"]);
     }
 
     #[tokio::test]

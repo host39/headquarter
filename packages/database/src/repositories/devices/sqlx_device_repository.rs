@@ -404,6 +404,44 @@ pub(crate) async fn commit(tx: Transaction<'_, Postgres>, key: &'static str) -> 
     tx.commit().await.map_err(failed(key))
 }
 
+/// Deletes the stored data in `forget`, and records the deletion of its log lines.
+async fn delete_forgotten(
+    tx: &mut Transaction<'static, Postgres>,
+    device: &Device,
+    forget: &Forget,
+    key: &'static str,
+) -> DomainResult<()> {
+    if !forget.logs.is_empty() {
+        delete_logs(tx, device.id, &forget.logs, device.updated_at, key).await?;
+    }
+    if !forget.fields.is_empty() {
+        sqlx::query("DELETE FROM telemetry_latest WHERE device_id = $1 AND field = ANY($2)")
+            .bind(device.id)
+            .bind(ids(&forget.fields))
+            .execute(&mut **tx)
+            .await
+            .map_err(failed(key))?;
+    }
+    let mut history = forget.fields.clone();
+    history.extend(forget.history.iter().copied());
+    if !history.is_empty() {
+        for table in [
+            "telemetry_samples",
+            "telemetry_instances",
+            "telemetry_hourly",
+        ] {
+            let sql = format!("DELETE FROM {table} WHERE device_id = $1 AND field = ANY($2)");
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(device.id)
+                .bind(ids(&history))
+                .execute(&mut **tx)
+                .await
+                .map_err(failed(key))?;
+        }
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl DeviceRepository for SqlxDeviceRepository {
     async fn insert_token(&self, token: &EnrollmentToken, audit: &Audit) -> DomainResult<()> {
@@ -614,6 +652,23 @@ impl DeviceRepository for SqlxDeviceRepository {
         Ok(true)
     }
 
+    async fn unshare(
+        &self,
+        device: &Device,
+        forget: &Forget,
+        audits: &[Audit],
+    ) -> DomainResult<bool> {
+        const KEY: &str = "database.devices.unshare.failed";
+        let mut tx = self.begin(KEY).await?;
+        if !write(&mut tx, device, KEY).await? {
+            return Ok(false);
+        }
+        delete_forgotten(&mut tx, device, forget, KEY).await?;
+        record(&mut tx, audits, KEY).await?;
+        commit(tx, KEY).await?;
+        Ok(true)
+    }
+
     async fn share(
         &self,
         device: &Device,
@@ -639,34 +694,7 @@ impl DeviceRepository for SqlxDeviceRepository {
         .execute(&mut *tx)
         .await
         .map_err(failed(KEY))?;
-        if !forget.logs.is_empty() {
-            delete_logs(&mut tx, device.id, &forget.logs, device.updated_at, KEY).await?;
-        }
-        if !forget.fields.is_empty() {
-            sqlx::query("DELETE FROM telemetry_latest WHERE device_id = $1 AND field = ANY($2)")
-                .bind(device.id)
-                .bind(ids(&forget.fields))
-                .execute(&mut *tx)
-                .await
-                .map_err(failed(KEY))?;
-        }
-        let mut history = forget.fields.clone();
-        history.extend(forget.history.iter().copied());
-        if !history.is_empty() {
-            for table in [
-                "telemetry_samples",
-                "telemetry_instances",
-                "telemetry_hourly",
-            ] {
-                let sql = format!("DELETE FROM {table} WHERE device_id = $1 AND field = ANY($2)");
-                sqlx::query(sqlx::AssertSqlSafe(sql))
-                    .bind(device.id)
-                    .bind(ids(&history))
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(failed(KEY))?;
-            }
-        }
+        delete_forgotten(&mut tx, device, forget, KEY).await?;
         record(&mut tx, audits, KEY).await?;
         commit(tx, KEY).await?;
         Ok(true)

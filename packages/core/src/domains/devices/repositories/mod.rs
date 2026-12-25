@@ -41,6 +41,14 @@ pub trait DeviceRepository: CommandRepository + ReleaseRepository {
     /// owner is not an account. Leaves what the device shares (owner policy, interval, history)
     /// and the settings versions as stored.
     async fn update(&self, device: &Device, audits: &[Audit]) -> DomainResult<bool>;
+    /// Stores `device` like [`DeviceRepository::update`] and deletes the data in `forget`, in one
+    /// transaction: the device itself no longer allows it.
+    async fn unshare(
+        &self,
+        device: &Device,
+        forget: &Forget,
+        audits: &[Audit],
+    ) -> DomainResult<bool>;
     /// Stores `device` like [`DeviceRepository::update`], and also what it shares and Ask Me; moves its
     /// settings version on and deletes the telemetry in `forget`, in one transaction.
     async fn share(&self, device: &Device, forget: &Forget, audits: &[Audit])
