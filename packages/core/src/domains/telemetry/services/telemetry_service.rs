@@ -269,6 +269,7 @@ impl TelemetryService {
         }
         kept.sort_by_key(|(time, _)| *time);
         let mut device = device;
+        let key = device.key;
         for _ in 0..ATTEMPTS {
             let (readings, points) = split(&device, &kept, now);
             if readings.is_empty() {
@@ -289,6 +290,10 @@ impl TelemetryService {
                         .ok_or_else(|| {
                             DomainError::forbidden("This device was rejected or revoked.")
                         })?;
+                    // The record moved on to another key: these samples are not its own.
+                    if device.key != key {
+                        return Err(changed());
+                    }
                 }
             }
         }

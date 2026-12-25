@@ -98,7 +98,7 @@ Constraints from earlier decisions:
 ### Re-Enrollment
 
 - A device that lost its key (factory reset, reflash, new disk) enrolls again with a new token. A new token creates a new device by default.
-- To keep a device's history, the administrator creates the token with **Replaces device**. After approval, the new key becomes the device's key, the old key is revoked, and the history stays. Approval is required for replacement tokens regardless of the setting, because a replacement inherits an existing device's policy.
+- To keep a device's history, the administrator creates the token with **Replaces device**. The replaced device may be active or revoked. After approval, the new key becomes the device's key, the old key and any announced next key are retired, a key conflict mark is cleared, and the history stays. Approval is required for replacement tokens regardless of the setting, because a replacement inherits an existing device's policy.
 - On OpenWrt the packages keep the agent's state directory across `sysupgrade` (listed in `/lib/upgrade/keep.d`), so a normal upgrade does not need re-enrollment (#14, #23).
 
 ### Compromised Device

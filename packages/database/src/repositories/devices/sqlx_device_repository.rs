@@ -682,20 +682,33 @@ impl DeviceRepository for SqlxDeviceRepository {
             .map_err(failed(KEY))?
             .rows_affected()
             == 1;
-        let previous: Option<Vec<u8>> =
-            sqlx::query_scalar("SELECT key_hash FROM devices WHERE id = $1 AND revision = $2 - 1")
-                .bind(target.id)
-                .bind(target.revision)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(failed(KEY))?;
-        let Some(previous) = previous.filter(|_| removed) else {
+        let previous: Option<(Vec<u8>, Option<Vec<u8>>)> = sqlx::query_as(
+            "SELECT key_hash, next_key_hash FROM devices WHERE id = $1 AND revision = $2 - 1",
+        )
+        .bind(target.id)
+        .bind(target.revision)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(failed(KEY))?;
+        let Some((current, next)) = previous.filter(|_| removed) else {
             return Ok(false);
         };
-        retire(&mut tx, &previous, target.updated_at, KEY).await?;
+        retire(&mut tx, &current, target.updated_at, KEY).await?;
+        if let Some(next) = next {
+            retire(&mut tx, &next, target.updated_at, KEY).await?;
+        }
         if !write(&mut tx, target, KEY).await? {
             return Ok(false);
         }
+        // The new installation holds no settings yet, so it must fetch them.
+        sqlx::query(
+            "UPDATE devices SET settings_version = settings_version + 1, settings_seen = 0 \
+             WHERE id = $1",
+        )
+        .bind(target.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed(KEY))?;
         record(&mut tx, std::slice::from_ref(audit), KEY).await?;
         commit(tx, KEY).await?;
         Ok(true)
@@ -741,6 +754,7 @@ impl DeviceRepository for SqlxDeviceRepository {
     async fn seen(
         &self,
         id: Uuid,
+        key: KeyHash,
         at: Timestamp,
         address: Option<&str>,
         settings: Option<u64>,
@@ -752,12 +766,13 @@ impl DeviceRepository for SqlxDeviceRepository {
             .map_err(failed_value(KEY))?;
         sqlx::query(
             "UPDATE devices SET last_seen_at = $2, address = $3, \
-             settings_seen = coalesce($4, settings_seen) WHERE id = $1",
+             settings_seen = coalesce($4, settings_seen) WHERE id = $1 AND key_hash = $5",
         )
         .bind(id)
         .bind(at.to_sqlx())
         .bind(address)
         .bind(settings)
+        .bind(key.0.as_slice())
         .execute(&self.pool)
         .await
         .map_err(failed(KEY))?;
@@ -1091,6 +1106,12 @@ mod tests {
             std::slice::from_ref(&queued)
         );
 
+        // A request whose key the record has moved on from takes no commands.
+        let stale = Device {
+            key: key(),
+            ..device.clone()
+        };
+        assert!(commands.deliver(&stale, device.settings).await?.is_empty());
         let sent = commands.deliver(&device, device.settings).await?;
         assert_eq!(sent.len(), 1);
         assert!(commands.deliver(&device, device.settings).await?.is_empty());
@@ -1314,6 +1335,15 @@ mod tests {
         let token = setup.token(None, false).await?;
         let old = key();
         let original = setup.service.enroll(enroll(&token, old)).await?;
+        setup.service.rotate_key(&setup.admin, original.id).await?;
+        let announced = key();
+        let device = setup.agent.authenticate(old, None, None).await?;
+        let rotate = Rotate {
+            key: announced,
+            sent: 0,
+        };
+        setup.agent.rotate(device.expect("device"), rotate).await?;
+        setup.service.revoke(&setup.admin, original.id).await?;
         let input = NewToken {
             replaces: Some(original.id),
             ..NewToken::default()
@@ -1323,12 +1353,19 @@ mod tests {
         let pending = setup.service.enroll(enroll(&token, new)).await?;
         let replaced = setup.service.approve(&setup.admin, pending.id).await?;
         assert_eq!((replaced.id, replaced.key), (original.id, new));
-        assert_eq!(setup.repository.get(original.id).await?, Some(replaced));
+        let stored = setup.repository.get(original.id).await?.expect("device");
+        assert!(stored.settings > original.settings);
+        assert_eq!(stored.settings_seen, 0);
+        assert_eq!(stored.next_key, None);
+        assert_eq!(steady(Some(stored)), steady(Some(replaced)));
         assert_eq!(setup.repository.get(pending.id).await?, None);
 
-        let token = setup.token(None, true).await?;
-        let error = setup.service.enroll(enroll(&token, old)).await;
-        assert_eq!(error.expect_err("retired").code(), "KEY_KNOWN");
+        for retired in [old, announced] {
+            assert_eq!(setup.agent.authenticate(retired, None, None).await?, None);
+            let token = setup.token(None, true).await?;
+            let error = setup.service.enroll(enroll(&token, retired)).await;
+            assert_eq!(error.expect_err("retired").code(), "KEY_KNOWN");
+        }
         Ok(())
     }
 

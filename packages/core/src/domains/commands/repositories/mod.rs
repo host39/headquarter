@@ -3,6 +3,7 @@
 //! device.
 
 use async_trait::async_trait;
+use headquarter_protocol::KeyHash;
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -35,7 +36,7 @@ pub trait CommandRepository: Send + Sync {
     ) -> DomainResult<bool>;
     /// Stores `commands`, each now sent, where the stored one is still queued; returns the ids
     /// stored, so each command is handed out once.
-    async fn send(&self, commands: &[Command]) -> DomainResult<Vec<Uuid>>;
+    async fn send(&self, key: KeyHash, commands: &[Command]) -> DomainResult<Vec<Uuid>>;
     /// Waiting and sent commands whose time ran out before `now`, oldest first, at most `limit`.
     async fn overdue(&self, now: Timestamp, limit: usize) -> DomainResult<Vec<Command>>;
 }

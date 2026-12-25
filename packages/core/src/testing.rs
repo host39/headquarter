@@ -499,10 +499,19 @@ impl DeviceRepository for MemoryDevices {
         if !store.unchanged(pending) || !store.current(target) {
             return Ok(false);
         }
-        let previous = store.devices[&target.id].key;
+        let previous = &store.devices[&target.id];
+        let keys: Vec<_> = [Some(previous.key), previous.next_key]
+            .into_iter()
+            .flatten()
+            .collect();
+        let settings = previous.settings + 1;
         store.devices.remove(&pending.id);
-        store.retired.insert(previous);
+        store.retired.extend(keys);
         store.write(target);
+        if let Some(device) = store.devices.get_mut(&target.id) {
+            device.settings = settings;
+            device.settings_seen = 0;
+        }
         store.audit.push(audit.clone());
         Ok(true)
     }
@@ -549,11 +558,17 @@ impl DeviceRepository for MemoryDevices {
     async fn seen(
         &self,
         id: Uuid,
+        key: KeyHash,
         at: Timestamp,
         address: Option<&str>,
         settings: Option<u64>,
     ) -> DomainResult<()> {
-        if let Some(device) = self.store().devices.get_mut(&id) {
+        if let Some(device) = self
+            .store()
+            .devices
+            .get_mut(&id)
+            .filter(|device| device.key == key)
+        {
             device.last_seen_at = at;
             device.address = address.map(str::to_owned);
             if let Some(settings) = settings {
@@ -729,10 +744,17 @@ impl CommandRepository for MemoryDevices {
         Ok(true)
     }
 
-    async fn send(&self, commands: &[Command]) -> DomainResult<Vec<Uuid>> {
+    async fn send(&self, key: KeyHash, commands: &[Command]) -> DomainResult<Vec<Uuid>> {
         let mut store = self.store();
         let mut sent = Vec::new();
         for command in commands {
+            if store
+                .devices
+                .get(&command.device)
+                .is_none_or(|device| device.key != key)
+            {
+                continue;
+            }
             if let Some(stored) = store
                 .commands
                 .get_mut(&command.id)

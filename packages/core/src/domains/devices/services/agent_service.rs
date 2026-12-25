@@ -96,7 +96,7 @@ impl AgentService {
             device = promoted;
         }
         self.devices
-            .seen(device.id, now, address.as_deref(), settings)
+            .seen(device.id, key, now, address.as_deref(), settings)
             .await?;
         device.last_seen_at = now;
         device.address = address;
@@ -107,10 +107,15 @@ impl AgentService {
     }
 
     /// The device again, for a held poll that woke up: refused once it is rejected, revoked or
-    /// deleted.
-    pub async fn reload(&self, id: Uuid) -> DomainResult<Device> {
+    /// deleted, or once the record moved on to another key than the poll's.
+    pub async fn reload(&self, id: Uuid, key: KeyHash) -> DomainResult<Device> {
         let device = self.devices.get(id).await?.ok_or_else(archived)?;
         refuse_archived(&device)?;
+        if device.key != key {
+            return Err(DomainError::forbidden(
+                "This device key was replaced. Enroll again with a new token.",
+            ));
+        }
         Ok(device)
     }
 
@@ -527,8 +532,20 @@ mod tests {
                 "FORBIDDEN"
             );
         }
-        assert!(setup.agent.reload(revoked.id).await.is_err());
-        assert!(setup.agent.reload(Uuid::now_v7()).await.is_err());
+        assert!(
+            setup
+                .agent
+                .reload(revoked.id, KeyHash([2; 32]))
+                .await
+                .is_err()
+        );
+        assert!(
+            setup
+                .agent
+                .reload(Uuid::now_v7(), KeyHash([2; 32]))
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -821,6 +838,92 @@ mod tests {
         let switched = setup.login(2).await.expect("new key").expect("known");
         assert_eq!(switched.key, KeyHash([2; 32]));
         assert!(switched.key_conflict_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_replacement_leaves_nothing_of_the_old_device() {
+        let setup = setup();
+        let original = setup.device(1, true).await;
+        setup
+            .admin_service
+            .rotate_key(&setup.admin, original.id)
+            .await
+            .expect("requested");
+        let device = setup.login(1).await.expect("known").expect("device");
+        setup
+            .agent
+            .rotate(
+                device,
+                Rotate {
+                    key: KeyHash([2; 32]),
+                    sent: 0,
+                },
+            )
+            .await
+            .expect("announced");
+        let device = setup.repository.get(original.id).await.expect("stored");
+        setup
+            .agent
+            .conflict(device.expect("device"), ["10.0.0.1", "10.0.0.2"])
+            .await
+            .expect("marked");
+
+        let (token, _) = setup
+            .admin_service
+            .create_token(
+                &setup.admin,
+                NewToken {
+                    replaces: Some(original.id),
+                    ..NewToken::default()
+                },
+            )
+            .await
+            .expect("token");
+        let pending = setup
+            .admin_service
+            .enroll(Enroll {
+                message: headquarter_protocol::Enroll {
+                    token: token.id,
+                    secret: token.secret,
+                    platform: Platform::OpenWrt,
+                    hostname: "router".to_owned(),
+                    agent: "0.1.0".to_owned(),
+                    supported: [CapabilityId::HostsEntries].into(),
+                    policy: policy(),
+                    sent: 0,
+                },
+                key: KeyHash([3; 32]),
+                address: None,
+            })
+            .await
+            .expect("enrolled");
+        let replaced = setup
+            .admin_service
+            .approve(&setup.admin, pending.id)
+            .await
+            .expect("approved");
+        assert_eq!(replaced.next_key, None);
+        assert_eq!(replaced.rotation_requested_at, None);
+        assert_eq!(replaced.key_conflict_at, None);
+        assert!(replaced.settings_seen == 0 || replaced.settings > original.settings);
+
+        for old in [1, 2] {
+            assert!(setup.login(old).await.expect("no error").is_none());
+        }
+        assert!(
+            setup
+                .agent
+                .reload(original.id, KeyHash([1; 32]))
+                .await
+                .is_err()
+        );
+        // The fresh installation goes on and can change its key.
+        setup.login(3).await.expect("known").expect("device");
+        setup
+            .admin_service
+            .rotate_key(&setup.admin, original.id)
+            .await
+            .expect("can rotate");
     }
 
     #[tokio::test]

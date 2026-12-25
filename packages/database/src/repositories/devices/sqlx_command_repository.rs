@@ -6,7 +6,7 @@ use headquarter_core::{
     Audit, Command, CommandRepository, CommandState, DomainError, DomainResult, PaginatedResult,
     PaginationOptions,
 };
-use headquarter_protocol::{Action, CapabilityId};
+use headquarter_protocol::{Action, CapabilityId, KeyHash};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use sqlx::{Postgres, Transaction};
@@ -202,9 +202,23 @@ impl CommandRepository for SqlxDeviceRepository {
         Ok(true)
     }
 
-    async fn send(&self, commands: &[Command]) -> DomainResult<Vec<Uuid>> {
+    async fn send(&self, key: KeyHash, commands: &[Command]) -> DomainResult<Vec<Uuid>> {
         const KEY: &str = "database.commands.send.failed";
         let mut tx = self.begin(KEY).await?;
+        let Some(device) = commands.first().map(|command| command.device) else {
+            return Ok(Vec::new());
+        };
+        // Locks the record against a replacement until the commands are marked.
+        let holds: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM devices WHERE id = $1 AND key_hash = $2 FOR SHARE")
+                .bind(device)
+                .bind(key.0.as_slice())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(failed(KEY))?;
+        if holds.is_none() {
+            return Ok(Vec::new());
+        }
         let mut sent = Vec::with_capacity(commands.len());
         for command in commands {
             if write(&mut tx, command, CommandState::Queued, KEY).await? {
