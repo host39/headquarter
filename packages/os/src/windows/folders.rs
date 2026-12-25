@@ -2,23 +2,29 @@
 #![expect(unsafe_code, reason = "calls into shell32, kernel32 and advapi32")]
 
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SDDL_REVISION_1,
-    SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+    SE_FILE_OBJECT, SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, IsWellKnownSid,
     OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     SECURITY_ATTRIBUTES, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
-use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateDirectoryW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, READ_CONTROL,
+    WRITE_DAC,
+};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::UI::Shell::{
@@ -108,7 +114,7 @@ impl Descriptor {
 
 impl Drop for Descriptor {
     fn drop(&mut self) {
-        // SAFETY: allocated by `parse` or `GetNamedSecurityInfoW`, which say to free it this way.
+        // SAFETY: allocated by `parse` or `GetSecurityInfo`, which say to free it this way.
         unsafe { LocalFree(self.0) };
     }
 }
@@ -133,16 +139,25 @@ pub fn private_directory(path: &Path, sddl: &str) -> io::Result<()> {
     if error.raw_os_error() != Some(ERROR_ALREADY_EXISTS as i32) {
         return Err(error);
     }
-    if !fs::symlink_metadata(path)?.is_dir() || !trusted_owner(&name)? {
+    // Checked and changed through one handle, never by name: whoever may write the folder could
+    // turn it into a junction in between, and the rules would go to its target.
+    let folder = OpenOptions::new()
+        .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let attributes = folder.metadata()?.file_attributes();
+    let plain = attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+        == FILE_ATTRIBUTE_DIRECTORY;
+    if !plain || !trusted_owner(&folder)? {
         return Err(io::Error::other(format!(
             "{} exists and is not the administrators' own folder",
             path.display()
         )));
     }
-    // SAFETY: a NUL-terminated path and a list that lives in `descriptor`.
+    // SAFETY: an open handle and a list that lives in `descriptor`.
     let status = unsafe {
-        SetNamedSecurityInfoW(
-            name.as_ptr(),
+        SetSecurityInfo(
+            folder.as_raw_handle(),
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
             ptr::null_mut(),
@@ -154,14 +169,14 @@ pub fn private_directory(path: &Path, sddl: &str) -> io::Result<()> {
     done(status)
 }
 
-/// Whether the system or the administrators own the file or folder at `name`.
-fn trusted_owner(name: &[u16]) -> io::Result<bool> {
+/// Whether the system or the administrators own the open file or folder.
+fn trusted_owner(file: &File) -> io::Result<bool> {
     let mut owner: PSID = ptr::null_mut();
     let mut descriptor = ptr::null_mut();
-    // SAFETY: a NUL-terminated path and valid out pointers.
+    // SAFETY: an open handle and valid out pointers.
     let status = unsafe {
-        GetNamedSecurityInfoW(
-            name.as_ptr(),
+        GetSecurityInfo(
+            file.as_raw_handle(),
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION,
             &raw mut owner,

@@ -7,7 +7,12 @@ agent=com.host39.headquarter.agent
 daemons=/Library/LaunchDaemons
 
 install -d -m 0750 -o root -g "$name" /etc/headquarter-agent
-install -d -m 0700 -o "$name" -g "$name" /var/db/headquarter-agent /var/db/headquarter-agent/update
+# Root works only on entries of folders of its own: the agent could put a link at any name below
+# its folders. What goes there is made with the rights of its account.
+install -d -m 0700 -o "$name" -g "$name" /var/db/headquarter-agent
+# launchd watches for requests in the spool, so it is there from the start. A link at its name
+# gives the agent's account nothing it does not have.
+sudo -u "$name" /bin/mkdir -p -m 0700 /var/db/headquarter-agent/update || true
 install -d -m 0755 -o root -g wheel /var/db/headquarter-agent-update
 install -d -m 0750 -o "$name" -g admin /var/log/headquarter-agent
 
