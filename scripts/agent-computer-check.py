@@ -174,6 +174,17 @@ class Mac:
         }.items():
             expect(mode(path) == expected, f"{path} is {expected}")
 
+    def plant(self):
+        spool = self.data / "update"
+        run("sudo", "-u", self.user, "rm", "-rf", spool)
+        run("sudo", "-u", self.user, "ln", "-s", self.program.parent, spool)
+        return spool
+
+    def check_planted(self, spool):
+        kept = run("stat", "-f", "%Sp %Su", self.program.parent).strip()
+        expect(kept == "drwxr-xr-x root", "installing leaves the target of the link alone")
+        spool.unlink()
+
     def usage(self):
         process = self.process()
         words = run("ps", "-o", "rss=,cputime=", "-p", process).split()
@@ -423,10 +434,14 @@ def main():
     check_running(hub)
     cost()
     # Installing over a running agent brings it back with the new program.
+    # On a Mac the agent's account has put a link to the program's folder where its spool goes.
+    spool = COMPUTER.plant() if isinstance(COMPUTER, Mac) else None
     start = len(hub.received)
     COMPUTER.install(old, hub.address)
     hub.wait("capabilities", start)
     expect(True, "installing again keeps the enrollment")
+    if spool:
+        COMPUTER.check_planted(spool)
     check_updates(hub, key, old, new)
     COMPUTER.remove()
 
