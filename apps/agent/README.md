@@ -194,14 +194,14 @@ Release binaries follow ADR-007 and ADR-012. `scripts/agent-build.sh <target>` b
 | `scripts/agent-build.sh <target>` | Builds and prints the binary's path (a Windows target on Windows, in Git Bash; a macOS target on a Mac); installs the pinned nightly with `rust-src` when missing |
 | `scripts/agent-size.sh <target> <binary>` | Fails when the binary is over its target's budget |
 | `scripts/agent-smoke.sh <target> <binary>` | Enrolls against a stand-in TLS hub under qemu-user: the handshake with the pinned key must work, and a wrong pin must be refused |
-| `scripts/agent-release.sh <version> <binaries> <output>` | One tarball per ISA (binary and LICENSE), the packages below, with `WINDOWS_AND_MACOS=true` also the Windows programs and macOS packages, `release.json` with each file's SHA-256 and size, `SHA256SUMS` |
+| `scripts/agent-release.sh <version> <binaries> <output>` | One tarball per ISA (binary and LICENSE), the packages below, with `ENABLE_EXE=true` also the Windows programs, with `ENABLE_DMG=true` the macOS packages, `release.json` with each file's SHA-256 and size, `SHA256SUMS` |
 | `scripts/agent-sign.sh <output>` | Signs `release.json` with minisign and checks the signature against a key in `packages/protocol/release.pub` |
 
 Locally they need rustup, `cargo install --locked cargo-zigbuild cargo-auditable`, Zig (`pip install ziglang` works), and for the smoke test `openssl`, `python3` and `qemu-user`.
 
 **Pull requests.** The `Agent <target>` jobs of the code quality workflow build, size-check and smoke-test every target when the agent, the protocol crate, the workspace manifests or these scripts change. A binary over its budget fails the pull request. Raise a budget in `scripts/agent-size.sh` only on purpose, in the pull request that needs it, and say why.
 
-**Windows and macOS are switched off** until shortly before the first release, because their runners are slow and scarce. Their checks and release files need the GitHub repository variable `WINDOWS_AND_MACOS` set to `true`; Intel Macs need `INTEL_MACS` as well. The code is kept working meanwhile: a change to it is type-checked for those targets from Linux where that is possible, and the pull request says what did not run.
+**Windows and macOS are switched off** until shortly before the first release, because their runners are slow and scarce. Their checks and release files need a GitHub repository variable set to `true`: `ENABLE_EXE` for Windows, `ENABLE_DMG` for macOS on Apple silicon and Intel. The code is kept working meanwhile: a change to it is type-checked for those targets from Linux where that is possible, and the pull request says what did not run.
 
 **Releases.** Pushing a tag `v<version>` that matches the workspace version runs `.github/workflows/agent-release.yml`: every target is built twice in separate jobs and the release fails if the two builds differ; then a job in the `release` environment assembles, adds a CycloneDX SBOM, signs, attests build provenance and the SBOM, and publishes a GitHub Release with the tarballs, `release.json`, `release.json.minisig`, the SBOM and `SHA256SUMS`. Check a download with `minisign -Vm release.json -p release.pub`, `sha256sum -c SHA256SUMS` and `gh attestation verify <file> --repo host39/headquarter`.
 
@@ -375,7 +375,7 @@ Not tried: a real computer, a laptop's battery, and what Windows shows for an un
 
 ## macOS Package
 
-[ADR-018](../../docs/adr/018-macos-agent.md) ships one package per architecture for macOS 13 and later, `headquarter-agent-<version>-arm64.pkg` (Apple silicon) and `-x86_64.pkg` (Intel, only while the repository variable `INTEL_MACS` is `true`). It is **not signed or notarized**, so a double-click on a downloaded package is refused. Install it in Terminal.
+[ADR-018](../../docs/adr/018-macos-agent.md) ships one package per architecture for macOS 13 and later, `headquarter-agent-<version>-arm64.pkg` (Apple silicon) and `-x86_64.pkg` (Intel). It is **not signed or notarized**, so a double-click on a downloaded package is refused. Install it in Terminal.
 
 ### Install on macOS
 
@@ -408,7 +408,7 @@ The program is `/opt/headquarter-agent/bin/headquarter-agent` and its log `/var/
 
 `scripts/agent-pkg.sh <version> <target> <binary> <output>` builds the package with `pkgbuild`, on a Mac. `scripts/agent-computer-check.sh <release binary> <target>` does on a throwaway Mac what it does on Windows, with the package.
 
-The macOS jobs run it on pull requests, on Apple silicon and, with `INTEL_MACS`, on Intel, [while they are switched on](#release-builds). The release build, idle for a minute after a report:
+The macOS jobs run it on pull requests, on Apple silicon and Intel, [while they are switched on](#release-builds). The release build, idle for a minute after a report:
 
 | Measured on 2026-12-23 | Intel, macOS 15 | Apple silicon, macOS 15 |
 | --- | --- | --- |
