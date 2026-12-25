@@ -53,8 +53,9 @@ test("CSV cells are quoted, and never read as formulas", () => {
     toCsv([
       ["a", 'say "hi", twice'],
       ["=1+1", "-"],
+      ["x;=1+1;", "y\t@z"],
     ])
-  ).toBe(`a,"say ""hi"", twice"\r\n'=1+1,'-\r\n`);
+  ).toBe(`a,"say ""hi"", twice"\r\n'=1+1,'-\r\nx;'=1+1;,y\t'@z\r\n`);
 });
 
 describe("fields", () => {

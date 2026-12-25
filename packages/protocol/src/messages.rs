@@ -76,6 +76,16 @@ pub struct Poll {
     pub sent: u64,
 }
 
+impl Poll {
+    /// Checked by the hub, which stores the version in a signed column.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        if i64::try_from(self.settings).is_err() {
+            return Err(Invalid::Range("settings"));
+        }
+        Ok(())
+    }
+}
+
 /// Answer to [`Poll`]: at once when something is pending, otherwise empty when the wait ends.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PollAnswer {

@@ -33,7 +33,12 @@ const EnrollPage: FC = () => {
         className="flex flex-col gap-4"
         onSubmit={(event) => {
           const value = formValues(event);
-          void run(async () => setUsername(await enroll(secret, value("password"))));
+          void run(async () => {
+            const name = await enroll(secret, value("password"));
+            // The link is used up: its secret leaves the address and the history.
+            window.history.replaceState(window.history.state, "", window.location.pathname);
+            setUsername(name);
+          });
         }}
       >
         <Field

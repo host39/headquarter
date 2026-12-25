@@ -85,6 +85,7 @@ mod tests {
     use axum::http::header::CONTENT_SECURITY_POLICY;
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
+    use serde_json::json;
     use sha2::{Digest, Sha256};
 
     use crate::helpers::testing::{app, get};
@@ -104,6 +105,9 @@ mod tests {
         assert!(response.body["paths"]["/api/auth/setup"].is_object());
         assert!(response.body["paths"]["/api/admin/users"].is_object());
         assert!(response.body["components"]["securitySchemes"]["bearerAuth"].is_object());
+        let security = |path: &str| response.body["paths"][path]["get"]["security"].clone();
+        assert_eq!(security("/api/v1/devices"), json!([{ "bearerAuth": [] }]));
+        assert_eq!(security("/api/v1/apps"), json!([{}, { "bearerAuth": [] }]));
     }
 
     #[tokio::test]
