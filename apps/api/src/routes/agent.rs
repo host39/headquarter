@@ -198,14 +198,16 @@ async fn enroll(
         .enrollments
         .take(source(peer.address), Instant::now())
         .map_err(Refusal::Busy)?;
-    let device = state
+    let enrolled = state
         .devices
         .enroll(Enroll {
             message,
             key: peer.key,
             address: Some(peer.address.to_string()),
         })
-        .await?;
+        .await;
+    let device = enrolled.inspect_err(|_| peer.place.refuse_stranger())?;
+    peer.place.enrolled(peer.key);
     tracing::info!(device = %device.id, address = %peer.address, "api.agent.enrolled");
     Ok(Json(state.agent.enrolled(&device)?))
 }
@@ -218,7 +220,7 @@ async fn poll(
     Extension(peer): Extension<Peer>,
     JsonBody(message): JsonBody<Poll>,
 ) -> Answer<Json<PollAnswer>> {
-    let mut device = authenticate(&state, peer, Some(message.settings)).await?;
+    let mut device = authenticate(&state, &peer, Some(message.settings)).await?;
     let hold = state.polls.hold(device.id);
     let mut woken = pin!(hold.notify.notified());
     woken.as_mut().enable();
@@ -247,7 +249,7 @@ async fn settings(
     State(state): State<AgentState>,
     Extension(peer): Extension<Peer>,
 ) -> Answer<Json<Settings>> {
-    let device = authenticate(&state, peer, None).await?;
+    let device = authenticate(&state, &peer, None).await?;
     Ok(Json(state.agent.settings(&device)))
 }
 
@@ -256,7 +258,7 @@ async fn capabilities(
     Extension(peer): Extension<Peer>,
     JsonBody(message): JsonBody<Capabilities>,
 ) -> Answer<StatusCode> {
-    let device = authenticate(&state, peer, None).await?;
+    let device = authenticate(&state, &peer, None).await?;
     state.agent.capabilities(device, message).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -267,7 +269,7 @@ async fn reports(
     Extension(peer): Extension<Peer>,
     JsonBody(report): JsonBody<Report>,
 ) -> Answer<StatusCode> {
-    let device = authenticate(&state, peer, None).await?;
+    let device = authenticate(&state, &peer, None).await?;
     let sent = report.sent;
     let samples = state.agent.report(&device, report)?;
     let id = device.id;
@@ -296,7 +298,7 @@ async fn logs(
     Extension(peer): Extension<Peer>,
     JsonBody(message): JsonBody<Logs>,
 ) -> Answer<StatusCode> {
-    let device = authenticate(&state, peer, None).await?;
+    let device = authenticate(&state, &peer, None).await?;
     let dropped = message.dropped;
     let counts = state
         .logs
@@ -326,7 +328,7 @@ async fn results(
     Extension(peer): Extension<Peer>,
     JsonBody(results): JsonBody<Results>,
 ) -> Answer<StatusCode> {
-    let device = authenticate(&state, peer, None).await?;
+    let device = authenticate(&state, &peer, None).await?;
     let skipped = state.agent.results(&device, results).await?;
     if skipped > 0 {
         tracing::warn!(device = %device.id, skipped, "api.agent.results.skipped");
@@ -339,7 +341,7 @@ async fn rotate(
     Extension(peer): Extension<Peer>,
     JsonBody(message): JsonBody<Rotate>,
 ) -> Answer<StatusCode> {
-    let device = authenticate(&state, peer, None).await?;
+    let device = authenticate(&state, &peer, None).await?;
     state.agent.rotate(device, message).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -354,7 +356,7 @@ async fn update(
     message
         .validate()
         .map_err(|error| DomainError::validation(error.to_string()))?;
-    let device = authenticate(&state, peer, None).await?;
+    let device = authenticate(&state, &peer, None).await?;
     let bytes = state.releases.download(&device, &message).await?;
     tracing::info!(
         device = %device.id,
@@ -383,18 +385,21 @@ async fn fallback(uri: Uri) -> Response {
 }
 
 /// The device of a known key; 401 for a key no device holds.
-async fn authenticate(state: &AgentState, peer: Peer, settings: Option<u64>) -> Answer<Device> {
-    let device = state
+async fn authenticate(state: &AgentState, peer: &Peer, settings: Option<u64>) -> Answer<Device> {
+    let known = state
         .agent
         .authenticate(peer.key, Some(peer.address.to_string()), settings)
-        .await?
-        .ok_or_else(|| {
-            Refusal::Http(status(
-                StatusCode::UNAUTHORIZED,
-                "This device is not enrolled.",
-                "UNAUTHORIZED",
-            ))
-        })?;
+        .await
+        .inspect_err(|_| peer.place.refuse())?;
+    let device = known.ok_or_else(|| {
+        peer.place.refuse();
+        Refusal::Http(status(
+            StatusCode::UNAUTHORIZED,
+            "This device is not enrolled.",
+            "UNAUTHORIZED",
+        ))
+    })?;
+    peer.place.enrolled(peer.key);
     if let Some(previous) = state
         .addresses
         .record(peer.key, peer.address, Instant::now())
@@ -420,7 +425,7 @@ mod tests {
     use std::time::Duration;
 
     use axum::body::Bytes;
-    use axum::http::header::{CONTENT_ENCODING, CONTENT_TYPE, HOST, RETRY_AFTER};
+    use axum::http::header::{CONNECTION, CONTENT_ENCODING, CONTENT_TYPE, HOST, RETRY_AFTER};
     use axum::http::{HeaderMap, Request, StatusCode};
     use flate2::Compression;
     use flate2::write::GzEncoder;
@@ -440,6 +445,7 @@ mod tests {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
     use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
     use serde_json::{Value, json};
+    use tokio::io::AsyncReadExt;
     use tokio::net::{TcpListener, TcpStream};
     use tokio_rustls::TlsConnector;
     use uuid::Uuid;
@@ -449,7 +455,7 @@ mod tests {
     use crate::helpers::certificate::{pin, self_signed};
     use crate::helpers::hub_keys::HubKeyFiles;
     use crate::helpers::limits::Network;
-    use crate::helpers::listener;
+    use crate::helpers::listener::{self, DeviceLimits};
 
     fn provider() -> Arc<CryptoProvider> {
         Arc::new(rustls::crypto::aws_lc_rs::default_provider())
@@ -474,6 +480,10 @@ mod tests {
     }
 
     async fn start(networks: &str) -> Hub {
+        start_with(networks, DeviceLimits::default()).await
+    }
+
+    async fn start_with(networks: &str, limits: DeviceLimits) -> Hub {
         let directory = std::env::temp_dir().join(format!("headquarter-hub-{}", Uuid::now_v7()));
         let keys = Arc::new(
             HubKeyFiles::open(&directory.join("device.der"), provider()).expect("hub key"),
@@ -513,7 +523,13 @@ mod tests {
         let socket = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = socket.local_addr().expect("address");
         let networks = Network::list(networks).expect("networks");
-        tokio::spawn(listener::serve(socket, tls, Arc::from(networks), app));
+        tokio::spawn(listener::serve(
+            socket,
+            tls,
+            Arc::from(networks),
+            limits,
+            app,
+        ));
         Hub {
             address,
             keys,
@@ -745,6 +761,9 @@ mod tests {
         let unknown = agent.post(paths::POLL, &poll(1)).await;
         assert_eq!(unknown.status, StatusCode::UNAUTHORIZED);
         assert_eq!(unknown.body["code"], "UNAUTHORIZED");
+        let mut agent = Agent::connect(&hub, Some(&identity), hub.pin())
+            .await
+            .expect("connected again");
 
         let token = hub.token().await;
         let enrolled = agent.post(paths::ENROLL, &enroll(&token)).await;
@@ -1044,13 +1063,22 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_keys_spend_their_budget_before_the_database() {
-        let hub = start(Network::PRIVATE).await;
-        let mut agent = Agent::connect(&hub, Some(&Identity::new()), hub.pin())
-            .await
-            .expect("connected");
+        let limits = DeviceLimits {
+            handshakes: 200,
+            ..DeviceLimits::default()
+        };
+        let hub = start_with(Network::PRIVATE, limits).await;
+        let identity = Identity::new();
+        // A few more than the budget, since it refills while the connections are made.
         let mut statuses = Vec::new();
-        for _ in 0..=REQUESTS {
+        while statuses.len() < 2 * REQUESTS as usize {
+            let mut agent = Agent::connect(&hub, Some(&identity), hub.pin())
+                .await
+                .expect("connected");
             statuses.push(agent.post(paths::POLL, &poll(1)).await.status);
+            if statuses.last() == Some(&StatusCode::TOO_MANY_REQUESTS) {
+                break;
+            }
         }
         assert!(
             statuses[..REQUESTS as usize]
@@ -1083,6 +1111,106 @@ mod tests {
             .expect("read");
         let answer = String::from_utf8_lossy(&answer[..read]);
         assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
+    }
+
+    /// Waits until the hub closes `stream`.
+    async fn closed(stream: &mut TcpStream) {
+        let mut byte = [0];
+        tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte))
+            .await
+            .expect("closed in time")
+            .map_or((), |read| assert_eq!(read, 0))
+    }
+
+    #[tokio::test]
+    async fn strangers_cannot_keep_devices_out() {
+        let limits = DeviceLimits {
+            handshakes: 1000,
+            strangers: 4,
+            ..DeviceLimits::default()
+        };
+        let hub = start_with("127.0.0.0/8", limits).await;
+        let identity = Identity::new();
+        let mut agent = Agent::connect(&hub, Some(&identity), hub.pin())
+            .await
+            .expect("connect");
+        let token = hub.token().await;
+        let enrolled = agent.post(paths::ENROLL, &enroll(&token)).await;
+        assert_eq!(enrolled.status, StatusCode::OK, "{}", enrolled.body);
+
+        // Strangers fill their share and keep it busy; each new one takes the oldest's place.
+        let mut strangers = Vec::new();
+        for _ in 0..12 {
+            strangers.push(TcpStream::connect(hub.address).await.expect("connect"));
+        }
+        closed(&mut strangers[0]).await;
+
+        // The enrolled connection is not among them, and a new one still gets in.
+        let polled = agent.post(paths::POLL, &poll(0)).await;
+        assert_eq!(polled.status, StatusCode::OK, "{}", polled.body);
+        let mut again = Agent::connect(&hub, Some(&identity), hub.pin())
+            .await
+            .expect("connect");
+        let polled = again.post(paths::POLL, &poll(0)).await;
+        assert_eq!(polled.status, StatusCode::OK, "{}", polled.body);
+        let new = Identity::new();
+        let mut newcomer = Agent::connect(&hub, Some(&new), hub.pin())
+            .await
+            .expect("connect");
+        let enrolled = newcomer
+            .post(paths::ENROLL, &enroll(&hub.token().await))
+            .await;
+        assert_eq!(enrolled.status, StatusCode::OK, "{}", enrolled.body);
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_closes_and_an_idle_stranger_is_dropped() {
+        let limits = DeviceLimits {
+            stranger_time: Duration::from_millis(500),
+            ..DeviceLimits::default()
+        };
+        let hub = start_with("127.0.0.0/8", limits).await;
+        let mut silent = TcpStream::connect(hub.address).await.expect("connect");
+        closed(&mut silent).await;
+
+        let mut stranger = Agent::connect(&hub, Some(&Identity::new()), hub.pin())
+            .await
+            .expect("connect");
+        let refused = stranger.post(paths::POLL, &poll(0)).await;
+        assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(refused.headers[CONNECTION], "close");
+    }
+
+    #[tokio::test]
+    async fn a_key_holds_only_a_few_connections() {
+        let limits = DeviceLimits {
+            per_key: 2,
+            ..DeviceLimits::default()
+        };
+        let hub = start_with("127.0.0.0/8", limits).await;
+        let identity = Identity::new();
+        let mut first = Agent::connect(&hub, Some(&identity), hub.pin())
+            .await
+            .expect("connect");
+        let enrolled = first.post(paths::ENROLL, &enroll(&hub.token().await)).await;
+        assert_eq!(enrolled.status, StatusCode::OK, "{}", enrolled.body);
+        let mut held = vec![first];
+        for _ in 0..2 {
+            let mut next = Agent::connect(&hub, Some(&identity), hub.pin())
+                .await
+                .expect("connect");
+            let polled = next.post(paths::POLL, &poll(0)).await;
+            assert_eq!(polled.status, StatusCode::OK, "{}", polled.body);
+            held.push(next);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let message = poll(0).to_string().into_bytes();
+        let oldest = held[0]
+            .send(json_request(paths::POLL, message, false))
+            .await;
+        assert!(oldest.is_err(), "the oldest connection is closed");
+        let polled = held[2].post(paths::POLL, &poll(0)).await;
+        assert_eq!(polled.status, StatusCode::OK, "{}", polled.body);
     }
 
     #[tokio::test]

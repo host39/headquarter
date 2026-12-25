@@ -5,18 +5,26 @@
 //! - Every connection must present a client certificate with an Ed25519 key. The handshake proves
 //!   possession; the certificate's names and dates are ignored. Handlers get the key's pin and the
 //!   peer address as a [`Peer`] extension and authorize each request against the database.
-//! - Connections from outside the configured networks are closed before the handshake, each
-//!   address (an IPv6 /64) may start a limited number of handshakes, and at most [`CONNECTIONS`]
-//!   are open at once; the listener stops accepting while that many are.
+//! - Connections from outside the configured networks are closed before the handshake, and each
+//!   address (an IPv6 /64) may start a limited number of handshakes.
+//! - A connection is a stranger until a request on it comes from an enrolled key ([`Place`]).
+//!   Strangers share a few places and a few seconds each; when the share is full, the oldest one
+//!   makes room, so they can never keep a device out. A refused key's connection closes.
+//! - Each enrolled key may hold a few connections; a further one closes its oldest.
 
+use std::collections::{BTreeMap, HashMap};
+use std::convert::Infallible;
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use headquarter_core::BoxError;
 use headquarter_protocol::KeyHash;
 use hyper::body::Incoming;
+use hyper::header::{CONNECTION, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -30,28 +38,161 @@ use rustls::{
     SignatureScheme,
 };
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::Notify;
 use tokio_rustls::TlsAcceptor;
 use tower::Service;
 
 use crate::helpers::certificate::pin;
 use crate::helpers::limits::{Buckets, Network, source};
 
-/// Handshakes an address may start at once, and how often it gets one more.
-const HANDSHAKES: u32 = 30;
+/// How often an address gets one more handshake.
 const HANDSHAKE_EVERY: Duration = Duration::from_secs(2);
-/// Connections open at once, across every peer.
-const CONNECTIONS: usize = 1024;
 /// Time a peer gets to finish the TLS handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Time a peer gets to send a request's headers; an idle keep-alive connection closes after it.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Who sent a request: the pin of its client certificate's key and its address.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// How many connections the listener holds, and for how long.
+#[derive(Clone, Copy, Debug)]
+pub struct DeviceLimits {
+    /// Handshakes an address may start at once.
+    pub handshakes: u32,
+    /// Connections open at once that no enrolled key has used yet, handshakes included.
+    pub strangers: usize,
+    /// Time such a connection gets to show an enrolled key, handshake included.
+    pub stranger_time: Duration,
+    /// Connections open at once across enrolled keys.
+    pub enrolled: usize,
+    /// Connections one enrolled key may hold; agents use one.
+    pub per_key: usize,
+}
+
+impl Default for DeviceLimits {
+    fn default() -> Self {
+        Self {
+            handshakes: 30,
+            strangers: 256,
+            stranger_time: Duration::from_secs(10),
+            enrolled: 1024,
+            per_key: 4,
+        }
+    }
+}
+
+/// Who sent a request: the pin of its client certificate's key, its address, and the place its
+/// connection holds.
+#[derive(Clone)]
 pub struct Peer {
     pub key: KeyHash,
     pub address: IpAddr,
+    pub place: Place,
+}
+
+/// The place one connection holds among the open ones.
+#[derive(Clone)]
+pub struct Place {
+    places: Arc<Places>,
+    id: u64,
+    refused: Arc<AtomicBool>,
+}
+
+impl Place {
+    /// Moves the connection out of the strangers' share: a request on it came from the enrolled
+    /// `key`. It stays a stranger while the enrolled keys' places are all taken.
+    pub fn enrolled(&self, key: KeyHash) {
+        let mut open = self.places.lock();
+        let Some(close) = open.strangers.remove(&self.id) else {
+            return;
+        };
+        let limits = self.places.limits;
+        if let Some(held) = open.keys.get_mut(&key)
+            && held.len() >= limits.per_key
+            && let Some((_, oldest)) = held.pop_first()
+        {
+            oldest.notify_one();
+            open.enrolled -= 1;
+        }
+        if open.enrolled >= limits.enrolled {
+            open.strangers.insert(self.id, close);
+            return;
+        }
+        open.keys.entry(key).or_default().insert(self.id, close);
+        open.enrolled += 1;
+    }
+
+    /// Closes the connection after the answer: the hub refused its key.
+    pub fn refuse(&self) {
+        self.refused.store(true, Ordering::Relaxed);
+    }
+
+    /// The same for a refusal that says nothing about a connection an enrolled key already uses.
+    pub fn refuse_stranger(&self) {
+        if self.is_stranger() {
+            self.refuse();
+        }
+    }
+
+    fn is_stranger(&self) -> bool {
+        self.places.lock().strangers.contains_key(&self.id)
+    }
+}
+
+/// The open connections, each with the signal that closes it. Ids rise, so the first entry of a
+/// map is its oldest connection.
+struct Places {
+    limits: DeviceLimits,
+    open: Mutex<Open>,
+}
+
+#[derive(Default)]
+struct Open {
+    next: u64,
+    strangers: BTreeMap<u64, Arc<Notify>>,
+    keys: HashMap<KeyHash, BTreeMap<u64, Arc<Notify>>>,
+    enrolled: usize,
+}
+
+impl Places {
+    fn lock(&self) -> MutexGuard<'_, Open> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A new connection's place, closing the oldest stranger when their share is full.
+    fn enter(self: &Arc<Self>) -> (Place, Arc<Notify>) {
+        let close = Arc::new(Notify::new());
+        let mut open = self.lock();
+        if open.strangers.len() >= self.limits.strangers
+            && let Some((_, oldest)) = open.strangers.pop_first()
+        {
+            oldest.notify_one();
+        }
+        let id = open.next;
+        open.next += 1;
+        open.strangers.insert(id, close.clone());
+        let places = self.clone();
+        let refused = Arc::default();
+        let place = Place {
+            places,
+            id,
+            refused,
+        };
+        (place, close)
+    }
+
+    fn leave(&self, id: u64, key: Option<KeyHash>) {
+        let mut open = self.lock();
+        open.strangers.remove(&id);
+        let Some(key) = key else {
+            return;
+        };
+        if let Some(held) = open.keys.get_mut(&key) {
+            let removed = held.remove(&id).is_some();
+            if held.is_empty() {
+                open.keys.remove(&key);
+            }
+            open.enrolled -= usize::from(removed);
+        }
+    }
 }
 
 /// The listener's TLS configuration, serving the certificate `certificates` resolves.
@@ -78,15 +219,16 @@ pub async fn serve(
     listener: TcpListener,
     config: Arc<ServerConfig>,
     networks: Arc<[Network]>,
+    limits: DeviceLimits,
     router: Router,
 ) {
     let acceptor = TlsAcceptor::from(config);
-    let handshakes = Buckets::new(HANDSHAKES, HANDSHAKE_EVERY);
-    let open = Arc::new(Semaphore::new(CONNECTIONS));
+    let handshakes = Buckets::new(limits.handshakes, HANDSHAKE_EVERY);
+    let places = Arc::new(Places {
+        limits,
+        open: Mutex::default(),
+    });
     loop {
-        let Ok(permit) = open.clone().acquire_owned().await else {
-            return;
-        };
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
             Err(error) => {
@@ -101,12 +243,40 @@ pub async fn serve(
             continue;
         }
         let (acceptor, router) = (acceptor.clone(), router.clone());
+        let (place, close) = places.enter();
         tokio::spawn(async move {
-            if let Err(error) = connection(stream, address, acceptor, router).await {
-                tracing::debug!(%address, error = %error, "api.device-listener.connection.closed");
+            let mut key = None;
+            // A block, so that the connection lets go of `key` before the place is left.
+            {
+                let served = connection(stream, address, acceptor, router, place.clone(), &mut key);
+                let served = pin!(served);
+                if let Err(error) = hold(served, &place, &close).await {
+                    tracing::debug!(%address, error = %error, "api.device-listener.connection.closed");
+                }
             }
-            drop(permit);
+            place.places.leave(place.id, key);
         });
+    }
+}
+
+/// Serves a connection until it ends, its place is taken, or it stays a stranger for too long.
+async fn hold(
+    mut served: Pin<&mut impl Future<Output = Result<(), BoxError>>>,
+    place: &Place,
+    close: &Notify,
+) -> Result<(), BoxError> {
+    tokio::select! {
+        result = &mut served => return result,
+        () = close.notified() => return Err("its place was taken".into()),
+        () = tokio::time::sleep(place.places.limits.stranger_time) => {
+            if place.is_stranger() {
+                return Err("no enrolled key in time".into());
+            }
+        }
+    }
+    tokio::select! {
+        result = served => result,
+        () = close.notified() => Err("its place was taken".into()),
     }
 }
 
@@ -128,6 +298,8 @@ async fn connection(
     address: IpAddr,
     acceptor: TlsAcceptor,
     router: Router,
+    place: Place,
+    used: &mut Option<KeyHash>,
 ) -> Result<(), BoxError> {
     let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await??;
     let key = tls
@@ -137,11 +309,25 @@ async fn connection(
         .and_then(<[CertificateDer<'_>]>::first)
         .and_then(pin)
         .ok_or("no Ed25519 client certificate")?;
-    let peer = Peer { key, address };
+    *used = Some(key);
+    let peer = Peer {
+        key,
+        address,
+        place,
+    };
     let service = service_fn(move |mut request: hyper::Request<Incoming>| {
-        request.extensions_mut().insert(peer);
+        request.extensions_mut().insert(peer.clone());
+        let place = peer.place.clone();
         let mut router = router.clone();
-        async move { router.call(request).await }
+        async move {
+            let mut response = router.call(request).await?;
+            if place.refused.load(Ordering::Relaxed) {
+                response
+                    .headers_mut()
+                    .insert(CONNECTION, HeaderValue::from_static("close"));
+            }
+            Ok::<_, Infallible>(response)
+        }
     });
     http1::Builder::new()
         .timer(TokioTimer::new())

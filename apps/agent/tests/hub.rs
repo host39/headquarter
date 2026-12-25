@@ -107,7 +107,13 @@ impl Hub {
         self.address = runtime.block_on(async move {
             let socket = TcpListener::bind(address).await.expect("bind");
             let address = socket.local_addr().expect("address");
-            tokio::spawn(listener::serve(socket, tls, networks, app));
+            tokio::spawn(listener::serve(
+                socket,
+                tls,
+                networks,
+                Default::default(),
+                app,
+            ));
             address
         });
         self.runtime = Some(runtime);
