@@ -79,7 +79,7 @@ All device routes live under one versioned prefix, `/agent/v{N}`, on the device 
 - Request bodies are at most 256 KiB as sent and 1 MiB after decompression; the hub rejects larger ones with 413 and stops decompressing at the limit.
 - A poll answer carries at most 16 commands and 64 KiB.
 - Per device, the hub allows one outstanding poll (a new poll ends the older one). Per client key, enrolled or not, it keeps a token bucket of 60 requests per minute, the poll included, checked before it reads the body or the database; above it the hub answers 429 with `Retry-After`.
-- A request must finish, body included, within the poll wait plus 30 seconds; a slower one gets 408. The listener holds at most 1024 connections at once, and keys handshake and enroll budgets by IPv4 address or IPv6 /64.
+- A request must finish, body included, within the poll wait plus 30 seconds; a slower one gets 408. The listener holds at most 1024 connections of enrolled keys, 4 for each. Other connections share 256 places for 10 seconds each, and a newer one takes the oldest. It keys handshake and enroll budgets by IPv4 address or IPv6 /64.
 - A results message carries at most 256 results.
 - The hub rejects a report field the device's policy does not allow (#26, #21).
 

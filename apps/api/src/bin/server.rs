@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use axum::Router;
 use headquarter_api::AppConfig;
+use headquarter_api::helpers::apps;
 use headquarter_api::helpers::bootstrap::{self, Accounts, ApiContext, purge};
+use headquarter_api::helpers::listener::{self, DeviceLimits};
 use headquarter_api::helpers::serve::{Limits, serve as serve_app};
-use headquarter_api::helpers::{apps, listener};
 use headquarter_core::BoxError;
 use headquarter_database::operations::migrate;
 use headquarter_logger::Output;
@@ -172,7 +173,13 @@ async fn agents(
         "api.device-listener.listening"
     );
     let networks = Arc::from(config.device_networks.clone());
-    Ok(tokio::spawn(listener::serve(socket, tls, networks, app)))
+    Ok(tokio::spawn(listener::serve(
+        socket,
+        tls,
+        networks,
+        DeviceLimits::default(),
+        app,
+    )))
 }
 
 /// Resolves on Ctrl+C or SIGTERM so in-flight requests can finish.
