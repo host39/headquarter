@@ -10,8 +10,8 @@ catalogs:
       specifier: 2.6.11
       version: 2.6.11
     '@tsconfig/node22':
-      specifier: ^22.0.7
-      version: 22.0.7
+      specifier: ^22.0.8
+      version: 22.0.8
     '@types/node':
       specifier: ^26.6.11
       version: 26.6.11
@@ -31,7 +31,7 @@ importers:
         version: 2.6.11
       '@tsconfig/node22':
         specifier: 'catalog:'
-        version: 22.0.7
+        version: 22.0.8
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
@@ -1107,8 +1107,8 @@ packages:
       '@types/react':
         optional: true
 
-  '@tsconfig/node22@22.0.7':
-    resolution: {integrity: sha512-xnYM5q+HTeLm+jRBIB7Mu61OyOmNpgzPmJuhwPODSyITDPIWVK2TXxn/+O5fJ4n/P0u/gPsgSyPw/Dl3Cz/L4g==}
+  '@tsconfig/node22@22.0.8':
+    resolution: {integrity: sha512-l0JRIZDVOduDmdmT2785f5vjfJFggs3myL09gg+kH3m8TOM90Xk36kIpMEef6ZFYb4RmkeCEP600HuoGtZvHTA==}
 
   '@tybys/wasm-util@0.10.5':
     resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
@@ -4266,7 +4266,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.4
 
-  '@tsconfig/node22@22.0.7': {}
+  '@tsconfig/node22@22.0.8': {}
 
   '@tybys/wasm-util@0.10.5':
     dependencies:
