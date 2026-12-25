@@ -17,7 +17,7 @@ import {
   userListBodySchema,
 } from "@rsauth/contracts";
 import { apiFetch, send } from "@web/api/client";
-import { setToken } from "@web/auth/token";
+import { deviceToken, keepDeviceToken, setToken } from "@web/auth/token";
 import { log } from "@web/logging";
 
 const post = (json: unknown) => ({ method: "POST" as const, json });
@@ -54,7 +54,7 @@ export async function signIn(username: string, password: string): Promise<Challe
   const started = await apiFetch(
     route(authRoutes.opaqueLoginStart),
     opaqueLoginStartBodySchema,
-    post({ username, credentialRequest: startLoginRequest })
+    post({ username, credentialRequest: startLoginRequest, device: deviceToken(username) })
   );
   const loginResponse = started.data.credentialResponse;
   const login = opaque.client.finishLogin({ clientLoginState, loginResponse, password });
@@ -66,12 +66,14 @@ export async function signIn(username: string, password: string): Promise<Challe
   const body: unknown = await response.json();
   if (response.status === 202) {
     const { data } = mfaChallengeBodySchema.parse(body);
+    keepDeviceToken(username, data.device);
     if (data.status !== "mfa_required") {
       throw new Error("This account must set up two-factor sign-in, which this app cannot do yet.");
     }
     return { challenge: data.challenge };
   }
   const { data } = signInBodySchema.parse(body);
+  keepDeviceToken(username, data.device);
   setToken(data.token);
   // The server's sign-in secret was replaced: the same password is registered again under the
   // new one. Signing in worked either way.
@@ -170,7 +172,11 @@ export async function enroll(enrollment: string, password: string): Promise<stri
   return data.username;
 }
 
-export async function changePassword(password: string, newPassword: string): Promise<void> {
+export async function changePassword(
+  username: string,
+  password: string,
+  newPassword: string
+): Promise<void> {
   checkPassword(newPassword);
   const opaque = await loadOpaque();
   const { clientLoginState, startLoginRequest } = opaque.client.startLogin({ password });
@@ -180,7 +186,11 @@ export async function changePassword(password: string, newPassword: string): Pro
   const { data } = await apiFetch(
     route(authRoutes.opaquePasswordStart),
     opaquePasswordStartBodySchema,
-    post({ credentialRequest: startLoginRequest, registrationRequest })
+    post({
+      credentialRequest: startLoginRequest,
+      registrationRequest,
+      device: deviceToken(username),
+    })
   );
   const loginResponse = data.credentialResponse;
   const login = opaque.client.finishLogin({ clientLoginState, loginResponse, password });

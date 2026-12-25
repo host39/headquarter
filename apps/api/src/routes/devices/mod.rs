@@ -383,9 +383,10 @@ mod tests {
     use axum::body::Body;
     use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
     use axum::http::{Method, Request, StatusCode};
-    use headquarter_core::{DeviceService, Enroll, Level};
+    use headquarter_core::{Caller, DeviceService, Enroll, Level};
     use headquarter_protocol::{KeyHash, Platform, Token};
     use rsauth::Role;
+    use rsauth::RsAuth;
     use serde_json::{Value, json};
 
     use crate::helpers::testing::{
@@ -395,6 +396,7 @@ mod tests {
 
     struct World {
         app: Router,
+        auth: RsAuth,
         devices: DeviceService,
         admin: Account,
         manager: Account,
@@ -408,7 +410,8 @@ mod tests {
         let user = account(&auth, &admin, "user", Role::User).await;
         let services = services();
         World {
-            app: with_services(config(), auth, services.clone()),
+            app: with_services(config(), auth.clone(), services.clone()),
+            auth,
             devices: services.devices,
             admin,
             manager,
@@ -540,6 +543,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A request whose headers passed the guard and whose body comes only after the session or
+    /// the role ended changes nothing.
+    #[tokio::test]
+    async fn a_request_held_open_loses_with_its_session_or_role() {
+        let world = world().await;
+        for (path, lose) in [
+            ("/api/auth/logout", "session"),
+            ("/api/admin/users/{id}", "role"),
+        ] {
+            let auth = world.auth.clone();
+            let second = account(&auth, &world.admin, lose, Role::Administrator).await;
+            let (release, held) = tokio::sync::oneshot::channel::<()>();
+            let (started, reading) = tokio::sync::oneshot::channel::<()>();
+            let body = Body::from_stream(futures_util::stream::once(async move {
+                let _ = started.send(());
+                let _ = held.await;
+                Ok::<_, std::io::Error>(json!({ "name": "Late", "platform": "linux" }).to_string())
+            }));
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/enrollment-tokens")
+                .header(AUTHORIZATION, format!("Bearer {}", second.token))
+                .header(CONTENT_TYPE, "application/json")
+                .body(body)
+                .expect("request");
+            let open = tokio::spawn(send(world.app.clone(), request));
+            // The guard let the headers through and now waits for the body.
+            reading.await.expect("the body is read");
+            let response = if lose == "session" {
+                world.call(Method::POST, path, Some(&second), None).await
+            } else {
+                let path = path.replace("{id}", &second.id.to_string());
+                let patch = Some(json!({ "role": "user" }));
+                world
+                    .call(Method::PATCH, &path, Some(&world.admin), patch)
+                    .await
+            };
+            assert!(response.status.is_success(), "{lose}: {}", response.body);
+            release.send(()).expect("released");
+            let answer = open.await.expect("answered").status;
+            // A role change ends the account's sessions too.
+            assert_eq!(answer, StatusCode::UNAUTHORIZED, "{lose}");
+        }
+        let tokens = world
+            .devices
+            .tokens(&Caller::Account {
+                id: world.admin.id,
+                level: Level::Administrator,
+            })
+            .await;
+        assert!(tokens.expect("tokens").is_empty());
     }
 
     #[tokio::test]

@@ -31,3 +31,15 @@ globalThis.addEventListener?.("storage", (event) => {
   current = readItem(TOKEN_KEY);
   for (const listener of listeners) listener();
 });
+
+// The device token of an account that signed in here: it gives this browser a lockout of its own,
+// so that strangers who guess at the password cannot lock its owner out. It stays after signing out.
+const deviceKey = (username: string) => `headquarter.device.${username.trim().toLowerCase()}`;
+
+export function deviceToken(username: string): string | undefined {
+  return readItem(deviceKey(username)) ?? undefined;
+}
+
+export function keepDeviceToken(username: string, token: string | null | undefined): void {
+  if (token) writeItem(deviceKey(username), token);
+}
