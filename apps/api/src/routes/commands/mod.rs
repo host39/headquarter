@@ -5,6 +5,7 @@
 //! | `POST /api/v1/commands` | Administrators |
 //! | `GET /api/v1/commands/{commandId}`, `GET /api/v1/devices/{deviceId}/commands` | The device's owner and administrators |
 //! | `POST /api/v1/commands/{commandId}/approve`, `.../decline` | The device's owner |
+//! | `POST /api/v1/commands/{commandId}/cancel` | The device's owner and administrators |
 //! | `GET /api/v1/activity` | Signed in: administrators see every entry, others their devices' entries |
 //!
 //! A new or approved command wakes the device's held poll, so it goes out at once.
@@ -41,6 +42,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .routes(routes!(get_command))
         .routes(routes!(approve_command))
         .routes(routes!(decline_command))
+        .routes(routes!(cancel_command))
         .routes(routes!(list_device_commands))
         .routes(routes!(list_activity))
         .layer(guard(auth, Level::User));
@@ -121,7 +123,7 @@ pub async fn get_command(
     tag = "commands",
     params(("commandId" = String, Path, description = "Command id")),
     responses(
-        (status = OK, description = "Queued, or refused when the device no longer allows it", body = DetailsResponse<CommandDto>),
+        (status = OK, description = "Queued; refused when the device no longer allows it or its sender is no longer an administrator; or expired", body = DetailsResponse<CommandDto>),
         (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
         (status = FORBIDDEN, description = "Not the device's owner", body = ErrorResponse),
         (status = NOT_FOUND, description = "No such command the caller may see", body = ErrorResponse),
@@ -162,6 +164,31 @@ pub async fn decline_command(
     let command = state
         .commands
         .decline(&caller, parse(&command_id, "Command")?)
+        .await?;
+    Ok(respond(command))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/commands/{commandId}/cancel",
+    tag = "commands",
+    params(("commandId" = String, Path, description = "Command id")),
+    responses(
+        (status = OK, description = "Cancelled with the reason `withdrawn`", body = DetailsResponse<CommandDto>),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "Neither the device's owner nor an administrator", body = ErrorResponse),
+        (status = NOT_FOUND, description = "No such command the caller may see", body = ErrorResponse),
+        (status = UNPROCESSABLE_ENTITY, description = "The command was already sent or has ended", body = ErrorResponse)
+    )
+)]
+pub async fn cancel_command(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    PathParams(command_id): PathParams<String>,
+) -> CommandResponse {
+    let command = state
+        .commands
+        .cancel(&caller, parse(&command_id, "Command")?)
         .await?;
     Ok(respond(command))
 }
@@ -549,6 +576,26 @@ mod tests {
             )
             .await;
         assert_eq!(backwards.status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn the_owner_cancels_a_change_that_was_not_sent() {
+        let world = world().await;
+        world
+            .share(json!({ "capabilities": { "hosts.entries": true } }))
+            .await;
+        let created = world.send_host(&world.admin).await;
+        let id = created.body["items"][0]["id"].as_str().expect("id");
+        let path = format!("/api/v1/commands/{id}/cancel");
+
+        let manager = world.call(Method::POST, &path, &world.manager, None).await;
+        assert_eq!(manager.status, StatusCode::FORBIDDEN);
+        let cancelled = world.call(Method::POST, &path, &world.user, None).await;
+        assert_eq!(cancelled.status, StatusCode::OK);
+        assert_eq!(cancelled.body["data"]["state"], "cancelled");
+        assert_eq!(cancelled.body["data"]["reason"], "withdrawn");
+        let again = world.call(Method::POST, &path, &world.admin, None).await;
+        assert_eq!(again.status, StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]

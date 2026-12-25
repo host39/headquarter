@@ -661,7 +661,7 @@ mod tests {
     use super::*;
     use crate::domains::devices::{DeviceService, DeviceUpdate, Enroll, NewToken};
     use crate::shared::types::Level;
-    use crate::testing::{FixedClock, MemoryDevices, MemoryHubKeys};
+    use crate::testing::{FixedClock, MemoryAccounts, MemoryDevices, MemoryHubKeys};
 
     struct Setup {
         telemetry: TelemetryService,
@@ -690,7 +690,12 @@ mod tests {
                 clock.clone(),
                 45,
             ),
-            devices: DeviceService::new(repository.clone(), clock.clone(), keys),
+            devices: DeviceService::new(
+                repository.clone(),
+                Arc::new(MemoryAccounts::default()),
+                clock.clone(),
+                keys,
+            ),
             repository,
             clock,
             admin: account(Level::Administrator),

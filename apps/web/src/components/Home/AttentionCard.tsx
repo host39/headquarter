@@ -16,6 +16,21 @@ import type { FC, ReactNode } from "react";
 import { LuClock, LuKeyRound, LuTriangleAlert, LuX } from "react-icons/lu";
 import { Link } from "react-router-dom";
 
+/** Takes back a change that was not sent yet. */
+export const CancelChange: FC<{ command: string }> = ({ command }) => {
+  const cancel = useChange(() => answerChange(command, "cancel"), ["activity", "commands"]);
+  return (
+    <Button
+      small
+      className="max-md:flex-1"
+      disabled={cancel.isPending}
+      onClick={() => cancel.mutate()}
+    >
+      Cancel
+    </Button>
+  );
+};
+
 /** Approve and Decline for a change that waits for the owner. */
 export const AnswerChange: FC<{ command: string }> = ({ command }) => {
   const answer = useChange(

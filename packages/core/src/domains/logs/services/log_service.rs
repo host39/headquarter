@@ -814,7 +814,7 @@ mod tests {
     use super::*;
     use crate::domains::devices::{DeviceService, Enroll, NewToken};
     use crate::domains::telemetry::{FieldChange, LogChange, SharingUpdate, TelemetryService};
-    use crate::testing::{FixedClock, MemoryDevices, MemoryHubKeys, MemoryLogs};
+    use crate::testing::{FixedClock, MemoryAccounts, MemoryDevices, MemoryHubKeys, MemoryLogs};
 
     struct Setup {
         logs: LogService,
@@ -853,7 +853,12 @@ mod tests {
                 clock.clone(),
                 45,
             ),
-            devices: DeviceService::new(repository.clone(), clock.clone(), keys),
+            devices: DeviceService::new(
+                repository.clone(),
+                Arc::new(MemoryAccounts::default()),
+                clock.clone(),
+                keys,
+            ),
             repository,
             store,
             clock,

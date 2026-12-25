@@ -17,7 +17,9 @@ use axum::http::{Request, StatusCode, header};
 use headquarter_api::config::{AppConfig, LogsConfig};
 use headquarter_api::helpers::limits::Network;
 use headquarter_api::{AppDependencies, create_app};
-use headquarter_core::testing::{FixedClock, MemoryApps, MemoryDevices, MemoryHubKeys};
+use headquarter_core::testing::{
+    FixedClock, MemoryAccounts, MemoryApps, MemoryDevices, MemoryHubKeys,
+};
 use headquarter_core::{
     AppService, Caller, CommandService, ContainerService, DeviceService, Enroll, Environment,
     Level, LogConfig, LogLevel, LogService, NewToken, ReleaseService, TelemetryService,
@@ -162,6 +164,7 @@ async fn world() -> World {
     let clock = Arc::new(FixedClock::new());
     let devices = DeviceService::new(
         repository.clone(),
+        Arc::new(MemoryAccounts::default()),
         clock.clone(),
         Arc::new(MemoryHubKeys::new(KeyHash([5; 32]))),
     );
@@ -216,7 +219,11 @@ async fn world() -> World {
         auth,
         devices,
         telemetry: TelemetryService::new(repository.clone(), repository.clone(), clock.clone(), 45),
-        commands: CommandService::new(repository.clone(), clock.clone()),
+        commands: CommandService::new(
+            repository.clone(),
+            Arc::new(MemoryAccounts::default()),
+            clock.clone(),
+        ),
         containers: ContainerService::new(
             apps.clone(),
             repository.clone(),

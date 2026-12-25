@@ -159,7 +159,9 @@ mod tests {
     use crate::domains::logs::{LogConfig, LogStatus};
     use crate::domains::telemetry::{FieldChange, SharingUpdate, TelemetryService};
     use crate::ports::clock::Clock;
-    use crate::testing::{FixedClock, MemoryApps, MemoryDevices, MemoryHubKeys, MemoryLogs};
+    use crate::testing::{
+        FixedClock, MemoryAccounts, MemoryApps, MemoryDevices, MemoryHubKeys, MemoryLogs,
+    };
 
     struct Setup {
         containers: ContainerService,
@@ -212,6 +214,7 @@ mod tests {
             ),
             devices: DeviceService::new(
                 repository.clone(),
+                Arc::new(MemoryAccounts::default()),
                 clock.clone(),
                 Arc::new(MemoryHubKeys::new(KeyHash([3; 32]))),
             ),

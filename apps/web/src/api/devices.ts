@@ -99,7 +99,7 @@ export async function sendChange(json: NewChange) {
   return (await apiFetch("/api/v1/commands", commands, { method: "POST", json })).items;
 }
 
-export async function answerChange(id: string, answer: "approve" | "decline") {
+export async function answerChange(id: string, answer: "approve" | "decline" | "cancel") {
   const path = `/api/v1/commands/${id}/${answer}`;
   return (await apiFetch(path, command, { method: "POST" })).data;
 }

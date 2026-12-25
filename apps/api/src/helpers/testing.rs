@@ -7,7 +7,9 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
-use headquarter_core::testing::{FixedClock, MemoryApps, MemoryDevices, MemoryHubKeys, MemoryLogs};
+use headquarter_core::testing::{
+    FixedClock, MemoryAccounts, MemoryApps, MemoryDevices, MemoryHubKeys, MemoryLogs,
+};
 use headquarter_core::{
     AppService, CommandService, ContainerService, DeviceService, Environment, LogConfig, LogLevel,
     LogService, ReleaseService, TelemetryService,
@@ -98,11 +100,16 @@ pub fn services() -> Services {
     Services {
         devices: DeviceService::new(
             repository.clone(),
+            Arc::new(MemoryAccounts::default()),
             clock.clone(),
             Arc::new(MemoryHubKeys::new(PIN)),
         ),
         telemetry: TelemetryService::new(repository.clone(), repository.clone(), clock.clone(), 45),
-        commands: CommandService::new(repository.clone(), clock.clone()),
+        commands: CommandService::new(
+            repository.clone(),
+            Arc::new(MemoryAccounts::default()),
+            clock.clone(),
+        ),
         releases: ReleaseService::new(repository.clone(), clock.clone(), Keys::builtin()),
         logs: LogService::new(
             repository.clone(),

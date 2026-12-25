@@ -19,7 +19,7 @@ pub use crate::domains::apps::{
 };
 pub use crate::domains::commands::{
     Command, CommandRepository, CommandService, CommandState, DECLINED, PERMISSION_REMOVED,
-    RESULT_WAIT, WAIT,
+    RESULT_WAIT, SENDER_REMOVED, WAIT, WITHDRAWN,
 };
 pub use crate::domains::devices::{
     ActivityFilter, ActivityQuery, AgentService, Announcement, Audit, AuditAction, Device,
@@ -38,6 +38,7 @@ pub use crate::domains::telemetry::{
     TelemetryRepository, TelemetryService,
 };
 // Ports (interfaces implemented by adapters in other crates)
+pub use crate::ports::accounts::{Account, Accounts};
 pub use crate::ports::clock::{Clock, SystemClock};
 pub use crate::ports::hub_keys::{HubKeys, Pins};
 pub use crate::ports::logger::LogLevel;

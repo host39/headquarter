@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::domains::commands::entities::{Command, CommandState};
 use crate::domains::devices::{Audit, AuditAction, Device, DeviceRepository, DeviceState};
+use crate::ports::accounts::Accounts;
 use crate::ports::clock::Clock;
 use crate::shared::errors::{DomainError, DomainResult};
 use crate::shared::types::{Caller, Level, PaginatedResult, PaginationOptions};
@@ -31,12 +32,21 @@ const OVERDUE_BATCH: usize = 500;
 #[derive(Clone)]
 pub struct CommandService {
     devices: Arc<dyn DeviceRepository>,
+    accounts: Arc<dyn Accounts>,
     clock: Arc<dyn Clock>,
 }
 
 impl CommandService {
-    pub fn new(devices: Arc<dyn DeviceRepository>, clock: Arc<dyn Clock>) -> Self {
-        Self { devices, clock }
+    pub fn new(
+        devices: Arc<dyn DeviceRepository>,
+        accounts: Arc<dyn Accounts>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self {
+            devices,
+            accounts,
+            clock,
+        }
     }
 
     /// Sends `action` to each of `targets`, for administrators. Every target must be active.
@@ -144,18 +154,23 @@ impl CommandService {
         self.devices.commands(device, page).await
     }
 
-    /// The owner approves a command that waits for them. It is queued, or refused when the
-    /// device no longer permits it.
+    /// The owner approves a command that waits for them. It is queued; or refused when the
+    /// device no longer permits it or its sender is no longer an administrator; or expired when
+    /// its time has passed.
     pub async fn approve(&self, caller: &Caller, id: Uuid) -> DomainResult<Command> {
         let (owner, command, device) = self.awaiting(caller, id).await?;
         let now = self.clock.now();
-        let approved = command.approve(&device, owner, now);
-        let action = if approved.state == CommandState::Refused {
-            AuditAction::CommandRefused
+        let approved = if command.overdue(now) {
+            command.lapse(now)
+        } else if !self.accounts.is_administrator(command.requested_by).await? {
+            command.drop_sender(now)
         } else {
-            AuditAction::CommandApproved
+            command.approve(&device, owner, now)
         };
-        let audit = approved.audit(action, Some(owner), now);
+        let audit = match approved.state {
+            CommandState::Queued => approved.audit(AuditAction::CommandApproved, Some(owner), now),
+            _ => approved.recorded(Some(owner), now),
+        };
         self.store(&approved, CommandState::AwaitingOwner, &audit)
             .await?;
         Ok(approved)
@@ -172,9 +187,39 @@ impl CommandService {
         Ok(declined)
     }
 
+    /// Takes one waiting command back, for administrators and the device's owner.
+    pub async fn cancel(&self, caller: &Caller, id: Uuid) -> DomainResult<Command> {
+        let command = self.find(id).await?;
+        let device = self.readable(caller, command.device).await?;
+        let Some(actor) = caller
+            .id()
+            .filter(|_| device.owned_by(caller) || caller.level() == Level::Administrator)
+        else {
+            return Err(DomainError::forbidden(
+                "Only administrators and the device's owner can cancel its changes.",
+            ));
+        };
+        if !command.state.waiting() {
+            return Err(DomainError::business_rule(
+                "Only a change that was not sent yet can be cancelled.",
+                "COMMAND_STATE",
+            )
+            .with_context("state", command.state.id()));
+        }
+        let now = self.clock.now();
+        let from = command.state;
+        let cancelled = command.withdraw(now);
+        let audit = cancelled.recorded(Some(actor), now);
+        self.store(&cancelled, from, &audit).await?;
+        Ok(cancelled)
+    }
+
     /// The commands to hand to the agent with its poll answer, marked sent. Only for an active
     /// device whose agent holds its latest settings, so it judges them by the policy the hub
-    /// judged them by. A queued command the device no longer permits is refused here instead.
+    /// judged them by. Everything that allowed a queued command is checked again here: one that
+    /// ran out of time expires, one whose sender is no longer an administrator or whose
+    /// capability the device no longer permits is refused, and one the owner now has to approve
+    /// waits for them.
     pub async fn deliver(&self, device: &Device, held: u64) -> DomainResult<Vec<Command>> {
         if device.state != DeviceState::Active || held != device.settings {
             return Ok(Vec::new());
@@ -182,21 +227,30 @@ impl CommandService {
         let now = self.clock.now();
         let mut ready = Vec::new();
         for command in self.devices.queued(device.id, POLL_COMMANDS).await? {
-            match device.permit(command.capability()) {
-                Ok(()) => ready.push(command.send(now)),
-                Err(refusal) => {
-                    let refused = command.refuse(refusal, now);
-                    let audit = refused.recorded(None, now);
-                    self.devices
-                        .transition(&refused, CommandState::Queued, &audit)
-                        .await?;
-                }
-            }
+            let held_back = if command.overdue(now) {
+                command.lapse(now)
+            } else if !self.accounts.is_administrator(command.requested_by).await? {
+                command.drop_sender(now)
+            } else if let Err(refusal) = device.permit(command.capability()) {
+                command.refuse(refusal, now)
+            } else if command.needs_owner(device) {
+                command.hold(now)
+            } else {
+                ready.push(command.send(now));
+                continue;
+            };
+            let audit = held_back.recorded(None, now);
+            self.devices
+                .transition(&held_back, CommandState::Queued, &audit)
+                .await?;
         }
         if ready.is_empty() {
             return Ok(ready);
         }
-        let sent = self.devices.send(device.key, &ready).await?;
+        let sent = self
+            .devices
+            .send(device.key, device.revision, &ready)
+            .await?;
         ready.retain(|command| sent.contains(&command.id));
         Ok(ready)
     }
@@ -350,11 +404,13 @@ mod tests {
     use jiff::SignedDuration;
 
     use super::*;
-    use crate::domains::commands::{DECLINED, RESULT_WAIT, WAIT};
+    use crate::domains::commands::{
+        CommandRepository, DECLINED, RESULT_WAIT, SENDER_REMOVED, WAIT, WITHDRAWN,
+    };
     use crate::domains::devices::{DeviceService, DeviceUpdate, Enroll, NewToken};
     use crate::domains::releases::ReleaseRepository;
     use crate::domains::telemetry::{SharingUpdate, TelemetryService};
-    use crate::testing::{FixedClock, MemoryDevices, MemoryHubKeys};
+    use crate::testing::{FixedClock, MemoryAccounts, MemoryDevices, MemoryHubKeys};
 
     struct Setup {
         commands: CommandService,
@@ -362,6 +418,7 @@ mod tests {
         telemetry: TelemetryService,
         repository: Arc<MemoryDevices>,
         clock: Arc<FixedClock>,
+        accounts: Arc<MemoryAccounts>,
         admin: Caller,
         owner: Caller,
     }
@@ -377,9 +434,10 @@ mod tests {
         let repository = Arc::new(MemoryDevices::default());
         let clock = Arc::new(FixedClock::new());
         let keys = Arc::new(MemoryHubKeys::new(KeyHash([3; 32])));
+        let accounts = Arc::new(MemoryAccounts::default());
         Setup {
-            commands: CommandService::new(repository.clone(), clock.clone()),
-            devices: DeviceService::new(repository.clone(), clock.clone(), keys),
+            commands: CommandService::new(repository.clone(), accounts.clone(), clock.clone()),
+            devices: DeviceService::new(repository.clone(), accounts.clone(), clock.clone(), keys),
             telemetry: TelemetryService::new(
                 repository.clone(),
                 repository.clone(),
@@ -388,6 +446,7 @@ mod tests {
             ),
             repository,
             clock,
+            accounts,
             admin: account(Level::Administrator),
             owner: account(Level::User),
         }
@@ -462,6 +521,19 @@ mod tests {
                 )
                 .await;
             }
+            self.repository.device(device.id)
+        }
+
+        /// The owner asks to approve each change.
+        async fn ask(&self, device: &Device) -> Device {
+            self.share(
+                device,
+                SharingUpdate {
+                    ask: Some(true),
+                    ..SharingUpdate::default()
+                },
+            )
+            .await;
             self.repository.device(device.id)
         }
 
@@ -749,5 +821,156 @@ mod tests {
         setup.clock.advance(WAIT + SignedDuration::from_secs(1));
         assert_eq!(setup.commands.expire().await.expect("expired"), 1);
         assert_eq!(setup.state(queued.id).await, CommandState::Expired);
+    }
+
+    #[tokio::test]
+    async fn a_change_past_its_time_is_not_handed_out_or_approved() {
+        let setup = setup();
+        let device = setup.router(1, false).await;
+        let queued = setup.send(&[device.id]).await.remove(0);
+        setup.clock.advance(WAIT);
+        let sent = setup
+            .commands
+            .deliver(&device, device.settings)
+            .await
+            .expect("poll");
+        assert!(sent.is_empty());
+        assert_eq!(setup.state(queued.id).await, CommandState::Expired);
+
+        let device = setup.ask(&device).await;
+        let waiting = setup.send(&[device.id]).await.remove(0);
+        setup.clock.advance(WAIT);
+        let approved = setup
+            .commands
+            .approve(&setup.owner, waiting.id)
+            .await
+            .expect("answered");
+        assert_eq!(approved.state, CommandState::Expired);
+    }
+
+    #[tokio::test]
+    async fn a_queued_change_waits_for_the_owner_who_turned_on_ask_me() {
+        let setup = setup();
+        let device = setup.router(1, false).await;
+        let queued = setup.send(&[device.id]).await.remove(0);
+        let device = setup.ask(&device).await;
+        let sent = setup
+            .commands
+            .deliver(&device, device.settings)
+            .await
+            .expect("poll");
+        assert!(sent.is_empty());
+        assert_eq!(setup.state(queued.id).await, CommandState::AwaitingOwner);
+
+        setup
+            .commands
+            .approve(&setup.owner, queued.id)
+            .await
+            .expect("approved");
+        let sent = setup
+            .commands
+            .deliver(&device, device.settings)
+            .await
+            .expect("poll");
+        assert_eq!(sent.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_change_is_refused_once_its_sender_is_no_administrator() {
+        for level in [Some(Level::User), None] {
+            let setup = setup();
+            let device = setup.router(1, false).await;
+            let queued = setup.send(&[device.id]).await.remove(0);
+            let admin = setup.admin.id().expect("id");
+            setup.accounts.set(admin, level);
+            let sent = setup
+                .commands
+                .deliver(&device, device.settings)
+                .await
+                .expect("poll");
+            assert!(sent.is_empty());
+            let refused = setup.repository.command(queued.id).await.expect("read");
+            let refused = refused.expect("command");
+            assert_eq!(refused.state, CommandState::Refused);
+            assert_eq!(refused.reason.as_deref(), Some(SENDER_REMOVED));
+        }
+
+        let setup = setup();
+        let device = setup.router(1, false).await;
+        let device = setup.ask(&device).await;
+        let waiting = setup.send(&[device.id]).await.remove(0);
+        setup.accounts.remove(setup.admin.id().expect("id"));
+        let answered = setup
+            .commands
+            .approve(&setup.owner, waiting.id)
+            .await
+            .expect("answered");
+        assert_eq!(answered.state, CommandState::Refused);
+    }
+
+    #[tokio::test]
+    async fn an_administrator_or_the_owner_cancels_one_waiting_change() {
+        let setup = setup();
+        let device = setup.router(1, false).await;
+        let first = setup.send(&[device.id]).await.remove(0);
+        let second = setup.send(&[device.id]).await.remove(0);
+        let third = setup.send(&[device.id]).await.remove(0);
+        let other = account(Level::User);
+        assert!(setup.commands.cancel(&other, first.id).await.is_err());
+
+        for (caller, id) in [(setup.admin, first.id), (setup.owner, second.id)] {
+            let cancelled = setup.commands.cancel(&caller, id).await.expect("cancelled");
+            assert_eq!(cancelled.state, CommandState::Cancelled);
+            assert_eq!(cancelled.reason.as_deref(), Some(WITHDRAWN));
+        }
+        assert_eq!(setup.state(third.id).await, CommandState::Queued);
+
+        setup
+            .commands
+            .deliver(&device, device.settings)
+            .await
+            .expect("poll");
+        assert!(setup.commands.cancel(&setup.admin, third.id).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_token_without_approval_needs_it_once_its_maker_is_no_administrator() {
+        let setup = setup();
+        let (token, _) = setup
+            .devices
+            .create_token(
+                &setup.admin,
+                NewToken {
+                    name: Some("Router".to_owned()),
+                    platform: Some(Platform::OpenWrt),
+                    owner: setup.owner.id(),
+                    require_approval: Some(false),
+                    ..NewToken::default()
+                },
+            )
+            .await
+            .expect("token");
+        setup
+            .accounts
+            .set(setup.admin.id().expect("id"), Some(Level::User));
+        let device = setup
+            .devices
+            .enroll(Enroll {
+                message: headquarter_protocol::Enroll {
+                    token: token.id,
+                    secret: token.secret,
+                    platform: Platform::OpenWrt,
+                    hostname: "OpenWrt".to_owned(),
+                    agent: "0.1.0".to_owned(),
+                    supported: BTreeSet::new(),
+                    policy: DevicePolicy::default(),
+                    sent: 0,
+                },
+                key: KeyHash([9; 32]),
+                address: None,
+            })
+            .await
+            .expect("enrolled");
+        assert_eq!(device.state, DeviceState::Pending);
     }
 }

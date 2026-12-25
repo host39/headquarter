@@ -25,7 +25,7 @@ use headquarter_api::helpers::hub_keys::HubKeyFiles;
 use headquarter_api::helpers::limits::Network;
 use headquarter_api::helpers::listener;
 use headquarter_api::helpers::polls::Polls;
-use headquarter_core::testing::{MemoryApps, MemoryDevices};
+use headquarter_core::testing::{MemoryAccounts, MemoryApps, MemoryDevices};
 use headquarter_core::{
     AgentService, AppService, Caller, CommandService, CommandState, Device, DeviceRepository,
     DeviceService, DeviceUpdate, HubKeys, Level, LogConfig, LogService, NewToken, Release,
@@ -59,7 +59,12 @@ impl Hub {
             HubKeyFiles::open(&directory.join("hub-key.der"), provider()).expect("hub key"),
         );
         let repository = Arc::new(MemoryDevices::default());
-        let devices = DeviceService::new(repository.clone(), Arc::new(SystemClock), keys.clone());
+        let devices = DeviceService::new(
+            repository.clone(),
+            Arc::new(MemoryAccounts::default()),
+            Arc::new(SystemClock),
+            keys.clone(),
+        );
         let mut hub = Self {
             runtime: None,
             address: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -82,7 +87,13 @@ impl Hub {
         let runtime = Runtime::new().expect("runtime");
         let clock = Arc::new(SystemClock);
         // A one second wait keeps idle polls short.
-        let agent = AgentService::new(self.repository.clone(), clock.clone(), self.keys.clone(), 1);
+        let agent = AgentService::new(
+            self.repository.clone(),
+            Arc::new(MemoryAccounts::default()),
+            clock.clone(),
+            self.keys.clone(),
+            1,
+        );
         let telemetry =
             TelemetryService::new(self.repository.clone(), self.repository.clone(), clock, 1);
         let logs = LogService::new(
@@ -411,7 +422,11 @@ fn updates_through_the_hub_refuses_a_tampered_artifact_and_a_read_only_device() 
     let running = run_with(config, move || Modules::builtin(&modules), keys.clone());
 
     let clock = Arc::new(SystemClock);
-    let commands = CommandService::new(hub.repository.clone(), clock.clone());
+    let commands = CommandService::new(
+        hub.repository.clone(),
+        Arc::new(MemoryAccounts::default()),
+        clock.clone(),
+    );
     let telemetry = TelemetryService::new(hub.repository.clone(), hub.repository.clone(), clock, 1);
     // The administrator owns this server, so they turn the capability on as its owner.
     let sharing = SharingUpdate {

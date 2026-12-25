@@ -918,7 +918,7 @@ impl TryFrom<AuditRow> for Audit {
 mod tests {
     use std::sync::Arc;
 
-    use headquarter_core::testing::MemoryHubKeys;
+    use headquarter_core::testing::{MemoryAccounts, MemoryHubKeys};
     use headquarter_core::{
         AgentService, BoxError, Caller, CommandRepository, CommandService, CommandState,
         DeviceService, DeviceUpdate, Enroll, Level, NewToken, PaginationOptions, Release,
@@ -949,8 +949,19 @@ mod tests {
         let repository = SqlxDeviceRepository::new(pool.clone());
         let devices = Arc::new(SqlxDeviceRepository::new(pool.clone()));
         let keys = Arc::new(MemoryHubKeys::new(KeyHash([3; 32])));
-        let service = DeviceService::new(devices.clone(), Arc::new(SystemClock), keys.clone());
-        let agent = AgentService::new(devices, Arc::new(SystemClock), keys, 45);
+        let service = DeviceService::new(
+            devices.clone(),
+            Arc::new(MemoryAccounts::default()),
+            Arc::new(SystemClock),
+            keys.clone(),
+        );
+        let agent = AgentService::new(
+            devices,
+            Arc::new(MemoryAccounts::default()),
+            Arc::new(SystemClock),
+            keys,
+            45,
+        );
         Ok(Setup {
             pool,
             service,
@@ -1066,6 +1077,7 @@ mod tests {
 
         let commands = CommandService::new(
             Arc::new(SqlxDeviceRepository::new(setup.pool.clone())),
+            Arc::new(MemoryAccounts::default()),
             Arc::new(SystemClock),
         );
         // The release must be on the hub; a version no other test uses.

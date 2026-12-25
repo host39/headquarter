@@ -22,6 +22,7 @@ use headquarter_victorialogs::VictoriaLogs;
 use rustls::ServerConfig;
 
 use crate::config::AppConfig;
+use crate::helpers::accounts::AuthAccounts;
 use crate::helpers::apps::{self, Seen};
 use crate::helpers::hub_keys::HubKeyFiles;
 use crate::helpers::listener;
@@ -92,7 +93,13 @@ impl ApiContext {
         );
         let tls = Arc::new(listener::tls(provider, keys.clone())?);
         let repository = Arc::new(SqlxDeviceRepository::new(db.clone()));
-        let devices = DeviceService::new(repository.clone(), Arc::new(SystemClock), keys.clone());
+        let accounts = Arc::new(AuthAccounts(auth.clone()));
+        let devices = DeviceService::new(
+            repository.clone(),
+            accounts.clone(),
+            Arc::new(SystemClock),
+            keys.clone(),
+        );
         // Logs are optional (ADR-011): only with a VictoriaLogs address.
         let store = match &config.logs.url {
             Some(url) => {
@@ -117,12 +124,13 @@ impl ApiContext {
         );
         let agent = AgentService::new(
             repository.clone(),
+            accounts.clone(),
             Arc::new(SystemClock),
             keys,
             DEFAULT_WAIT,
         )
         .with_logs(logs.enabled());
-        let commands = CommandService::new(repository.clone(), Arc::new(SystemClock));
+        let commands = CommandService::new(repository.clone(), accounts, Arc::new(SystemClock));
         let releases =
             ReleaseService::new(repository.clone(), Arc::new(SystemClock), Keys::builtin());
         let readings = Arc::new(SqlxTelemetryRepository::new(db.clone()));

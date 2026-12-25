@@ -46,7 +46,9 @@ All device routes live under one versioned prefix, `/agent/v{N}`, on the device 
 
 - The hub queues a command only after its own permission check (#8, #21) and records it in the audit log.
 - **A command is handed out at most once.** The hub marks it Sent when a poll answer carries it and never resends it on its own. The agent always answers with a Result: Applied, Failed with the reason, or Refused when its local policy does not allow the capability. A Sent command with no result by its expiry shows as No Result, and an administrator can send it again. This avoids applying a router change twice after a lost answer.
-- Commands that wait for an offline device expire after a default of 1 hour (set per command by the administrator) and show as Expired.
+- Commands that wait for an offline device or for the owner expire after 1 hour, counted again from the approval, and show as Expired.
+- Everything that allowed a command is checked again when it is handed out or approved: its end time, that its sender is still an administrator, and Ask Me. An administrator or the owner can cancel one that was not sent yet.
+- An enrollment token made without approval needs it after all once its maker is no longer an administrator.
 - The agent remembers the ids of commands it ran since it started, and ignores a repeated id.
 
 ### Cadence, Online and Stale

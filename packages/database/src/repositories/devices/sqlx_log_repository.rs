@@ -65,7 +65,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
-    use headquarter_core::testing::MemoryHubKeys;
+    use headquarter_core::testing::{MemoryAccounts, MemoryHubKeys};
     use headquarter_core::{
         BoxError, Caller, DeviceRepository, DeviceService, Enroll, Level, LogConfig, LogService,
         NewToken, SystemClock,
@@ -104,6 +104,7 @@ mod tests {
         let repository = Arc::new(SqlxDeviceRepository::new(pool.clone()));
         let devices = DeviceService::new(
             repository.clone(),
+            Arc::new(MemoryAccounts::default()),
             Arc::new(SystemClock),
             Arc::new(MemoryHubKeys::new(KeyHash([3; 32]))),
         );

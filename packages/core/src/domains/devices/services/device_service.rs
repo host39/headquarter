@@ -22,6 +22,7 @@ use crate::domains::devices::entities::{
 use crate::domains::devices::repositories::{
     ActivityQuery, DeviceQuery, DeviceRepository, Enrollment,
 };
+use crate::ports::accounts::Accounts;
 use crate::ports::clock::Clock;
 use crate::ports::hub_keys::{HubKeys, Pins};
 use crate::shared::errors::{DomainError, DomainResult};
@@ -83,6 +84,7 @@ pub struct ActivityFilter {
 #[derive(Clone)]
 pub struct DeviceService {
     devices: Arc<dyn DeviceRepository>,
+    accounts: Arc<dyn Accounts>,
     clock: Arc<dyn Clock>,
     /// The hub's device listener keys; every token carries the current pin.
     keys: Arc<dyn HubKeys>,
@@ -91,11 +93,13 @@ pub struct DeviceService {
 impl DeviceService {
     pub fn new(
         devices: Arc<dyn DeviceRepository>,
+        accounts: Arc<dyn Accounts>,
         clock: Arc<dyn Clock>,
         keys: Arc<dyn HubKeys>,
     ) -> Self {
         Self {
             devices,
+            accounts,
             clock,
             keys,
         }
@@ -253,7 +257,10 @@ impl DeviceService {
             ))
             .with_field("platform"));
         }
-        let state = if token.require_approval {
+        // A token without approval counts only while its maker is still an administrator.
+        let approval =
+            token.require_approval || !self.accounts.is_administrator(token.created_by).await?;
+        let state = if approval {
             DeviceState::Pending
         } else {
             DeviceState::Active
@@ -753,7 +760,7 @@ mod tests {
     use headquarter_protocol::{DevicePolicy, FieldId};
 
     use super::*;
-    use crate::testing::{FixedClock, MemoryDevices, MemoryHubKeys};
+    use crate::testing::{FixedClock, MemoryAccounts, MemoryDevices, MemoryHubKeys};
 
     const PIN: KeyHash = KeyHash([3; 32]);
 
@@ -770,7 +777,12 @@ mod tests {
         let clock = Arc::new(FixedClock::new());
         let keys = Arc::new(MemoryHubKeys::new(PIN));
         Setup {
-            service: DeviceService::new(repository.clone(), clock.clone(), keys.clone()),
+            service: DeviceService::new(
+                repository.clone(),
+                Arc::new(MemoryAccounts::default()),
+                clock.clone(),
+                keys.clone(),
+            ),
             repository,
             clock,
             keys,
