@@ -32,7 +32,7 @@ docker compose up -d
 curl --fail --retry 10 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health/ready
 ```
 
-Startup applies the migrations, then creates the device listener key in the `data` volume.
+Startup applies the migrations, then creates the device listener key in the `data` volume. `docker compose ps` marks a server that stops answering `unhealthy`; Docker does not restart it by itself.
 
 ### First Administrator
 

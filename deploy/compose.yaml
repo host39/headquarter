@@ -34,6 +34,14 @@ services:
       postgres:
         condition: service_healthy
     env_file: .env
+    # Marks a server that stops answering `unhealthy` in `docker compose ps`. Docker does not
+    # restart it by itself.
+    healthcheck:
+      test: ["CMD", "/server", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     # Set here so `.env` cannot point the server elsewhere. PostgreSQL is reachable only on the
     # private `hub` network, so the connection does not use TLS.
     environment:

@@ -34,13 +34,25 @@
       "Bash(git log *)",
       "Bash(git show *)"
     ],
+    "deny": [
+      "Bash(make clean)",
+      "Bash(make clean *)",
+      "Bash(pnpm db:reset)",
+      "Bash(pnpm db:reset *)",
+      "Bash(pnpm run db:reset *)",
+      "Bash(docker compose down -v *)",
+      "Bash(docker compose down --volumes *)",
+      "Bash(docker compose * down -v *)",
+      "Bash(docker compose * down --volumes *)",
+      "Bash(docker volume rm *)",
+      "Bash(docker volume prune *)"
+    ],
     "ask": [
       "Bash(make setup *)",
       "Bash(make setup)",
       "Bash(make dev *)",
       "Bash(make dev)",
       "Bash(make seed)",
-      "Bash(make clean)",
       "Bash(make install)",
       "Bash(make update)",
       "Bash(make update-latest)",

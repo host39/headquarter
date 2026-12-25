@@ -6,6 +6,8 @@
 //! Device routes never use RSAuth sessions (ADR-009): they live in [`agent`] on the separate
 //! device listener.
 
+#[cfg(test)]
+mod access_tests;
 pub mod agent;
 pub mod apps;
 pub mod commands;
