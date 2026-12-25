@@ -54,7 +54,7 @@ JSON on Linux, Windows and macOS, UCI on OpenWrt (below). On Linux and macOS the
 | `interval` | none | Shortest report interval in seconds this device accepts (60 to 86400); a longer interval set by the owner applies as set |
 | `fields` | every field of the platform | Fields this device allows (the device policy) |
 | `capabilities` | none | Write capabilities this device allows |
-| `read_only` | `false` | No capability runs, whatever `capabilities` lists |
+| `read_only` | `false` | No capability runs, whatever `capabilities` lists. A device enrolled with a Read Only token refuses changes too, until `headquarter-agent allow-changes` runs on it (as the agent's account) and the agent restarts |
 | `buffer` | 64 KiB on OpenWrt, 1 MiB elsewhere | Offline buffer cap in bytes (at least 4096) |
 | `log` | `info` | `error`, `warn`, `info` or `debug` |
 | `containers` | Docker's and rootful Podman's sockets, where they exist | Container engines for `containers.list` and container logs: absolute Unix socket paths or loopback `address:port` (see Containers); `[]` reads none |

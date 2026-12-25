@@ -194,7 +194,10 @@ const EditDialog: FC<{ device: DeviceDto; onClose: () => void }> = ({ device, on
           options={device.ownerId ? owners : [["", "Nobody"], ...owners]}
           onChange={setOwnerId}
         />
-        <Setting name="Read Only" note="Headquarter can view but not change this device.">
+        <Setting
+          name="Read Only"
+          note="Headquarter can view but not change this device. A device enrolled this way also refuses changes until `headquarter-agent allow-changes` runs on it."
+        >
           <Switch label="Read Only" checked={readOnly} onChange={setReadOnly} />
         </Setting>
         <Problem text={save.error && describe(save.error)} />

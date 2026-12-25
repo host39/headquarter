@@ -266,7 +266,12 @@ class Hub:
             return self.releases.get((message["version"], message["file"]))
         body = {}
         if name == "enroll":
-            body = {"device": DEVICE, "state": "active", "settings": self.settings}
+            body = {
+                "device": DEVICE,
+                "state": "active",
+                "read_only": False,
+                "settings": self.settings,
+            }
         elif name == "settings":
             body = self.settings
         elif name == "poll":

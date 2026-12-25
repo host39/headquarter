@@ -43,6 +43,8 @@ enum Command {
         token_file: Option<PathBuf>,
     },
     Status,
+    /// Ends the Read Only the device was enrolled with.
+    AllowChanges,
     Sample,
     Apply {
         capability: String,
@@ -96,6 +98,7 @@ fn arguments(mut words: impl Iterator<Item = String>) -> Result<(PathBuf, Comman
             "run" => command = Some(Command::Run),
             "enroll" => command = Some(Command::Enroll { token_file: None }),
             "status" => command = Some(Command::Status),
+            "allow-changes" => command = Some(Command::AllowChanges),
             "sample" => command = Some(Command::Sample),
             #[cfg(feature = "update")]
             "update-apply" => command = Some(Command::UpdateApply),
@@ -224,6 +227,16 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
                 saved.settings.version,
                 saved.settings.interval
             ))
+        }
+        Command::AllowChanges => {
+            let store = config.store().map_err(|error| error.to_string())?;
+            let saved = store.load().map_err(|error| error.to_string())?;
+            let Some(mut saved) = saved else {
+                return say("Not enrolled");
+            };
+            saved.read_only = false;
+            store.save(&saved).map_err(|error| error.to_string())?;
+            say("Changes allowed as far as the config allows them. Restart the agent.")
         }
         Command::Sample => {
             let platform = platform();

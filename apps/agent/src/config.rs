@@ -363,7 +363,12 @@ fn from_uci(text: &str) -> Result<serde_json::Value, usize> {
             "interval" | "buffer" | "log_buffer" => value
                 .parse::<u64>()
                 .map_or_else(|_| Value::String(value.clone()), Value::from),
-            "read_only" => Value::Bool(section.enabled(key).unwrap_or(false)),
+            // A value that is neither yes nor no stays text, which the config refuses.
+            "read_only" => match value.to_ascii_lowercase().as_str() {
+                "1" | "yes" | "on" | "true" | "enabled" => Value::Bool(true),
+                "0" | "no" | "off" | "false" | "disabled" => Value::Bool(false),
+                _ => Value::String(value.clone()),
+            },
             _ => Value::String(value.clone()),
         };
         object.insert(key.clone(), value);
@@ -498,6 +503,7 @@ config agent 'agent'
             BTreeSet::from(["/var/log/app/*.log".to_owned()])
         );
         assert_eq!(config.log_buffer, Some(32 * 1024));
+        assert!(uci("config agent\n option hub 'hub:3443'\n option read_only 'ture'\n").is_err());
         let all = uci("config agent\n option hub 'hub:3443'\n").expect("valid");
         assert!(all.fields.is_none() && !all.read_only);
     }

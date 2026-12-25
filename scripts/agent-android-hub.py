@@ -30,6 +30,7 @@ ANSWERS = {
     "/agent/v1/enroll": {
         "device": "00000000-0000-4000-8000-000000000001",
         "state": "active",
+        "read_only": False,
         "settings": SETTINGS,
     },
     "/agent/v1/settings": SETTINGS,

@@ -69,6 +69,7 @@ pub fn enroll(config: &Config, modules: &mut Modules, token: Token) -> Result<En
     store
         .save(&Saved {
             device: enrolled.device,
+            read_only: enrolled.read_only,
             pins: enrolled.settings.pins.clone(),
             settings: enrolled.settings.clone(),
         })

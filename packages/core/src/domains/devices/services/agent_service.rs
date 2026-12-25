@@ -128,6 +128,7 @@ impl AgentService {
         Ok(Enrolled {
             device: device.id,
             state: device.wire_state().ok_or_else(archived)?,
+            read_only: device.read_only,
             settings: self.settings(device),
         })
     }
