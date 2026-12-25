@@ -55,7 +55,7 @@ containers = []
 router = ["dep:rustix"]
 # Log sources (#36): the systemd journal through `journalctl`, OpenWrt's `logread`, files at
 # paths both policies list, and with `containers` the logs of Docker and Podman containers.
-logs = []
+logs = ["dep:rustix"]
 # The `agent.update` capability and the root updater (`update-apply`): signed releases through the
 # hub, installed with dpkg, apk or a file replace, with a health gate and rollback (ADR-012).
 update = ["dep:rustix"]

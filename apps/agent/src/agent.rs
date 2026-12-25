@@ -488,7 +488,9 @@ impl Agent {
         }
         self.logs_at = Some(now_at + LOG_EVERY);
         let mut dropped = 0;
-        for line in self.modules.read(&effective) {
+        let lines = self.modules.read(&effective);
+        self.dropped = self.dropped.saturating_add(self.modules.skipped());
+        for line in lines {
             dropped += self.logs.push(line);
         }
         if dropped > 0 {

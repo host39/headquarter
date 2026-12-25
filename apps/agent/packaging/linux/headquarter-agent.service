@@ -19,6 +19,11 @@ Group=headquarter-agent
 SupplementaryGroups=systemd-journal
 Restart=on-failure
 RestartSec=10s
+# The agent needs a few megabytes. The limit keeps a fault from taking the machine's memory.
+# `journalctl` needs several times the size of a huge entry: when it meets the limit, only it is
+# ended, and the agent reads again without long fields.
+MemoryMax=256M
+OOMPolicy=continue
 UMask=0077
 StateDirectory=headquarter-agent
 StateDirectoryMode=0700
