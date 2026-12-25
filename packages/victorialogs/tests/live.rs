@@ -18,7 +18,13 @@ use uuid::Uuid;
 
 fn store() -> Option<VictoriaLogs> {
     let url = std::env::var("VICTORIALOGS_TEST_URL").ok()?;
-    Some(VictoriaLogs::new(&url).expect("address"))
+    Some(
+        VictoriaLogs::new(
+            &url,
+            &std::env::var("VICTORIALOGS_TEST_PASSWORD").unwrap_or_default(),
+        )
+        .expect("address"),
+    )
 }
 
 fn line(device: Uuid, minutes: i64, level: Level, source: Source, message: &str) -> StoredLine {

@@ -39,6 +39,8 @@ pub struct LogsConfig {
     /// VictoriaLogs on the compose network, such as `http://victorialogs:9428`; logs are off
     /// without it.
     pub url: Option<String>,
+    /// The password of VictoriaLogs' user `headquarter`; required with `url`.
+    pub password: String,
     /// Days a log source keeps its lines unless its owner chose otherwise, 1 to 90.
     pub days: u16,
     /// Bytes the stored lines may take before the oldest day is deleted; at least 100 MiB.
@@ -53,6 +55,7 @@ impl Default for LogsConfig {
     fn default() -> Self {
         Self {
             url: None,
+            password: String::new(),
             days: 14,
             cap: 1024 * MIB,
         }
@@ -90,6 +93,10 @@ impl AppConfig {
         let logs_url = parser
             .optional("VICTORIALOGS_URL")
             .filter(|url| !url.trim().is_empty());
+        let logs_password = parser.optional("VICTORIALOGS_PASSWORD").unwrap_or_default();
+        if logs_url.is_some() && logs_password.is_empty() {
+            parser.reject("VICTORIALOGS_PASSWORD");
+        }
         let logs_days = parser.parse_or::<u16>("LOGS_RETENTION_DAYS", 14);
         let logs_cap = parser.parse_or::<u64>("LOGS_MAX_MB", 1024);
         let apps_file = parser
@@ -131,6 +138,7 @@ impl AppConfig {
             device_networks: device_networks.unwrap_or_default(),
             logs: LogsConfig {
                 url: logs_url,
+                password: logs_password,
                 days: logs_days,
                 cap: logs_cap.saturating_mul(MIB),
             },
@@ -232,6 +240,7 @@ mod tests {
         };
         let config = parse(&[
             ("VICTORIALOGS_URL", "http://victorialogs:9428"),
+            ("VICTORIALOGS_PASSWORD", "secret"),
             ("LOGS_RETENTION_DAYS", "30"),
             ("LOGS_MAX_MB", "200"),
         ])
@@ -242,6 +251,8 @@ mod tests {
             parse(&[("VICTORIALOGS_URL", "")]).expect("off").logs.url,
             None
         );
+        parse(&[("VICTORIALOGS_URL", "http://victorialogs:9428")])
+            .expect_err("a log store needs its password");
         for invalid in [
             [("LOGS_RETENTION_DAYS", "0")],
             [("LOGS_RETENTION_DAYS", "91")],

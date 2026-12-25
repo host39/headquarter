@@ -18,7 +18,7 @@ docker save headquarter-api | ssh hub docker load
 
 ## First Run
 
-From the checkout on the hub, create the environment file. `setup.sh` copies [deploy/env.sample](../deploy/env.sample) to `deploy/.env` (mode `0600`), builds the image and fills every empty secret: the database password, `AUTH_OPAQUE_SETUP`, `AUTH_ENCRYPTION_KEY` and `AUTH_SETUP_TOKEN`. Running it again keeps every value that is set.
+From the checkout on the hub, create the environment file. `setup.sh` copies [deploy/env.sample](../deploy/env.sample) to `deploy/.env` (mode `0600`), builds the image and fills every empty secret: the database password, `AUTH_OPAQUE_SETUP`, `AUTH_ENCRYPTION_KEY`, `AUTH_SETUP_TOKEN` and the log store's password. Running it again keeps every value that is set.
 
 ```bash
 cd deploy
@@ -91,7 +91,7 @@ Logs are off until the hub has a log store. To turn them on, uncomment `VICTORIA
 docker compose --profile logs up -d
 ```
 
-VictoriaLogs keeps its data in the `logs` volume and is reachable only from the server on the private network. Plan for `LOGS_STORE_MAX_MB` of disk (2 GiB by default) and about a fifth of the machine's memory at most (`-memory.allowedPercent=20`). Agents then offer their log sources, which stay off until each device's owner shares them. Without the profile, leave `VICTORIALOGS_URL` unset: a URL nothing answers fails each log request and storage job.
+VictoriaLogs keeps its data in the `logs` volume. It shares a network with the server alone, publishes no port and asks for `VICTORIALOGS_PASSWORD`, which `setup.sh` made: programs on the hub machine can reach a container's address, so the password is what keeps them out. Accounts that may use Docker can read the password, and they control the hub anyway. Plan for `LOGS_STORE_MAX_MB` of disk (2 GiB by default) and about a fifth of the machine's memory at most (`-memory.allowedPercent=20`). Agents then offer their log sources, which stay off until each device's owner shares them. Without the profile, leave `VICTORIALOGS_URL` unset: a URL nothing answers fails each log request and storage job.
 
 ## Reverse Proxy
 

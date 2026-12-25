@@ -105,7 +105,8 @@ impl ApiContext {
         // Logs are optional (ADR-011): only with a VictoriaLogs address.
         let store = match &config.logs.url {
             Some(url) => {
-                let store: Arc<dyn LogStore> = Arc::new(VictoriaLogs::new(url)?);
+                let store: Arc<dyn LogStore> =
+                    Arc::new(VictoriaLogs::new(url, &config.logs.password)?);
                 tracing::info!(url, "api.logs.enabled");
                 Some(store)
             }
