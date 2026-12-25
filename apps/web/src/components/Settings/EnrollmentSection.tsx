@@ -106,6 +106,7 @@ const HubKeyCard: FC = () => {
     (id) => devices.find((device) => device.id === id)?.name ?? id
   );
   const changing = data?.nextPin != null;
+  const unfinished = data?.announced === false;
   const explanations: Record<Step, string> = {
     start:
       "Devices learn the new key the next time they connect. Nothing changes until you switch.",
@@ -125,9 +126,15 @@ const HubKeyCard: FC = () => {
             <Button small onClick={() => setStep("cancel")}>
               Keep The Current Key
             </Button>
-            <Button small variant="primary" onClick={() => setStep("complete")}>
-              Switch
-            </Button>
+            {unfinished ? (
+              <Button small variant="primary" onClick={() => setStep("start")}>
+                Start Again
+              </Button>
+            ) : (
+              <Button small variant="primary" onClick={() => setStep("complete")}>
+                Switch
+              </Button>
+            )}
           </>
         ) : (
           <Button small onClick={() => setStep("start")}>
@@ -146,9 +153,11 @@ const HubKeyCard: FC = () => {
               <code className="font-mono text-xs break-all">{data?.nextFingerprint}</code>
             </Fact>
             <Fact name="Not Ready">
-              {behind.length > 0
-                ? `${count(behind.length, "device")}: ${behind.join(", ")}`
-                : "None"}
+              {unfinished && "The start did not finish, so no device was told. Start again."}
+              {!unfinished &&
+                (behind.length > 0
+                  ? `${count(behind.length, "device")}: ${behind.join(", ")}`
+                  : "None")}
             </Fact>
           </>
         )}

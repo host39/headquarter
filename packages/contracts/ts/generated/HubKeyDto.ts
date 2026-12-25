@@ -16,4 +16,8 @@ nextPin: string | null, nextFingerprint: string | null,
  * Pending and active devices that have not fetched their latest settings. During a
  * rotation these have not stored the next pin yet and must enroll again if it completes.
  */
-behind: Array<string>, };
+behind: Array<string>, 
+/**
+ * `false` when starting the rotation stopped before the agents were told; start it again.
+ */
+announced: boolean, };

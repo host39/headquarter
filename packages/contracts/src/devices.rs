@@ -172,6 +172,8 @@ pub struct HubKeyDto {
     /// Pending and active devices that have not fetched their latest settings. During a
     /// rotation these have not stored the next pin yet and must enroll again if it completes.
     pub behind: Vec<String>,
+    /// `false` when starting the rotation stopped before the agents were told; start it again.
+    pub announced: bool,
 }
 
 /// `PATCH /api/v1/devices/{deviceId}`: rename a device, assign its owner or set Read Only on the

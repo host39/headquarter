@@ -111,6 +111,7 @@ fn respond(key: HubKey) -> Json<DetailsResponse<HubKeyDto>> {
             next_pin: key.pins.next.map(|pin| pin.to_string()),
             next_fingerprint: key.pins.next.map(|pin| pin.fingerprint()),
             behind: key.behind.iter().map(ToString::to_string).collect(),
+            announced: key.announced,
         },
     })
 }

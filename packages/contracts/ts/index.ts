@@ -260,6 +260,7 @@ export const hubKeySchema = z.object({
   nextPin: z.string().nullable(),
   nextFingerprint: z.string().nullable(),
   behind: z.array(z.uuid()),
+  announced: z.boolean(),
 }) satisfies z.ZodType<HubKeyDto>;
 
 export const releasePackageSchema = z.enum([
