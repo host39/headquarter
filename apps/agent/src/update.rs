@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use crate::VERSION;
 use crate::config::Config;
-use crate::private;
+use crate::private::{self, bounded};
 #[cfg(unix)]
 use crate::process;
 use crate::system::platform;
@@ -240,7 +240,8 @@ pub fn prepare(
     if !newer(version, VERSION) {
         return Err(format!("release {version} is not newer than {VERSION}"));
     }
-    open(&paths.spool, 0o700).map_err(|error| format!("the spool is not writable: {error}"))?;
+    private::own_directory(&paths.spool, 0o700)
+        .map_err(|error| format!("the spool is not writable: {error}"))?;
     clear(&paths.spool, &[HEALTHY, REPORTED]);
     let mut bundle = |version: &str| -> Result<Bundle, String> {
         let manifest = fetch(version, MANIFEST)?;
@@ -285,21 +286,32 @@ pub fn prepare(
 /// Agent side: records that this agent polled the hub successfully, so the updater knows the new
 /// version came back.
 pub fn healthy(paths: &Paths) -> io::Result<()> {
-    open(&paths.spool, 0o700)?;
+    private::own_directory(&paths.spool, 0o700)?;
     write(&paths.spool.join(HEALTHY), VERSION.as_bytes(), 0o644)
 }
 
 /// Agent side: the updater's outcome the agent has not reported yet. Call [`reported`] once the
 /// hub has it.
 pub fn outcome(paths: &Paths) -> Option<Done> {
-    let done: Done = serde_json::from_slice(&fs::read(paths.work.join(OUTCOME)).ok()?).ok()?;
+    // The updater makes this folder as root. Before its first update another local user could
+    // have put something else at its name.
+    match private::is_trusted(&paths.work) {
+        Ok(true) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Ok(false) | Err(_) => {
+            tracing::warn!(directory = %paths.work.display(), "agent.update.outcome-untrusted");
+            return None;
+        }
+    }
+    let bytes = bounded(&paths.work.join(OUTCOME), SMALL_BYTES).ok()?;
+    let done: Done = serde_json::from_slice(&bytes).ok()?;
     let reported = fs::read_to_string(paths.spool.join(REPORTED)).unwrap_or_default();
     (reported.trim() != done.command.to_string()).then_some(done)
 }
 
 /// Agent side: remembers that the hub has the outcome of `command`, and drops the downloads.
 pub fn reported(paths: &Paths, command: Uuid) -> io::Result<()> {
-    open(&paths.spool, 0o700)?;
+    private::own_directory(&paths.spool, 0o700)?;
     clear(&paths.spool, &[HEALTHY]);
     write(
         &paths.spool.join(REPORTED),
@@ -400,7 +412,7 @@ impl Updater<'_> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        open(&self.paths.work, 0o755)?;
+        private::own_directory(&self.paths.work, 0o755)?;
         clear(&self.paths.work, &[]);
         let done = match serde_json::from_slice::<Request>(&request) {
             Ok(request) => Done {
@@ -547,18 +559,6 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("{} is unreadable: {error}", path.display()))
 }
 
-/// Reads a regular file of at most `limit` bytes; a link, a FIFO, a device or a larger file is
-/// an error.
-fn bounded(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
-    let file = private::open_regular(path)?;
-    let mut bytes = Vec::new();
-    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
-        return Err(io::Error::other("too large"));
-    }
-    Ok(bytes)
-}
-
 /// The agent binary inside a release tarball (`headquarter-agent-<version>-<isa>/headquarter-agent`).
 fn binary(tarball: &[u8]) -> Result<Vec<u8>, String> {
     let mut tar = Vec::new();
@@ -608,18 +608,6 @@ fn replace(source: &Path, binary: &Path) -> io::Result<()> {
     remove(&beside);
     write(&beside, &bytes, 0o755)?;
     fs::rename(&beside, binary)
-}
-
-/// Creates `directory` with `mode` if it is missing, and makes sure no one else controls it.
-fn open(directory: &Path, mode: u32) -> io::Result<()> {
-    private::create_directory(directory, mode)?;
-    if !private::is_private(directory)? {
-        return Err(io::Error::other(format!(
-            "{} is not a private directory of this user",
-            directory.display()
-        )));
-    }
-    Ok(())
 }
 
 /// Writes a new file: an existing file or link at `path` is removed first and never followed.
@@ -1007,21 +995,66 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn an_outcome_is_read_only_from_a_trusted_directory() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = std::env::temp_dir().join(format!("hq-outcome-{}", Uuid::now_v7()));
+        let paths = Paths {
+            spool: root.join("spool"),
+            work: root.join("work"),
+        };
+        let done = Done {
+            command: Uuid::now_v7(),
+            outcome: Outcome::Applied,
+        };
+        let bytes = serde_json::to_vec(&done).expect("json");
+        fs::create_dir_all(&paths.work).expect("work");
+        fs::set_permissions(&paths.work, fs::Permissions::from_mode(0o755)).expect("mode");
+        fs::write(paths.work.join(OUTCOME), &bytes).expect("outcome");
+        assert_eq!(outcome(&paths), Some(done));
+        // Writable by others, so another user could have made it.
+        fs::set_permissions(&paths.work, fs::Permissions::from_mode(0o777)).expect("mode");
+        assert_eq!(outcome(&paths), None);
+
+        let elsewhere = root.join("elsewhere");
+        fs::rename(&paths.work, &elsewhere).expect("moved");
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o755)).expect("mode");
+        symlink(&elsewhere, &paths.work).expect("link");
+        assert_eq!(outcome(&paths), None);
+        fs::remove_file(&paths.work).expect("unlinked");
+
+        // A FIFO as the folder or as the file never blocks.
+        let fifo = |path: &Path| {
+            let made = std::process::Command::new("mkfifo").arg(path).status();
+            assert!(made.is_ok_and(|status| status.success()));
+        };
+        fifo(&paths.work);
+        assert_eq!(outcome(&paths), None);
+        fs::remove_file(&paths.work).expect("removed");
+        fs::create_dir(&paths.work).expect("work");
+        fs::set_permissions(&paths.work, fs::Permissions::from_mode(0o755)).expect("mode");
+        fifo(&paths.work.join(OUTCOME));
+        assert_eq!(outcome(&paths), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn directories_and_files_from_others_are_refused() {
         use std::os::unix::fs::{PermissionsExt, symlink};
 
         let directory = std::env::temp_dir().join(format!("hq-open-{}", Uuid::now_v7()));
         let own = directory.join("own");
-        open(&own, 0o700).expect("created");
-        open(&own, 0o700).expect("still ours");
+        private::own_directory(&own, 0o700).expect("created");
+        private::own_directory(&own, 0o700).expect("still ours");
         // Another user's directory in /tmp would be writable by them; a writable one is refused.
         let shared = directory.join("shared");
         fs::create_dir(&shared).expect("created");
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).expect("mode");
-        assert!(open(&shared, 0o700).is_err());
+        assert!(private::own_directory(&shared, 0o700).is_err());
         let link = directory.join("link");
         symlink(&own, &link).expect("link");
-        assert!(open(&link, 0o700).is_err());
+        assert!(private::own_directory(&link, 0o700).is_err());
 
         // A FIFO, a link or an oversized file is not read, and never blocks.
         let fifo = own.join("request.json");

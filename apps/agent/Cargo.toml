@@ -52,7 +52,7 @@ apps = []
 containers = []
 # Collector of OpenWrt's DHCP leases, static hosts, routes, WireGuard peers (generic netlink) and
 # firewall zones, from UCI files, lease files and /proc/net. Reports nothing on plain Linux.
-router = []
+router = ["dep:rustix"]
 # Log sources (#36): the systemd journal through `journalctl`, OpenWrt's `logread`, files at
 # paths both policies list, and with `containers` the logs of Docker and Podman containers.
 logs = []

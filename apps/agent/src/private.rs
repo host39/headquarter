@@ -43,7 +43,7 @@ pub fn create_file(options: &mut OpenOptions, path: &Path, mode: u32) -> io::Res
 
 /// Opens a regular file for reading. A link is not followed, and a FIFO or a device is an error
 /// and never blocks.
-#[cfg(feature = "update")]
+#[cfg(any(feature = "update", feature = "router"))]
 pub fn open_regular(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     #[cfg(unix)]
@@ -60,19 +60,65 @@ pub fn open_regular(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Reads a regular file of at most `limit` bytes; a link, a FIFO, a device or a larger file is
+/// an error.
+#[cfg(any(feature = "update", feature = "router"))]
+pub fn bounded(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    use std::io::Read as _;
+
+    let file = open_regular(path)?;
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::other("too large"));
+    }
+    Ok(bytes)
+}
+
 /// Whether no one else controls `directory`: a real folder and, on Unix, owned by this process's
-/// user and writable by no other. On OpenWrt the updater's folders are in `/tmp`, where another
-/// local user could create them first; on Windows they are inside a folder only administrators
-/// may change.
-#[cfg(feature = "update")]
-pub fn is_private(directory: &Path) -> io::Result<bool> {
+/// user or root and writable by no other. Another local user may have created it first, or put a
+/// link or a FIFO at its name. On Windows the folder is inside one only administrators may change.
+#[cfg(any(feature = "update", feature = "router"))]
+pub fn is_trusted(directory: &Path) -> io::Result<bool> {
     let meta = fs::symlink_metadata(directory)?;
     #[cfg(unix)]
     let own = {
         use std::os::unix::fs::MetadataExt;
-        meta.uid() == rustix::process::geteuid().as_raw() && meta.mode() & 0o022 == 0
+        let user = rustix::process::geteuid().as_raw();
+        (meta.uid() == user || meta.uid() == 0) && meta.mode() & 0o022 == 0
     };
     #[cfg(windows)]
     let own = true;
     Ok(meta.is_dir() && own)
+}
+
+/// Creates `directory` with `mode` if it is missing, and makes sure it is this process's own
+/// folder and no one else controls it.
+#[cfg(any(feature = "update", feature = "router"))]
+pub fn own_directory(directory: &Path, mode: u32) -> io::Result<()> {
+    let refused = || {
+        io::Error::other(format!(
+            "{} is not a private directory of this user",
+            directory.display()
+        ))
+    };
+    // An existing link or file at the name makes the creation fail.
+    create_directory(directory, mode).map_err(|error| {
+        if fs::symlink_metadata(directory).is_ok_and(|meta| !meta.is_dir()) {
+            refused()
+        } else {
+            io::Error::new(error.kind(), format!("{}: {error}", directory.display()))
+        }
+    })?;
+    if !is_trusted(directory)? {
+        return Err(refused());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if fs::symlink_metadata(directory)?.uid() != rustix::process::geteuid().as_raw() {
+            return Err(refused());
+        }
+    }
+    Ok(())
 }

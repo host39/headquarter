@@ -15,7 +15,7 @@ start_service() {
 	local spool
 
 	config_load headquarter-agent
-	config_get spool agent spool /tmp/headquarter-agent
+	config_get spool agent spool /var/run/headquarter-agent/spool
 	[ -s "$spool/request.json" ] || return 0
 
 	procd_open_instance

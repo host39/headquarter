@@ -42,7 +42,8 @@ struct Places {
 
 /// - Linux: `/etc` and `/var/lib`.
 /// - OpenWrt: the state is in `/etc/headquarter-agent`, since `/var` is in RAM and only `/etc`
-///   survives a reboot (and, through `keep.d`, a sysupgrade). Updates are in RAM: flash is small.
+///   survives a reboot (and, through `keep.d`, a sysupgrade). Updates are in RAM, below `/var/run`,
+///   which only root can create entries in: flash is small.
 /// - Android: the app's private storage. No backup or device-to-device transfer copies its
 ///   `noBackupFilesDir`, where the state is (ADR-013).
 #[cfg(not(windows))]
@@ -51,8 +52,8 @@ fn places() -> Places {
         Platform::OpenWrt => [
             "/etc/config/headquarter-agent",
             "/etc/headquarter-agent",
-            "/tmp/headquarter-agent",
-            "/tmp/headquarter-agent-update",
+            "/var/run/headquarter-agent/spool",
+            "/var/run/headquarter-agent/update",
         ],
         Platform::Android => [
             "/data/data/com.host39.headquarter/files/config.json",

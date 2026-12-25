@@ -30,11 +30,13 @@ use headquarter_protocol::{Action, CapabilityId, DnsServers, HostChange, Network
 
 use crate::modules::Actuator;
 use crate::modules::router::{routes_v4, routes_v6};
-use crate::process;
 use crate::uci::{self, Section};
+use crate::{private, process};
 
 /// The agent's own uci save directory.
-const SAVE: &str = "tmp/.uci-headquarter-agent";
+/// Below `/var/run`, which root makes at boot, so no other account can put anything there first.
+const RUN: &str = "var/run/headquarter-agent";
+const SAVE: &str = "var/run/headquarter-agent/uci";
 /// uci's shared save directory, where `uci set` without `commit` leaves its edits.
 const SHARED: &str = "tmp/.uci";
 /// How long a route may take to show in the kernel's table after netifd's reload.
@@ -116,7 +118,9 @@ impl Changes {
     fn uci(&mut self, arguments: &[&str]) -> Result<String, String> {
         let config = self.path("etc/config");
         let save = self.path(SAVE);
-        fs::create_dir_all(&save).map_err(|error| format!("{SAVE}: {error}"))?;
+        for directory in [&self.path(RUN), &save] {
+            private::own_directory(directory, 0o700).map_err(|error| error.to_string())?;
+        }
         let (Some(config), Some(save)) = (config.to_str(), save.to_str()) else {
             return Err("the uci paths are not text".to_owned());
         };
@@ -882,7 +886,7 @@ config route
             .iter()
             .map(|call| {
                 call.replace(
-                    "uci -q -c /etc/config -t /tmp/.uci-headquarter-agent ",
+                    "uci -q -c /etc/config -t /var/run/headquarter-agent/uci ",
                     "uci ",
                 )
             })
@@ -984,6 +988,31 @@ config route
             fs::read_to_string(root.join("etc/config/dhcp")).expect("dhcp"),
             before
         );
+    }
+
+    #[test]
+    fn refuses_a_save_directory_another_could_control() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        for name in ["writable", "link", "pipe"] {
+            let (root, seen, _, mut hosts, _) = machine(name);
+            fs::create_dir_all(root.join("var/run")).expect("run");
+            let taken = root.join(RUN);
+            match name {
+                "writable" => {
+                    fs::create_dir(&taken).expect("created");
+                    fs::set_permissions(&taken, fs::Permissions::from_mode(0o777)).expect("mode");
+                }
+                "link" => symlink(root.join("etc"), &taken).expect("link"),
+                _ => {
+                    let made = std::process::Command::new("mkfifo").arg(&taken).status();
+                    assert!(made.is_ok_and(|status| status.success()));
+                }
+            }
+            let result = hosts.apply(&host("tv.lan", "192.168.8.40"));
+            assert!(result.is_err_and(|reason| reason.ends_with("directory of this user")));
+            assert!(seen.borrow().calls.is_empty());
+        }
     }
 
     #[test]
