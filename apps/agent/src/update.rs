@@ -366,7 +366,15 @@ impl Installer for System {
             Install::Deb { .. } => process::run("dpkg", &["-i", path], INSTALL_TIMEOUT)?,
             // The package's signature is checked against /etc/apk/keys as well.
             Install::Apk { .. } => {
-                process::run("apk", &["add", "--no-network", path], INSTALL_TIMEOUT)?
+                process::run("apk", &["add", "--no-network", path], INSTALL_TIMEOUT)?;
+                // Installing a file pins the world to exactly this package, so `apk upgrade`
+                // would pass over later releases. Adding the name replaces the pin. The release
+                // is installed either way, so a failure here does not roll it back.
+                let name = ["add", "--no-network", "headquarter-agent"];
+                process::run("apk", &name, INSTALL_TIMEOUT).unwrap_or_else(|error| {
+                    tracing::warn!(error, "agent.update.apk_pinned");
+                    String::new()
+                })
             }
             // The package's own scripts restart the agent and leave the updater running.
             Install::Pkg { .. } => process::run(

@@ -4,18 +4,20 @@
 # started before enrollment, the agent reading the UCI config and reporting the router fields,
 # the host entry, DNS and route changes through the real uci (#30), tailnet.refresh through a
 # stand-in ZTNET command, an upgrade that keeps a changed config, and a removal that keeps the
-# config and identity.
+# config and identity. With the same package in a newer version, also that `apk upgrade` takes it
+# from a feed after an installation from a file.
 # Prints the installed size and the agent's peak memory while sampling. When run as root on a
 # kernel with WireGuard and `wg` installed, it also reads the peers of a throwaway WireGuard
 # interface over generic netlink, from the OpenWrt container on the host's network.
 #
-#   scripts/agent-openwrt-check.sh <x86_64 or mips_24kc .apk>
+#   scripts/agent-openwrt-check.sh <x86_64 or mips_24kc .apk> <newer version of it>
 #
 # mips_24kc (big-endian MIPS, the ath79 routers) runs under qemu-user through binfmt_misc: install
 # qemu-user-static, or qemu-user with binfmt support, first.
 set -euo pipefail
 
 package=${1-}
+newer=${2-}
 # openwrt/rootfs:<arch>-openwrt-25.12
 case "$package" in
   *_x86_64.apk)
@@ -26,11 +28,27 @@ case "$package" in
     ;;
   *) image= ;;
 esac
-if [[ ! -f "$package" || -z "$image" ]]; then
-  echo "Usage: $0 <headquarter-agent_<version>_<x86_64|mips_24kc>.apk>" >&2
+if [[ ! -f "$package" || ! -f "$newer" || -z "$image" ]]; then
+  echo "Usage: $0 <headquarter-agent_<version>_<x86_64|mips_24kc>.apk> <newer version>" >&2
   exit 2
 fi
 package=$(realpath "$package")
+newer=$(realpath "$newer")
+
+# A local feed holding the newer version. OpenWrt's apk has no mkndx, so Alpine's writes it.
+feed=$(mktemp -d)
+trap 'rm -rf -- "$feed"' EXIT
+chmod 0755 "$feed"
+version=$(sed -E 's/^headquarter-agent_(.*)_(x86_64|mips_24kc)\.apk$/\1/' <<< "$(basename "$newer")")
+case "$package" in
+  *_x86_64.apk) arch=x86_64 ;;
+  *) arch=mips_24kc ;;
+esac
+install -m 0644 "$newer" "$feed/headquarter-agent-$version-r1.apk"
+docker run --rm --network none -v "$feed:/feed" -e "ARCH=$arch" -e "OWNER=$(id -u):$(id -g)" \
+  alpine@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 \
+  sh -c 'apk mkndx --allow-untrusted --arch "$ARCH" -o /feed/packages.adb /feed/*.apk &&
+    chown "$OWNER" /feed/packages.adb' > /dev/null
 
 docker run --rm --network none -v "$package:/tmp/agent.apk:ro" "$image" sh -euc '
   fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -145,9 +163,23 @@ STUB
   echo "OpenWrt package checks passed"
 '
 
+# Installed from a file as the guide and the updater do it, then a newer version in the feed.
+docker run --rm --network none -v "$package:/tmp/agent.apk:ro" -v "$feed:/tmp/feed:ro" \
+  -e "NEWER=$version" "$image" sh -euc '
+    mkdir -p /var/lock /var/run
+    rm -f /etc/apk/repositories.d/*
+    apk add --allow-untrusted --no-network /tmp/agent.apk > /dev/null 2>&1
+    apk add --allow-untrusted --no-network headquarter-agent > /dev/null 2>&1
+    echo /tmp/feed/packages.adb > /etc/apk/repositories.d/check.list
+    apk update --allow-untrusted > /dev/null
+    apk upgrade --allow-untrusted > /dev/null 2>&1
+    apk list --installed 2> /dev/null | grep -q "^headquarter-agent-$NEWER-r1 " ||
+      { echo "FAIL: apk upgrade did not take $NEWER from the feed" >&2; exit 1; }
+    echo "apk upgrade takes a newer release from the feed"'
+
 # WireGuard peers through the real kernel: the container shares the host's network namespace.
 if [[ $(id -u) -eq 0 ]] && command -v wg > /dev/null && ip link add hq-check0 type wireguard 2> /dev/null; then
-  trap 'ip link del hq-check0 2> /dev/null || true' EXIT
+  trap 'ip link del hq-check0 2> /dev/null || true; rm -rf -- "$feed"' EXIT
   peer=$(wg genkey | wg pubkey)
   wg set hq-check0 private-key <(wg genkey) peer "$peer" endpoint 192.0.2.7:51820 allowed-ips 10.99.0.2/32
   docker run --rm --network host --cap-drop ALL --cap-add NET_ADMIN -e "PEER=$peer" \
