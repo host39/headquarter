@@ -12,10 +12,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use headquarter_protocol::limits::LINE_BYTES;
+use headquarter_protocol::limits::{LINE_BYTES, TEXT_BYTES};
 use headquarter_protocol::{FieldId, Level, Line, Platform, Policy, Source, logs};
 
 use crate::modules::{Tail, level};
@@ -56,7 +58,7 @@ impl Files {
         let positions = self.patterns.entry(pattern.to_owned()).or_default();
         positions.retain(|path, _| found.contains(path));
         for path in found {
-            let Ok(metadata) = fs::metadata(&path) else {
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
                 continue;
             };
             let (device, inode, size) = (metadata.dev(), metadata.ino(), metadata.size());
@@ -127,6 +129,55 @@ fn expand(pattern: &str) -> BTreeSet<PathBuf> {
         .collect()
 }
 
+/// Opens the regular file that `path` names now. Never waits: not for the writer of a named pipe
+/// and not for the holder of a lease. A link swapped in since [`expand`] looked is refused, in the
+/// last part by the flag and in a folder by asking where the opened file is.
+fn open(path: &Path) -> Option<File> {
+    let flags = rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOFOLLOW;
+    let file = File::options()
+        .read(true)
+        .custom_flags(flags.bits().cast_signed())
+        .open(path)
+        .ok()?;
+    (file.metadata().ok()?.is_file() && place(&file)? == path).then_some(file)
+}
+
+/// Where the opened file is.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn place(file: &File) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
+}
+
+#[cfg(target_vendor = "apple")]
+fn place(file: &File) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let path = rustix::fs::getpath(file).ok()?;
+    Some(std::ffi::OsString::from_vec(path.into_bytes()).into())
+}
+
+/// The path as a line carries it: the hub takes no control characters and at most
+/// [`TEXT_BYTES`], so the middle of a long file name makes way. The pattern still matches what is
+/// left, and reading goes by the real path.
+fn shown(path: &str) -> String {
+    let path: String = path
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                '?'
+            } else {
+                character
+            }
+        })
+        .collect();
+    if path.len() <= TEXT_BYTES {
+        return path;
+    }
+    let name = path.rfind('/').map_or(0, |at| at + 1);
+    let head = path.floor_char_boundary(TEXT_BYTES - 64).max(name);
+    let tail = path.ceil_char_boundary(path.len() - 48).max(head);
+    format!("{}…{}", &path[..head], &path[tail..])
+}
+
 /// Reads the complete lines of `path` from `start`, at most [`READ_BYTES`]; returns the offset
 /// after the last line taken. A line longer than [`LINE_BYTES`] without a newline is taken as it
 /// is, so one endless line cannot stop the file.
@@ -137,12 +188,12 @@ fn read(
     minimum: Level,
     lines: &mut Vec<Line>,
 ) -> Option<u64> {
-    let mut file = File::open(path).ok()?;
+    let mut file = open(path)?;
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
     file.take(READ_BYTES).read_to_end(&mut bytes).ok()?;
     let mut taken = 0;
-    let name = path.to_str()?.to_owned();
+    let name = shown(path.to_str()?);
     let time = now();
     while taken < bytes.len() {
         let rest = &bytes[taken..];
@@ -264,6 +315,32 @@ mod tests {
         files.read(&shared, &mut lines);
         assert_eq!(messages(&lines), ["after rotation"]);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn opens_neither_pipes_nor_links_swapped_in() {
+        let root = directory();
+        let pipe = root.join("pipe.log");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.expect("mkfifo").success());
+        assert!(open(&pipe).is_none());
+        append(&root.join("real.log"), "");
+        std::os::unix::fs::symlink(root.join("real.log"), root.join("link.log")).expect("link");
+        assert!(open(&root.join("link.log")).is_none());
+        std::os::unix::fs::symlink(&root, root.join("folder")).expect("link");
+        assert!(open(&root.join("folder/real.log")).is_none());
+        assert!(open(&root.join("real.log")).is_some());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_name_the_hub_would_refuse_is_shown_so_that_it_still_matches() {
+        let long = format!("/var/log/app/{}.log", "é".repeat(200));
+        for path in [long.as_str(), "/var/log/app/a\nb.log"] {
+            let name = shown(path);
+            assert!(name.len() <= TEXT_BYTES && !name.chars().any(char::is_control));
+            assert!(logs::matches("/var/log/app/*.log", &name), "{name}");
+        }
     }
 
     #[test]

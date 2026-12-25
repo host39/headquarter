@@ -103,24 +103,61 @@ pub trait Tail {
     /// shares, at or above each source's minimum level. A source starts at its end when it is
     /// first shared, or shared again, so nothing written before is sent.
     fn read(&mut self, policy: &Policy, lines: &mut Vec<Line>);
+
+    /// Lines it could not take since the last call, such as entries too long to read.
+    fn skipped(&mut self) -> u64 {
+        0
+    }
 }
 
-/// The level a line names near its start (`ERROR`, `warn`, `[debug]`), for sources without
-/// their own: `None` when it names none.
+/// The level a line names where programs write it, for sources without their own: `level=warn`,
+/// `"level":"warn"`, or a word such as `ERROR`, `[warn]` or `error:` near the start, behind the
+/// time. `None` when it names none there. Words in the rest of the text do not count: anyone who
+/// can have a request logged could otherwise choose its level.
 #[cfg(all(unix, feature = "logs"))]
 pub fn level(message: &str) -> Option<Level> {
-    let start = message.get(..message.len().min(80)).unwrap_or(message);
-    start
-        .split(|character: char| !character.is_ascii_alphabetic())
-        .find_map(|word| match word.to_ascii_uppercase().as_str() {
-            "FATAL" | "PANIC" | "CRIT" | "CRITICAL" | "ERR" | "ERROR" | "EMERG" | "ALERT" => {
-                Some(Level::Error)
-            }
-            "WARN" | "WARNING" => Some(Level::Warning),
-            "INFO" | "NOTICE" => Some(Level::Info),
-            "DEBUG" | "TRACE" => Some(Level::Debug),
-            _ => None,
-        })
+    let start = &message[..message.floor_char_boundary(160)];
+    if start.starts_with('{') {
+        let value = start.split_once("\"level\":\"")?.1;
+        return named(value.split('"').next()?);
+    }
+    let mut words = 0;
+    for token in start.split_whitespace().take(8) {
+        if let Some(value) = token.strip_prefix("level=") {
+            return named(value.trim_matches('"'));
+        }
+        // What follows a quote is text somebody else may have chosen.
+        if token.contains(['"', '\'']) {
+            break;
+        }
+        let word = token.trim_matches(|character: char| !character.is_ascii_alphanumeric());
+        // A module in front, as in `[core:error]`.
+        let word = word.rsplit(':').next().unwrap_or(word);
+        let marked = token.starts_with(['[', '<', '('])
+            || token.ends_with([':', ']', '>', ')', '|'])
+            || word.chars().all(|character| character.is_ascii_uppercase());
+        let first = words == 0 && !token.contains(|character: char| character.is_ascii_digit());
+        if let Some(level) = named(word).filter(|_| marked || first) {
+            return Some(level);
+        }
+        if !token.contains(|character: char| character.is_ascii_digit()) {
+            words += 1;
+        }
+    }
+    None
+}
+
+#[cfg(all(unix, feature = "logs"))]
+fn named(word: &str) -> Option<Level> {
+    match word.to_ascii_uppercase().as_str() {
+        "FATAL" | "PANIC" | "CRIT" | "CRITICAL" | "ERR" | "ERROR" | "EMERG" | "ALERT" => {
+            Some(Level::Error)
+        }
+        "WARN" | "WARNING" => Some(Level::Warning),
+        "INFO" | "NOTICE" => Some(Level::Info),
+        "DEBUG" | "TRACE" => Some(Level::Debug),
+        _ => None,
+    }
 }
 
 /// Carries out one write capability.
@@ -276,6 +313,11 @@ impl Modules {
 
     /// New log lines of the sources `policy` (the effective policy) shares, at or above their
     /// minimum levels; nothing else, whatever a tail adds.
+    /// Lines the tails could not take since the last call.
+    pub fn skipped(&mut self) -> u64 {
+        self.tails.iter_mut().map(|tail| tail.skipped()).sum()
+    }
+
     pub fn read(&mut self, policy: &Policy) -> Vec<Line> {
         let mut lines = Vec::new();
         for tail in &mut self.tails {
@@ -514,5 +556,33 @@ mod tests {
                 .permit(&Policy::default(), action.capability())
                 .is_err()
         );
+    }
+}
+
+#[cfg(all(test, unix, feature = "logs"))]
+mod level_tests {
+    use super::*;
+
+    #[test]
+    fn a_level_counts_only_where_programs_write_it() {
+        for (line, expected) in [
+            ("ERROR upstream", Some(Level::Error)),
+            ("2026/12/19 10:00:00 [warn] 1#1: slow", Some(Level::Warning)),
+            ("2026-12-19T10:00:00Z level=debug msg=x", Some(Level::Debug)),
+            (r#"{"time":1,"level":"error"}"#, Some(Level::Error)),
+            ("[Fri Dec 19] [core:error] failed", Some(Level::Error)),
+            (
+                "Dec 19 10:00:00 nas app: WARNING full",
+                Some(Level::Warning),
+            ),
+            (
+                r#"10.0.0.9 - - [19/Dec/2026] "GET /admin?debug HTTP/1.1" 200"#,
+                None,
+            ),
+            ("GET /admin?debug 200", None),
+            ("user asked to trace the parcel", None),
+        ] {
+            assert_eq!(level(line), expected, "{line}");
+        }
     }
 }

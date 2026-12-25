@@ -16,6 +16,18 @@ use crate::modules::Tail;
 use crate::process;
 use crate::system::{clean, now};
 
+/// The fields read of an entry; the cursor and the time always come with it.
+const FIELDS: &str = "MESSAGE,PRIORITY,SYSLOG_IDENTIFIER,_COMM,_PID,_SYSTEMD_UNIT";
+
+/// Most bytes of one entry. A longer one is skipped and counted.
+const ENTRY_BYTES: usize = 64 * 1024;
+
+/// Most bytes of one read; the next one goes on behind it.
+const READ_BYTES: usize = 8 * 1024 * 1024;
+
+/// When a full read ends this far in the past, the agent jumps to the present.
+const BEHIND: u64 = 5 * 60 * 1000;
+
 /// Where `journalctl` is looked for under the root.
 const PROGRAMS: &[&str] = &["usr/bin/journalctl", "bin/journalctl"];
 
@@ -31,6 +43,10 @@ enum Position {
 pub struct Journal {
     program: Option<PathBuf>,
     position: Option<Position>,
+    skipped: u64,
+    /// The time of the newest entry of the running read.
+    newest: Option<u64>,
+    /// The last read failed, perhaps on a huge entry: the next goes without long fields.
     failing: bool,
 }
 
@@ -48,6 +64,8 @@ impl Journal {
         Self {
             program,
             position: None,
+            skipped: 0,
+            newest: None,
             failing: false,
         }
     }
@@ -63,68 +81,168 @@ impl Journal {
             Some(Position::Since(seconds)) => format!("--since=@{seconds}"),
             Some(Position::After(cursor)) => format!("--after-cursor={cursor}"),
         };
-        Some(vec![
+        let mut arguments = vec![
             "--output=json".to_owned(),
+            format!("--output-fields={FIELDS}"),
             "--no-pager".to_owned(),
             "--quiet".to_owned(),
             format!("--priority=0..{}", minimum.priority()),
             format!("--lines={LOG_LINES}"),
             position,
-        ])
+        ];
+        // Long fields are printed too, not `null`. `journalctl` then holds the whole entry in
+        // memory, so after a failure one read goes without them and passes a huge entry.
+        if !self.failing {
+            arguments.push("--all".to_owned());
+        }
+        Some(arguments)
     }
 
-    /// Lines of `journalctl`'s JSON output, oldest first; moves the position past the last entry.
-    fn parse(&mut self, output: &str, lines: &mut Vec<Line>) {
-        for entry in output.lines() {
-            let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(entry) else {
-                continue;
-            };
-            if let Some(cursor) = entry.get("__CURSOR").and_then(Value::as_str) {
-                self.position = Some(Position::After(cursor.to_owned()));
-            }
-            let text = |key: &str| entry.get(key).and_then(Value::as_str).and_then(clean);
-            let Some(message) = entry.get("MESSAGE").and_then(message) else {
-                continue;
-            };
-            let message = Line::clean(&message);
-            if message.is_empty() {
-                continue;
-            }
-            let time = text("__REALTIME_TIMESTAMP")
-                .and_then(|micros| micros.parse::<u64>().ok())
-                .map_or_else(now, |micros| micros / 1000);
-            let level = text("PRIORITY")
-                .and_then(|priority| priority.parse::<u8>().ok())
-                .map_or(Level::Info, Level::syslog);
-            let unit = text("_SYSTEMD_UNIT");
-            let name = text("SYSLOG_IDENTIFIER")
-                .or_else(|| text("_COMM"))
-                .or_else(|| unit.clone())
-                .unwrap_or_else(|| "journal".to_owned());
-            let mut extra = std::collections::BTreeMap::new();
-            if let Some(pid) = text("_PID") {
-                extra.insert("pid".to_owned(), pid);
-            }
-            if let Some(unit) = unit {
-                extra.insert("unit".to_owned(), unit);
-            }
+    /// One line of `journalctl`'s JSON output; moves the position past its entry.
+    fn entry(&mut self, entry: &[u8], lines: &mut Vec<Line>) {
+        let Ok(Value::Object(entry)) = serde_json::from_slice::<Value>(entry) else {
+            return;
+        };
+        if let Some(cursor) = entry.get("__CURSOR").and_then(Value::as_str) {
+            self.position = Some(Position::After(cursor.to_owned()));
+        }
+        // A field an entry holds twice comes as a list; the first one counts.
+        let text = |key: &str| {
+            let value = entry.get(key)?;
+            let first = value.as_array().and_then(|values| values.first());
+            first.unwrap_or(value).as_str().and_then(clean)
+        };
+        self.newest = text("__REALTIME_TIMESTAMP")
+            .and_then(|micros| micros.parse::<u64>().ok())
+            .map(|micros| micros / 1000);
+        // `null` stands for a field too long to print.
+        let unprinted = entry.get("MESSAGE").is_some_and(Value::is_null);
+        self.skipped += u64::from(unprinted);
+        let Some(message) = entry.get("MESSAGE").and_then(message) else {
+            return;
+        };
+        let message = Line::clean(&message);
+        if message.is_empty() {
+            return;
+        }
+        let time = text("__REALTIME_TIMESTAMP")
+            .and_then(|micros| micros.parse::<u64>().ok())
+            .map_or_else(now, |micros| micros / 1000);
+        let level = text("PRIORITY")
+            .and_then(|priority| priority.parse::<u8>().ok())
+            .map_or(Level::Info, Level::syslog);
+        let unit = text("_SYSTEMD_UNIT");
+        let name = text("SYSLOG_IDENTIFIER")
+            .or_else(|| text("_COMM"))
+            .or_else(|| unit.clone())
+            .unwrap_or_else(|| "journal".to_owned());
+        let mut extra = std::collections::BTreeMap::new();
+        if let Some(pid) = text("_PID") {
+            extra.insert("pid".to_owned(), pid);
+        }
+        if let Some(unit) = unit {
+            extra.insert("unit".to_owned(), unit);
+        }
+        lines.push(Line {
+            time,
+            level,
+            source: Source::Journal,
+            name,
+            path: None,
+            message,
+            extra,
+        });
+    }
+
+    /// Looks for the cursor of an entry too long to read, anywhere in it, as `journalctl`
+    /// prints the fields in any order. Keeps only the end of `part` for the next look.
+    fn pass(&mut self, part: &mut Vec<u8>, found: &mut bool) {
+        const NAME: &[u8] = b"\"__CURSOR\":\"";
+        if !*found
+            && let Some(at) = part.windows(NAME.len()).position(|window| window == NAME)
+            && let rest = &part[at + NAME.len()..]
+            && let Some(end) = rest.iter().position(|byte| *byte == b'"')
+        {
+            let cursor = String::from_utf8_lossy(&rest[..end]).into_owned();
+            self.position = Some(Position::After(cursor));
+            *found = true;
+        }
+        part.drain(..part.len().saturating_sub(512));
+    }
+
+    /// Reads what `program` prints, entry by entry, so entries taken before a failure or the
+    /// size limit are not read again.
+    fn run(
+        &mut self,
+        program: &str,
+        arguments: &[&str],
+        lines: &mut Vec<Line>,
+    ) -> Result<(), String> {
+        let mut entry = Vec::new();
+        let (mut long, mut found) = (false, false);
+        let mut entries = 0;
+        self.newest = None;
+        let end = process::stream(
+            program,
+            arguments,
+            process::TIMEOUT,
+            READ_BYTES,
+            &mut |bytes| {
+                for piece in bytes.split_inclusive(|byte| *byte == b'\n') {
+                    let ends = piece.ends_with(b"\n");
+                    entry.extend_from_slice(piece);
+                    if !long && entry.len() > ENTRY_BYTES {
+                        (long, found) = (true, false);
+                        self.skipped += 1;
+                        entries += 1;
+                    }
+                    if long {
+                        self.pass(&mut entry, &mut found);
+                    }
+                    if ends {
+                        if !long {
+                            self.entry(&entry, lines);
+                            entries += 1;
+                        } else if !found {
+                            self.position = Some(Position::Since(now() / 1000));
+                        }
+                        entry.clear();
+                        long = false;
+                    }
+                }
+            },
+        )?;
+        // A full read that is still far back, or gives no time at all, would fall further
+        // behind each time.
+        let full = end == process::End::Full || entries >= LOG_LINES;
+        if full && self.newest.is_none_or(|time| time + BEHIND < now()) {
+            self.position = Some(Position::Since(now() / 1000));
+            self.skipped += 1;
             lines.push(Line {
-                time,
-                level,
+                time: now(),
+                level: Level::Error,
                 source: Source::Journal,
-                name,
+                name: "headquarter-agent".to_owned(),
                 path: None,
-                message,
-                extra,
+                message: "The journal ran ahead of the agent: the entries from here to now \
+                          were not read."
+                    .to_owned(),
+                extra: std::collections::BTreeMap::new(),
             });
         }
+        Ok(())
     }
 }
 
-/// A journal message: text, or bytes as an array of numbers when it is not valid UTF-8.
+/// A journal message: text, bytes as an array of numbers when it is not valid UTF-8, or a list
+/// of texts when the entry holds the field more than once.
 fn message(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
+        Value::Array(parts) if parts.iter().any(|part| !part.is_number()) => {
+            let parts: Vec<String> = parts.iter().filter_map(message).collect();
+            Some(parts.join(" "))
+        }
         Value::Array(bytes) => {
             let bytes: Vec<u8> = bytes
                 .iter()
@@ -149,6 +267,10 @@ impl Tail for Journal {
         }
     }
 
+    fn skipped(&mut self) -> u64 {
+        std::mem::take(&mut self.skipped)
+    }
+
     fn read(&mut self, policy: &Policy, lines: &mut Vec<Line>) {
         if !policy.fields.contains(&FieldId::Journal) {
             self.position = None;
@@ -161,11 +283,8 @@ impl Tail for Journal {
             return;
         };
         let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-        match process::run(&program.to_string_lossy(), &arguments, process::TIMEOUT) {
-            Ok(output) => {
-                self.failing = false;
-                self.parse(&output, lines);
-            }
+        match self.run(&program.to_string_lossy(), &arguments, lines) {
+            Ok(()) => self.failing = false,
             Err(error) => {
                 if !self.failing {
                     tracing::warn!(error = %error, "agent.logs.journal-unreadable");
@@ -255,6 +374,47 @@ mod tests {
         let mut again = Vec::new();
         journal.read(&shared(Level::Info), &mut again);
         assert!(again.is_empty());
+    }
+
+    #[test]
+    fn a_large_or_doubled_field_does_not_cost_the_lines_around_it() {
+        let large = format!(
+            "{{\"__CURSOR\":\"s=2\",\"MESSAGE\":\"{}\"}}\n",
+            "x".repeat(4 * ENTRY_BYTES)
+        );
+        let program = fake(&format!(
+            "{}\n{large}{}\n",
+            r#"{"__CURSOR":"s=1","MESSAGE":"before"}"#,
+            r#"{"__CURSOR":"s=3","SYSLOG_IDENTIFIER":["app","two"],"MESSAGE":["a","b"]}"#,
+        ));
+        let mut journal = Journal::new(Some(program));
+        let mut lines = Vec::new();
+        journal.read(&shared(Level::Debug), &mut lines);
+        journal.read(&shared(Level::Debug), &mut lines);
+        let read: Vec<_> = lines
+            .iter()
+            .map(|line| (line.name.as_str(), line.message.as_str()))
+            .collect();
+        assert_eq!(read, [("journal", "before"), ("app", "a b")]);
+        assert_eq!((journal.skipped(), journal.skipped()), (1, 0));
+    }
+
+    #[test]
+    fn jumps_ahead_when_far_behind() {
+        let entries: String = (0..LOG_LINES)
+            .map(|at| {
+                format!(
+                    "{{\"__CURSOR\":\"s={at}\",\"__REALTIME_TIMESTAMP\":\"1\",\"MESSAGE\":\"m\"}}\n"
+                )
+            })
+            .collect();
+        let mut journal = Journal::new(Some(fake(&entries)));
+        let mut lines = Vec::new();
+        journal.read(&shared(Level::Info), &mut lines);
+        journal.read(&shared(Level::Info), &mut lines);
+        assert_eq!(lines.len(), LOG_LINES + 1);
+        assert!(lines[LOG_LINES].message.contains("ran ahead"));
+        assert!(matches!(journal.position, Some(Position::Since(_))));
     }
 
     #[test]
