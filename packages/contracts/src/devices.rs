@@ -158,6 +158,17 @@ pub struct DeviceDto {
     pub details: Option<DeviceDetailsDto>,
 }
 
+/// One upkeep job since the server started (`/api/v1/jobs`).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct JobDto {
+    pub job: String,
+    pub last_succeeded_at: Option<String>,
+    /// Runs that failed since the last one that succeeded.
+    pub failures: u32,
+}
+
 /// The hub's device listener key and its rotation (`/api/v1/hub-key`).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]

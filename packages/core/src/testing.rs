@@ -258,6 +258,8 @@ struct LogsState {
     tasks: Vec<(String, LogFilter)>,
     started: Vec<LogFilter>,
     size: u64,
+    /// The next deletion fails to start.
+    failing: bool,
 }
 
 impl MemoryLogs {
@@ -299,6 +301,11 @@ impl MemoryLogs {
     /// Every deletion started so far, oldest first.
     pub fn deletions(&self) -> Vec<LogFilter> {
         self.state().started.clone()
+    }
+
+    /// Makes the next deletion fail to start.
+    pub fn fail_delete(&self) {
+        self.state().failing = true;
     }
 
     pub fn set_size(&self, size: u64) {
@@ -358,6 +365,9 @@ impl LogStore for MemoryLogs {
 
     async fn delete(&self, filter: &LogFilter) -> DomainResult<String> {
         let mut state = self.state();
+        if std::mem::take(&mut state.failing) {
+            return Err(DomainError::internal("memory.delete", "failing"));
+        }
         let task = Uuid::now_v7().to_string();
         state.tasks.push((task.clone(), filter.clone()));
         state.started.push(filter.clone());

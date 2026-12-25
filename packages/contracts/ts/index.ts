@@ -42,6 +42,7 @@ import type { HistoryRange } from "@contracts/generated/HistoryRange";
 import type { HistorySeriesDto } from "@contracts/generated/HistorySeriesDto";
 import type { HubKeyDto } from "@contracts/generated/HubKeyDto";
 import type { HubLogsDto } from "@contracts/generated/HubLogsDto";
+import type { JobDto } from "@contracts/generated/JobDto";
 import type { LogLevel } from "@contracts/generated/LogLevel";
 import type { LogLineDto } from "@contracts/generated/LogLineDto";
 import type { LogSettingsDto } from "@contracts/generated/LogSettingsDto";
@@ -109,6 +110,7 @@ export type { HistoryRange } from "@contracts/generated/HistoryRange";
 export type { HistorySeriesDto } from "@contracts/generated/HistorySeriesDto";
 export type { HubKeyDto } from "@contracts/generated/HubKeyDto";
 export type { HubLogsDto } from "@contracts/generated/HubLogsDto";
+export type { JobDto } from "@contracts/generated/JobDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
 export type { LogLevel } from "@contracts/generated/LogLevel";
 export type { LogLineDto } from "@contracts/generated/LogLineDto";
@@ -262,6 +264,12 @@ export const hubKeySchema = z.object({
   behind: z.array(z.uuid()),
   announced: z.boolean(),
 }) satisfies z.ZodType<HubKeyDto>;
+
+export const jobSchema = z.object({
+  job: z.string(),
+  lastSucceededAt: z.iso.datetime({ offset: true }).nullable(),
+  failures: z.number(),
+}) satisfies z.ZodType<JobDto>;
 
 export const releasePackageSchema = z.enum([
   "tarball",

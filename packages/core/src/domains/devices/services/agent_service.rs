@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use headquarter_protocol::{
-    Capabilities, CapabilityId, Command as Wire, DevicePolicy, Enrolled, FieldId, KeyHash,
+    Capabilities, CapabilityId, Command as Wire, DevicePolicy, Enrolled, FieldId, Invalid, KeyHash,
     PollAnswer, Report, Results, Rotate, Sample, Settings,
 };
 use jiff::Timestamp;
@@ -236,8 +236,15 @@ impl AgentService {
     /// Checks a report and returns the values the owner shares. A field outside the device
     /// policy means the agent broke its own ceiling, so the whole report is refused. A field the
     /// owner stopped sharing is dropped, since the agent may not have fetched that change yet.
-    pub fn report(&self, device: &Device, report: Report) -> DomainResult<Vec<Sample>> {
+    pub fn report(&self, device: &Device, mut report: Report) -> DomainResult<Vec<Sample>> {
         active(device)?;
+        // A number out of range is dropped and the rest is kept: the agent deletes a report the
+        // hub refuses.
+        for sample in &mut report.samples {
+            sample
+                .values
+                .retain(|field, value| !matches!(value.check(*field), Err(Invalid::Range(_))));
+        }
         report
             .validate()
             .map_err(|error| DomainError::validation(error.to_string()))?;
@@ -648,6 +655,18 @@ mod tests {
         assert_eq!(
             samples[0].values.keys().copied().collect::<Vec<_>>(),
             [FieldId::Cpu]
+        );
+        // A number out of range is dropped and the rest is kept.
+        let mut odd = report(&[FieldId::Cpu]);
+        odd.samples[0]
+            .values
+            .insert(FieldId::Cpu, Value::Number(1e200));
+        assert!(
+            setup
+                .agent
+                .report(&device, odd)
+                .expect("accepted")
+                .is_empty()
         );
         // A sample left with no shared value is dropped.
         let none = setup

@@ -8,6 +8,7 @@ import {
   enrollmentTokenSchema,
   type HistoryRange,
   hubKeySchema,
+  jobSchema,
   listResponseSchema,
   releaseSchema,
   sharingSchema,
@@ -17,6 +18,7 @@ import {
   type UpdateSharingRequest,
 } from "@headquarter/contracts";
 import { apiFetch, send, withQuery } from "@web/api/client";
+import { z } from "zod";
 
 const PAGE = 100;
 
@@ -31,6 +33,7 @@ const token = detailsResponseSchema(createdEnrollmentTokenSchema);
 const tokens = listResponseSchema(enrollmentTokenSchema);
 const hubKey = detailsResponseSchema(hubKeySchema);
 const releases = listResponseSchema(releaseSchema);
+const jobs = detailsResponseSchema(z.array(jobSchema));
 
 const at = (id: string) => `/api/v1/devices/${id}`;
 
@@ -118,6 +121,10 @@ export async function cancelToken(id: string): Promise<void> {
 
 export async function fetchReleases() {
   return (await apiFetch("/api/v1/releases", releases)).items;
+}
+
+export async function fetchJobs() {
+  return (await apiFetch("/api/v1/jobs", jobs)).data;
 }
 
 export async function fetchHubKey() {

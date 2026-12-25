@@ -25,6 +25,7 @@ use crate::config::AppConfig;
 use crate::helpers::accounts::AuthAccounts;
 use crate::helpers::apps::{self, Seen};
 use crate::helpers::hub_keys::HubKeyFiles;
+use crate::helpers::jobs::Jobs;
 use crate::helpers::listener;
 use crate::helpers::polls::Polls;
 use crate::{AppDependencies, create_app, create_device_app};
@@ -42,6 +43,7 @@ pub struct ApiContext {
     pub logs: LogService,
     pub commands: CommandService,
     pub apps: AppService,
+    pub jobs: Arc<Jobs>,
     /// The apps file and what its first read found, for the watcher.
     pub apps_file: Option<(PathBuf, Seen)>,
 }
@@ -149,6 +151,7 @@ impl ApiContext {
         let (apps, apps_file) = apps::open(repository.clone(), config.apps_file.as_deref()).await;
         let containers = ContainerService::new(apps.clone(), repository, readings, logs.clone());
         let polls = Arc::new(Polls::default());
+        let jobs = Arc::new(Jobs::default());
         let app = create_app(AppDependencies {
             config: config.clone(),
             db: db.clone(),
@@ -161,6 +164,7 @@ impl ApiContext {
             apps: apps.clone(),
             containers,
             polls: polls.clone(),
+            jobs: jobs.clone(),
         });
         let device_app = create_device_app(
             agent,
@@ -185,6 +189,7 @@ impl ApiContext {
             commands,
             apps,
             apps_file,
+            jobs,
         })
     }
 }
@@ -225,18 +230,26 @@ pub async fn import_release(directory: &Path) -> Result<(String, usize), BoxErro
 /// The telemetry storage jobs of ADR-011 while the server runs: every 5 minutes the next days'
 /// sample partitions and the rollups of hours that received samples; every hour the raw samples
 /// past 48 hours and the rollups past each field's history.
-pub async fn telemetry(telemetry: TelemetryService) {
+pub async fn telemetry(telemetry: TelemetryService, jobs: Arc<Jobs>) {
     let mut every = tokio::time::interval(Duration::from_secs(5 * 60));
     let mut runs: u32 = 0;
     loop {
         every.tick().await;
-        match tokio::time::timeout(Duration::from_secs(120), telemetry.roll_up()).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => tracing::warn!(error = %error, "api.telemetry.roll-up.failed"),
-            Err(_) => tracing::warn!("api.telemetry.roll-up.timeout"),
-        }
+        let succeeded =
+            match tokio::time::timeout(Duration::from_secs(120), telemetry.roll_up()).await {
+                Ok(Ok(_)) => true,
+                Ok(Err(error)) => {
+                    tracing::warn!(error = %error, "api.telemetry.roll-up.failed");
+                    false
+                }
+                Err(_) => {
+                    tracing::warn!("api.telemetry.roll-up.timeout");
+                    false
+                }
+            };
+        jobs.record("history-roll-up", succeeded);
         if runs.is_multiple_of(12) {
-            cleanup("api.telemetry", telemetry.expire()).await;
+            cleanup(&jobs, "history-expiry", telemetry.expire()).await;
         }
         runs = runs.wrapping_add(1);
     }
@@ -245,7 +258,7 @@ pub async fn telemetry(telemetry: TelemetryService) {
 /// The log storage jobs of ADR-011 while the server runs, when logs are on: every 10 minutes the
 /// deletions sharing changes recorded and the size cap (oldest day first), and once a day the
 /// retention of each source, with each app's `keep_days` over its device's (#46).
-pub async fn logs(logs: LogService, apps: AppService) {
+pub async fn logs(logs: LogService, apps: AppService, jobs: Arc<Jobs>) {
     if !logs.enabled() {
         return;
     }
@@ -253,41 +266,52 @@ pub async fn logs(logs: LogService, apps: AppService) {
     let mut runs: u32 = 0;
     loop {
         every.tick().await;
-        cleanup("api.logs.deletions", logs.delete_pending()).await;
+        cleanup(&jobs, "log-deletions", logs.delete_pending()).await;
         if runs.is_multiple_of(6 * 24) {
-            cleanup("api.logs.retention", logs.expire(&apps.retention())).await;
+            cleanup(&jobs, "log-retention", logs.expire(&apps.retention())).await;
         }
-        cleanup("api.logs.cap", logs.cap()).await;
+        cleanup(&jobs, "log-size-cap", logs.cap()).await;
         runs = runs.wrapping_add(1);
     }
 }
 
 /// Ends commands whose time ran out every minute while the server runs: Expired while waiting,
 /// No Result once sent (ADR-010).
-pub async fn commands(commands: CommandService) {
+pub async fn commands(commands: CommandService, jobs: Arc<Jobs>) {
     let mut every = tokio::time::interval(Duration::from_secs(60));
     loop {
         every.tick().await;
-        cleanup("api.commands", commands.expire()).await;
+        cleanup(&jobs, "command-expiry", commands.expire()).await;
     }
 }
 
 /// Deletes expired sessions, stale sign-in failures and expired enrollment tokens every hour
 /// while the server runs.
-pub async fn purge(auth: RsAuth, devices: DeviceService) {
+pub async fn purge(auth: RsAuth, devices: DeviceService, jobs: Arc<Jobs>) {
     let mut hourly = tokio::time::interval(Duration::from_secs(60 * 60));
     loop {
         hourly.tick().await;
-        cleanup("api.sessions", auth.service().purge()).await;
-        cleanup("api.enrollment-tokens", devices.purge()).await;
+        cleanup(&jobs, "session-cleanup", auth.service().purge()).await;
+        cleanup(&jobs, "token-cleanup", devices.purge()).await;
     }
 }
 
-/// Runs one cleanup with a 30 second limit, logging a failure under `area`.
-async fn cleanup<T, E: std::fmt::Display>(area: &str, task: impl Future<Output = Result<T, E>>) {
-    match tokio::time::timeout(Duration::from_secs(30), task).await {
-        Ok(Ok(_)) => {}
-        Ok(Err(error)) => tracing::warn!(area, error = %error, "api.purge.failed"),
-        Err(_) => tracing::warn!(area, "api.purge.timeout"),
-    }
+/// Runs one cleanup with a 30 second limit, logging and recording a failure.
+async fn cleanup<T, E: std::fmt::Display>(
+    jobs: &Jobs,
+    job: &'static str,
+    task: impl Future<Output = Result<T, E>>,
+) {
+    let succeeded = match tokio::time::timeout(Duration::from_secs(30), task).await {
+        Ok(Ok(_)) => true,
+        Ok(Err(error)) => {
+            tracing::warn!(job, error = %error, "api.purge.failed");
+            false
+        }
+        Err(_) => {
+            tracing::warn!(job, "api.purge.timeout");
+            false
+        }
+    };
+    jobs.record(job, succeeded);
 }

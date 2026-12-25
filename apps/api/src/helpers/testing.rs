@@ -153,6 +153,7 @@ pub fn with_services(config: AppConfig, auth: RsAuth, services: Services) -> Rou
         apps: services.apps,
         containers,
         polls: Arc::default(),
+        jobs: Arc::default(),
     })
 }
 

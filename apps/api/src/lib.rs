@@ -24,6 +24,7 @@ use headquarter_middleware::{
 use tokio::sync::Semaphore;
 
 pub use crate::config::{AppConfig, AppState};
+use crate::helpers::jobs::Jobs;
 use crate::helpers::polls::Polls;
 use crate::routes::agent::AgentState;
 
@@ -39,6 +40,7 @@ pub struct AppDependencies {
     pub apps: AppService,
     pub containers: ContainerService,
     pub polls: Arc<Polls>,
+    pub jobs: Arc<Jobs>,
 }
 
 pub fn create_app(dependencies: AppDependencies) -> Router {
@@ -54,6 +56,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         apps,
         containers,
         polls,
+        jobs,
     } = dependencies;
 
     let cors_options = CorsOptions {
@@ -74,6 +77,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         containers,
         streams: Arc::new(Semaphore::new(routes::apps::STREAMS)),
         polls,
+        jobs,
     };
 
     let (router, openapi) = routes::router(&auth).split_for_parts();

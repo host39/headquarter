@@ -13,6 +13,7 @@ pub mod devices;
 pub mod docs;
 pub mod health;
 pub mod hub_key;
+pub mod jobs;
 pub mod logs;
 pub mod releases;
 pub mod telemetry;
@@ -33,6 +34,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .merge(devices::router(auth))
         .merge(commands::router(auth))
         .merge(hub_key::router(auth))
+        .merge(jobs::router(auth))
         .merge(releases::router(auth))
         .merge(telemetry::router(auth))
         .merge(logs::router(auth))

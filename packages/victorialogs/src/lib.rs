@@ -216,14 +216,18 @@ impl LogStore for VictoriaLogs {
 
     async fn delete(&self, filter: &LogFilter) -> DomainResult<String> {
         const KEY: &str = "victorialogs.delete.failed";
-        let path = format!(
-            "/delete/run_task?{}",
-            Serializer::new(String::new())
-                .append_pair("filter", &logsql(filter))
-                .finish()
-        );
+        // In the body: a filter over many devices and paths does not fit in an address.
+        let form = Serializer::new(String::new())
+            .append_pair("filter", &logsql(filter))
+            .finish();
         let body = self
-            .call(Method::POST, &path, "text/plain", Vec::new(), KEY)
+            .call(
+                Method::POST,
+                "/delete/run_task",
+                "application/x-www-form-urlencoded",
+                form.into_bytes(),
+                KEY,
+            )
             .await?;
         let answer: serde_json::Value =
             serde_json::from_slice(&body).map_err(|error| DomainError::internal(KEY, error))?;

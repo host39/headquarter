@@ -6,6 +6,7 @@ import { EnrollmentSection } from "@web/components/Settings/EnrollmentSection";
 import { HistorySection } from "@web/components/Settings/HistorySection";
 import { PeopleSection } from "@web/components/Settings/PeopleSection";
 import { UpdatesSection } from "@web/components/Settings/UpdatesSection";
+import { UpkeepSection } from "@web/components/Settings/UpkeepSection";
 import { useCurrentInView } from "@web/hooks/useCurrentInView";
 import NotFoundPage from "@web/routes/not-found/page";
 import path from "@web/routes/path";
@@ -25,6 +26,7 @@ const SECTIONS: Section[] = [
   },
   { key: "history", name: "History And Retention", Content: HistorySection, administrator: true },
   { key: "updates", name: "Agent Updates", Content: UpdatesSection, administrator: true },
+  { key: "upkeep", name: "Upkeep", Content: UpkeepSection, administrator: true },
   { key: "account", name: "Account", Content: AccountSection },
 ];
 
