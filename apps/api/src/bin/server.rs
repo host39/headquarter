@@ -14,7 +14,7 @@ use headquarter_api::helpers::bootstrap::{self, Accounts, ApiContext, purge};
 use headquarter_api::helpers::listener::{self, DeviceLimits};
 use headquarter_api::helpers::serve::{Limits, serve as serve_app};
 use headquarter_core::BoxError;
-use headquarter_database::operations::migrate;
+use headquarter_database::operations::{migrate, restored};
 use headquarter_logger::Output;
 use rustls::ServerConfig;
 use tokio::net::TcpListener;
@@ -32,6 +32,11 @@ async fn main() -> Result<ExitCode, BoxError> {
         // Prints a new OPAQUE server setup for the secret store; every instance must share it.
         (Some(command), None) if command == "opaque-setup" => {
             writeln!(io::stdout(), "{}", headquarter_middleware::generate_setup())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        // Ends what a restored dump brought back, before agents can connect (docs/deployment-container.md).
+        (Some(command), None) if command == "restored" => {
+            restored().await?;
             Ok(ExitCode::SUCCESS)
         }
         // Imports a downloaded agent release so agents can update through the hub (ADR-012).
@@ -59,11 +64,56 @@ async fn main() -> Result<ExitCode, BoxError> {
             }
         }
         _ => Err(
-            "usage: server [migrate | opaque-setup | release <directory> | admin <username> | \
-             session <username>]"
+            "usage: server [migrate | opaque-setup | release <directory> | restored | \
+             admin <username> | session <username>]"
                 .into(),
         ),
     }
+}
+
+/// Runs [`restored::end`] and tells the operator what is left to check.
+async fn restored() -> Result<(), BoxError> {
+    let Accounts { db, .. } = Accounts::open(Output::Stderr).await?;
+    let report = restored::end(&db, jiff::Timestamp::now()).await;
+    db.close().await;
+    let report = report?;
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "Ended {} sessions and {} access tokens, cancelled {} waiting changes and {} unused \
+         enrollment tokens, and removed {} invitation and password reset links: send new ones \
+         where they are still needed.\n\n\
+         The dump knows nothing of what happened after it was made. Before you open the device \
+         port, check these devices, and revoke any that was revoked, replaced or lost since:\n",
+        report.sessions,
+        report.access_tokens,
+        report.changes,
+        report.enrollment_tokens,
+        report.account_links
+    )?;
+    for device in &report.devices {
+        let last = device
+            .last_activity
+            .map_or_else(|| "never".to_owned(), |time| time.to_jiff().to_string());
+        // Names come from people and agents: no control characters reach the terminal.
+        writeln!(
+            out,
+            "  {} ({}, {}), last Activity entry {last}",
+            printable(&device.name),
+            printable(&device.hostname),
+            device.state
+        )?;
+    }
+    writeln!(
+        out,
+        "\nAlso check what people share, the accounts and their roles, and the hub key. Sharing \
+         that was switched off since the dump is on again."
+    )?;
+    Ok(())
+}
+
+fn printable(text: &str) -> String {
+    text.chars().filter(|char| !char.is_control()).collect()
 }
 
 /// Reads the password from the first line of standard input, so it stays out of shell history

@@ -89,7 +89,7 @@ Deleted rows stay in backups until those backups age out, in PostgreSQL's data f
 
 ### Backups
 
-One `pg_dump` (or a volume snapshot) covers state, history and audit, so their restore is consistent. Operators who want small backups can exclude the raw sample tables with `pg_dump --exclude-table-data`. Logs are a second backup of the VictoriaLogs volume (its snapshot endpoint), and many operators will skip it: a restore without logs loses only logs, and a log restore older than the database can hold lines whose deletion the hub has since recorded, so the hub reruns pending and recorded log deletions after a restore. The deployment guide (#32) carries the commands.
+One `pg_dump` (or a volume snapshot) covers state, history and audit, so their restore is consistent. Operators who want small backups can exclude the raw sample tables with `pg_dump --exclude-table-data`. Logs are a second backup of the VictoriaLogs volume (its snapshot endpoint), and many operators will skip it: a restore without logs loses only logs. A restored log volume can hold lines the hub had deleted: a finished deletion is not kept, so nothing runs it again. The hub's backups therefore leave the log volume out; an operator who does restore it deletes those lines by hand. Deletions still pending in a restored database run again. The deployment guide (#32) carries the commands.
 
 ### SQLite
 
