@@ -16,7 +16,7 @@ Issue #87 asks how the agent runs on Windows 10, Windows 11 and Windows Server. 
 
 ### Shape: One Program That Installs Itself
 
-- **Targets** `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`, built on GitHub's Windows runners with Microsoft's linker and the C runtime inside the program, so it needs no Visual C++ package. The other release settings are those of the Linux builds. 32-bit Windows is left out: Windows 11 has no 32-bit edition. The jobs on those runners are switched off for now (owner, 2026-12-23): they run only while the GitHub repository variable `WINDOWS_AND_MACOS` is `true`, which the owner sets shortly before the first release.
+- **Targets** `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`, built on GitHub's Windows runners with Microsoft's linker and the C runtime inside the program, so it needs no Visual C++ package. The other release settings are those of the Linux builds. 32-bit Windows is left out: Windows 11 has no 32-bit edition. The jobs on those runners are switched off for now (owner, 2026-12-23): they run only while the GitHub repository variable `ENABLE_EXE` is `true`, which the owner sets shortly before the first release.
 - **A release has one bare `.exe` per architecture,** `headquarter-agent-<version>-x64.exe` and `-arm64.exe`, listed in `release.json` as kind `exe`. The program has `install` and `uninstall` commands for an administrator's prompt. An MSI would add a second toolchain and a second place that knows the services, for a program that is a single file.
 - **Program Files holds the program, ProgramData everything else.** `C:\Program Files\headquarter-agent\headquarter-agent.exe`, and `C:\ProgramData\headquarter-agent` with the config, the state, the logs and the update folders.
 

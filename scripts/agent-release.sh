@@ -2,16 +2,16 @@
 # Assembles an agent release (ADR-012) from built binaries: one tarball per ISA (with the
 # systemd unit and install.sh, #13), a .deb for amd64, arm64 and armhf, an OpenWrt .apk for
 # each OpenWrt architecture of each ISA (#14, signed when AGENT_APK_KEY is set), the manifest
-# `release.json` that the release key signs, and SHA256SUMS. With WINDOWS_AND_MACOS=true, Windows
-# gets the bare .exe for x64 and arm64 (#93), which installs itself, and macOS a .pkg for arm64, and
-# with INTEL_MACS=true for x86_64 (#91). Timestamps follow SOURCE_DATE_EPOCH, the time of the
+# `release.json` that the release key signs, and SHA256SUMS. With ENABLE_EXE=true, Windows gets
+# the bare .exe for x64 and arm64 (#93), which installs itself. With ENABLE_DMG=true, macOS gets a
+# .pkg for arm64 and x86_64 (#91). Timestamps follow SOURCE_DATE_EPOCH, the time of the
 # tagged commit by default, so archives can be rebuilt.
 #
 #   scripts/agent-release.sh <version> <binaries> <output>
 #
-# <binaries> holds <target>/headquarter-agent for each of the five Linux targets and
-# with WINDOWS_AND_MACOS=true <target>/headquarter-agent.exe for the two Windows ones; <output> then
-# already holds the .pkg files that scripts/agent-pkg.sh made on a Mac.
+# <binaries> holds <target>/headquarter-agent for each of the five Linux targets and with
+# ENABLE_EXE=true <target>/headquarter-agent.exe for the two Windows ones. With ENABLE_DMG=true,
+# <output> already holds the .pkg files that scripts/agent-pkg.sh made on a Mac.
 set -euo pipefail
 
 version=${1-}
@@ -82,10 +82,11 @@ done
 
 # The architecture names of Windows and macOS downloads, by target.
 rows=()
-if [[ "${WINDOWS_AND_MACOS-}" == true ]]; then
-  rows+=(x86_64-pc-windows-msvc:x86_64:x64:exe aarch64-pc-windows-msvc:aarch64:arm64:exe
-    aarch64-apple-darwin:aarch64:arm64:pkg)
-  [[ "${INTEL_MACS-}" != true ]] || rows+=(x86_64-apple-darwin:x86_64:x86_64:pkg)
+if [[ "${ENABLE_EXE-}" == true ]]; then
+  rows+=(x86_64-pc-windows-msvc:x86_64:x64:exe aarch64-pc-windows-msvc:aarch64:arm64:exe)
+fi
+if [[ "${ENABLE_DMG-}" == true ]]; then
+  rows+=(aarch64-apple-darwin:aarch64:arm64:pkg x86_64-apple-darwin:x86_64:x86_64:pkg)
 fi
 for row in "${rows[@]}"; do
   IFS=: read -r target isa arch kind <<< "$row"
