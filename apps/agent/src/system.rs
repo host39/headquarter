@@ -68,6 +68,30 @@ pub fn clean(text: &str) -> Option<String> {
     Some(text[..end].to_owned())
 }
 
+/// The end of `text` in at most `bytes`, without control characters: the reason of a failure,
+/// which says at its end what became of it.
+pub fn end_of(text: &str, bytes: usize) -> String {
+    let text: String = text
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    let text = text.trim();
+    if text.len() <= bytes {
+        return text.to_owned();
+    }
+    let mut start = text.len() - bytes.saturating_sub("…".len());
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…{}", &text[start..])
+}
+
 /// A share as a percentage with one decimal, held to 0 to 100.
 pub fn percent(share: f64) -> f64 {
     round(share * 100.0).clamp(0.0, 100.0)
@@ -173,6 +197,25 @@ mod tests {
         let long = "é".repeat(200);
         let cut = clean(&long).expect("text");
         assert!(cut.len() <= TEXT_BYTES && cut.chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn keeps_the_end_of_a_long_reason() {
+        let long = format!("{}\nrolled back", "é".repeat(200));
+        let cut = end_of(&long, 64);
+        assert!(cut.len() <= 64 && cut.starts_with('…') && cut.ends_with(" rolled back"));
+        assert_eq!(end_of("short\t", 64), "short");
+        // The hub takes what comes out, however long the reason was.
+        let results = headquarter_protocol::Results {
+            results: vec![headquarter_protocol::CommandResult {
+                id: uuid::Uuid::nil(),
+                outcome: headquarter_protocol::Outcome::Failed {
+                    reason: end_of(&"x\n".repeat(1000), TEXT_BYTES),
+                },
+            }],
+            sent: 1,
+        };
+        assert_eq!(results.validate(), Ok(()));
     }
 
     #[test]

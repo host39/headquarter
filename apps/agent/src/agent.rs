@@ -40,7 +40,7 @@ use crate::http::{Connection, Route, encode};
 use crate::identity::Identity;
 use crate::modules::Modules;
 use crate::store::{BUFFER, KEY, NEXT_KEY, Saved, Store};
-use crate::system::{now, platform, random};
+use crate::system::{end_of, now, platform, random};
 use crate::tls;
 #[cfg(feature = "update")]
 use crate::update;
@@ -549,18 +549,23 @@ impl Agent {
         if self.results.is_empty() {
             return Ok(());
         }
-        let message = Results {
-            results: self.results.clone(),
-            sent: now(),
-        };
-        match self.request(paths::RESULTS, encode(&message), REQUEST_TIMEOUT) {
-            Ok(_) => {}
+        match self.send_these(self.results.clone()) {
+            Ok(()) => self.results.clear(),
+            // One the hub will never take must not take the others with it.
             Err(failure) if failure.status() == Some(400) => {
-                tracing::warn!(error = %failure, "agent.results.rejected");
+                while let Some(result) = self.results.first().cloned() {
+                    match self.send_these(vec![result]) {
+                        Ok(()) => {}
+                        Err(failure) if failure.status() == Some(400) => {
+                            tracing::warn!(error = %failure, "agent.results.rejected");
+                        }
+                        Err(failure) => return Err(failure),
+                    }
+                    self.results.remove(0);
+                }
             }
             Err(failure) => return Err(failure),
         }
-        self.results.clear();
         #[cfg(feature = "update")]
         if let Some(command) = self.reporting.take()
             && let Err(error) = update::reported(&self.config.updates(), command)
@@ -568,6 +573,15 @@ impl Agent {
             tracing::warn!(error = %error, "agent.update.report-not-recorded");
         }
         Ok(())
+    }
+
+    fn send_these(&mut self, results: Vec<CommandResult>) -> Result<(), Failure> {
+        let message = Results {
+            results,
+            sent: now(),
+        };
+        self.request(paths::RESULTS, encode(&message), REQUEST_TIMEOUT)
+            .map(drop)
     }
 
     /// The long poll, held until the hub's wait or the next report, whichever comes first.
@@ -746,7 +760,14 @@ impl Agent {
     }
 
     /// Queues a result for the hub, dropping the oldest once [`MAX_RESULTS`] wait.
-    fn keep(&mut self, result: CommandResult) {
+    fn keep(&mut self, mut result: CommandResult) {
+        // The hub refuses a reason that is empty, too long or has control characters.
+        if let Outcome::Failed { reason } = &mut result.outcome {
+            *reason = end_of(reason, TEXT_BYTES);
+            if reason.is_empty() {
+                "it failed without saying why".clone_into(reason);
+            }
+        }
         if self.results.len() == MAX_RESULTS {
             self.results.remove(0);
         }
