@@ -7,6 +7,7 @@ use std::net::IpAddr;
 
 use hyper::Method;
 use rsauth::base64url::{decode, encode};
+use rsauth::bind_to_server;
 use rsauth::opaque::{ClientError, Login};
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -50,7 +51,13 @@ pub async fn password(
     };
     let secret = Zeroizing::new(password.to_owned());
     let finished = stretch(move || login.finish(&secret, &response)).await?;
-    let body = json!({ "login": state, "credentialFinalization": encode(&finished.finalization) });
+    // Made for this hub (rsauth ADR-027), so that no other server can pass the sign-in on.
+    let proof = bind_to_server(server.hub(), &encode(&finished.session_key));
+    let body = json!({
+        "login": state,
+        "credentialFinalization": encode(&finished.finalization),
+        "serverProof": proof,
+    });
     let answer = server
         .send_as(
             Method::POST,

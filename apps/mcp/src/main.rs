@@ -20,8 +20,8 @@ Usage:
   headquarter-mcp [--profile NAME] status
   headquarter-mcp [--profile NAME] config
   headquarter-mcp [--profile NAME] serve [--read-only]   (what the AI client runs; the default)
-  headquarter-mcp http --server URL --url URL [--listen ADDRESS] [--allow-http] [--origin ORIGIN]...
-      [--trusted-proxy ADDRESS]...
+  headquarter-mcp http --server URL --url URL [--hub-url URL] [--listen ADDRESS] [--allow-http]
+      [--origin ORIGIN]... [--trusted-proxy ADDRESS]...
 
 login signs in with your Headquarter password (or a pasted session token with --token) and
 saves the session in a file only you can read. --read-only lets the AI client read and never
@@ -33,9 +33,10 @@ variables only, such as Copilot's stdio tool servers.
 
 http serves MCP's Streamable HTTP transport with its own OAuth sign-in, for AI clients that
 connect by URL; each person signs in with their own Headquarter account. --server is the API,
---url the https:// address clients reach this server at, --listen defaults to 127.0.0.1:3100.
-Each option also reads HEADQUARTER_MCP_SERVER, HEADQUARTER_MCP_URL, HEADQUARTER_MCP_LISTEN,
-HEADQUARTER_MCP_ALLOW_HTTP=true, HEADQUARTER_MCP_ORIGINS and HEADQUARTER_MCP_TRUSTED_PROXIES
+--url the https:// address clients reach this server at, --hub-url the address people open the hub
+at (its AUTH_PUBLIC_URL) when --server is another one, --listen defaults to 127.0.0.1:3100.
+Each option also reads HEADQUARTER_MCP_SERVER, HEADQUARTER_MCP_URL, HEADQUARTER_MCP_HUB_URL,
+HEADQUARTER_MCP_LISTEN, HEADQUARTER_MCP_ALLOW_HTTP=true, HEADQUARTER_MCP_ORIGINS and HEADQUARTER_MCP_TRUSTED_PROXIES
 (comma-separated).";
 
 #[tokio::main(flavor = "current_thread")]
@@ -130,6 +131,7 @@ fn known(command: &str, rest: &[String]) -> McpResult<()> {
             &[
                 "--server",
                 "--url",
+                "--hub-url",
                 "--listen",
                 "--origin",
                 "--trusted-proxy",
@@ -226,6 +228,7 @@ fn hosting(rest: &[String]) -> McpResult<http::Options> {
         proxies,
         listen,
         server,
+        hub: value("--hub-url", "HEADQUARTER_MCP_HUB_URL"),
         url,
         plain,
         origins,

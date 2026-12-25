@@ -25,7 +25,7 @@ cd deploy
 ./setup.sh
 ```
 
-Set `DEVICE_ADDRESS` in `deploy/.env` to the VPN or LAN address of the hub that your devices reach. The default, `127.0.0.1`, serves only an agent on the hub itself. The other [variables](./env.md) are optional. Then start the hub and wait until it is ready:
+Set `DEVICE_ADDRESS` in `deploy/.env` to the VPN or LAN address of the hub that your devices reach. The default, `127.0.0.1`, serves only an agent on the hub itself. Set `AUTH_PUBLIC_URL` to the `https://` address people open the hub at ([reverse proxy](#reverse-proxy)); the default, `http://localhost:3000`, serves a browser on the hub or behind a tunnel. The other [variables](./env.md) are optional. Then start the hub and wait until it is ready:
 
 ```bash
 docker compose up -d
@@ -36,7 +36,7 @@ Startup applies the migrations, then creates the device listener key in the `dat
 
 ### First Administrator
 
-Open the hub in a browser and create the first administrator with `AUTH_SETUP_TOKEN` from `.env`. The compose file publishes it on `127.0.0.1` only, so set up the [reverse proxy](#reverse-proxy) first, or use a tunnel such as `ssh -L 3000:127.0.0.1:3000 hub` and open <http://localhost:3000>. Devices are enrolled and approved under Devices.
+Open the hub in a browser and create the first administrator with `AUTH_SETUP_TOKEN` from `.env`. The compose file publishes it on `127.0.0.1` only, so set up the [reverse proxy](#reverse-proxy) first, or use a tunnel such as `ssh -L 3000:127.0.0.1:3000 hub` and open <http://localhost:3000>. Signing in works only at the address in `AUTH_PUBLIC_URL`. Devices are enrolled and approved under Devices.
 
 The API calls on this page need a session token, which the server binary prints. `admin` registers the first administrator with `AUTH_SETUP_TOKEN` from `.env`, and `session` signs an existing account in. Both read the password from standard input. Passwords need at least 12 characters.
 
@@ -109,7 +109,7 @@ hq.example.lan {
 }
 ```
 
-Drop `tls internal` for a public name that Caddy can get a certificate for. Keep the API off the public network.
+Drop `tls internal` for a public name that Caddy can get a certificate for. Keep the API off the public network. Set `AUTH_PUBLIC_URL=https://hq.example.lan` in `.env`, the address people open.
 
 RSAuth limits sign-in attempts per client address. Docker forwards the loopback port through its proxy, so the server sees every request from the host as coming from the `hub` network's gateway. Set that address as `AUTH_TRUSTED_PROXIES` in `.env` so the limits use the address the proxy forwards:
 

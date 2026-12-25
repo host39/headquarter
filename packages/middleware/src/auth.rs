@@ -8,10 +8,11 @@ use axum::extract::FromRequestParts;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 use headquarter_core::{BoxError, Caller, DomainError, Level};
+use rsauth::base64url::encode;
 pub use rsauth::opaque::generate_setup;
 use rsauth::opaque::{ClientError, Login, Registration};
 pub use rsauth::{AuthConfig, Guard, RsAuth};
-use rsauth::{AuthError, ClientInfo, OptionalAuthUser, Role, SignedIn, bearer};
+use rsauth::{AuthError, ClientInfo, OptionalAuthUser, Role, SignedIn, bearer, bind_to_server};
 
 use crate::HttpError;
 
@@ -135,8 +136,10 @@ pub async fn sign_in(auth: &RsAuth, username: &str, password: &str) -> Result<St
             ClientError::Rejected => "The username or password is wrong.".into(),
             error => BoxError::from(error),
         })?;
+    let server = auth.config().public_url();
+    let proof = bind_to_server(server, &encode(&logged.session_key));
     let signed = opaque
-        .login_finish(step.token.expose(), &logged.finalization, &client)
+        .login_finish(step.token.expose(), &logged.finalization, &proof, &client)
         .await?
         .session()
         .ok_or("This account has a second factor; sign in with a client that asks for it.")?;
@@ -159,7 +162,8 @@ mod tests {
     use std::sync::Arc;
 
     use rsauth::opaque::Server;
-    use rsauth::testing::{FakeOpaque, Fakes};
+    use rsauth::ports::RandomTokens;
+    use rsauth::testing::{FakeOpaque, Fakes, SERVER};
     use rsauth::{ClientInfo, Invitee};
     use tower::ServiceExt;
 
@@ -169,6 +173,7 @@ mod tests {
 
     async fn auth() -> RsAuth {
         let config = AuthConfig::builder()
+            .public_url(SERVER)
             .setup_token(SETUP_TOKEN)
             .opaque_setup(Fakes::SETUP)
             .build()
@@ -364,6 +369,7 @@ mod tests {
             .login_finish(
                 login.token.expose(),
                 &FakeOpaque::finalization("test passphrase"),
+                &FakeOpaque::proof(SERVER, "test passphrase"),
                 &client,
             )
             .await
@@ -377,13 +383,16 @@ mod tests {
     async fn operator_registers_the_first_administrator_then_signs_in() {
         const PASSWORD: &str = "correct horse battery staple";
         let config = AuthConfig::builder()
+            .public_url(SERVER)
             .setup_token(SETUP_TOKEN)
             .opaque_setup(generate_setup())
             .build()
             .expect("test config");
-        // The real OPAQUE server, so the commands' real client completes the protocol.
+        // The real OPAQUE server and hashes, for the real client.
+        let mut ports = Fakes::new().ports().opaque(Arc::new(Server::new()));
+        ports.tokens = Arc::new(RandomTokens);
         let auth = RsAuth::builder()
-            .ports(Fakes::new().ports().opaque(Arc::new(Server::new())))
+            .ports(ports)
             .config(config)
             .build()
             .await

@@ -27,7 +27,7 @@ hyper-rustls = { workspace = true, features = ["http1", "tls12"] }
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "server-graceful", "service", "tokio"] }
 rpassword = { workspace = true }
 # Only the OPAQUE client of `headquarter-mcp login` and the HTTP transport's sign-in page.
-rsauth = { workspace = true, features = ["opaque"] }
+rsauth = { workspace = true, features = ["crypto", "opaque"] }
 rustls = { workspace = true, features = ["tls12"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

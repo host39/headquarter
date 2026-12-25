@@ -62,6 +62,8 @@ pub struct Options {
     pub listen: SocketAddr,
     /// The Headquarter API (`https://hq.example.com`).
     pub server: String,
+    /// The address people open the hub at (its `AUTH_PUBLIC_URL`), when it is not `server`.
+    pub hub: Option<String>,
     /// The address AI clients reach this server at (`https://mcp.hq.example.com`): the OAuth
     /// issuer and the base of the resource `/mcp`.
     pub url: String,
@@ -111,6 +113,10 @@ pub async fn serve(options: Options) -> McpResult<()> {
         Server::internal(&options.server)?
     } else {
         Server::new(&options.server)?
+    };
+    let server = match &options.hub {
+        Some(hub) => server.opened_at(hub)?,
+        None => server,
     };
     let listener = tokio::net::TcpListener::bind(options.listen)
         .await

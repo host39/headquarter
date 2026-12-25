@@ -95,6 +95,7 @@ A host that starts MCP servers with environment variables only, such as Copilot'
 | --- | --- | --- |
 | `--server URL` | `HEADQUARTER_MCP_SERVER` | Required: the API's base URL |
 | `--url URL` | `HEADQUARTER_MCP_URL` | Required: the address AI clients reach this server at, `https://` at the root of its host (`http://` only for `localhost`); the OAuth issuer |
+| `--hub-url URL` | `HEADQUARTER_MCP_HUB_URL` | The origin of `--server`. Set it to the hub's `AUTH_PUBLIC_URL` when `--server` is an internal address: a password sign-in is made for the address people open the hub at, and the hub refuses any other |
 | `--listen ADDRESS` | `HEADQUARTER_MCP_LISTEN` | `127.0.0.1:3100` |
 | `--allow-http` | `HEADQUARTER_MCP_ALLOW_HTTP=true` | Off: plain `http://` to the API only on `localhost`; on, also to an API on a private network, such as the hub's container on the same compose network |
 | `--origin ORIGIN` (repeatable) | `HEADQUARTER_MCP_ORIGINS` (comma-separated) | None |
