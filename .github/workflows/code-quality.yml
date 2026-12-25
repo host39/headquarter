@@ -182,12 +182,18 @@ jobs:
           test -z "$(git ls-files --others --exclude-standard -- packages/contracts/ts/generated)"
 
       - name: Build API
-        run: cargo build --release --locked -p headquarter-api -p headquarter-database
+        run: cargo build --release --locked -p headquarter-api -p headquarter-database -p headquarter-mcp
 
       - name: Run Bruno smoke tests
         env:
           BRUNO_API_EXECUTABLE: target/release/server
         run: bash scripts/test-bruno.sh
+
+      # A browser decides which `Origin` the sign-in form sends; the Rust tests cannot.
+      - name: Sign in on the hosted MCP server with a browser
+        env:
+          MCP_BROWSER_BIN_DIR: target/release
+        run: bash scripts/test-mcp-browser.sh
 
       - name: Verify the static container and manual migration command
         if: needs.scope.outputs.image == 'true' && github.event_name != 'push'
