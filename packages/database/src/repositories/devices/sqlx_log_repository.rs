@@ -12,6 +12,7 @@ struct DeletionRow {
     id: Uuid,
     device_id: Uuid,
     keys: Vec<String>,
+    created_at: jiff_sqlx::Timestamp,
     task_id: Option<String>,
 }
 
@@ -19,7 +20,7 @@ struct DeletionRow {
 impl LogRepository for SqlxDeviceRepository {
     async fn pending(&self) -> DomainResult<Vec<Deletion>> {
         let rows = sqlx::query_as::<_, DeletionRow>(
-            "SELECT id, device_id, keys, task_id FROM log_deletions ORDER BY created_at, id",
+            "SELECT id, device_id, keys, created_at, task_id FROM log_deletions ORDER BY created_at, id",
         )
         .fetch_all(&self.pool)
         .await
@@ -29,6 +30,7 @@ impl LogRepository for SqlxDeviceRepository {
                 Ok(Deletion {
                     id: row.id,
                     device: row.device_id,
+                    at: row.created_at.to_jiff(),
                     keys: row
                         .keys
                         .iter()

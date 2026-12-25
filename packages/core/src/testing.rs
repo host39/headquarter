@@ -205,12 +205,13 @@ impl Store {
         self.devices.insert(device.id, device);
     }
 
-    fn forget(&mut self, id: Uuid, forget: &Forget) {
+    fn forget(&mut self, id: Uuid, forget: &Forget, at: Timestamp) {
         if !forget.logs.is_empty() {
             self.deletions.push(Deletion {
                 id: Uuid::now_v7(),
                 device: id,
                 keys: forget.logs.iter().cloned().collect(),
+                at,
                 task: None,
             });
         }
@@ -272,11 +273,11 @@ impl MemoryLogs {
             .lines
             .iter()
             .filter(|line| {
-                query
-                    .targets
-                    .iter()
-                    .any(|target| target.device == line.device && target.keys.contains(&line.key()))
-                    && line.time >= query.from
+                query.targets.iter().any(|target| {
+                    target.device == line.device
+                        && target.keys.contains(&line.key())
+                        && target.since.is_none_or(|since| line.time >= since)
+                }) && line.time >= query.from
                     && line.time < query.to
                     && line.level >= query.minimum
                     && query.search.as_ref().is_none_or(|search| {
@@ -513,6 +514,22 @@ impl DeviceRepository for MemoryDevices {
         Ok(true)
     }
 
+    async fn unshare(
+        &self,
+        device: &Device,
+        forget: &Forget,
+        audits: &[Audit],
+    ) -> DomainResult<bool> {
+        let mut store = self.store();
+        if !store.current(device) {
+            return Ok(false);
+        }
+        store.write(device);
+        store.forget(device.id, forget, device.updated_at);
+        store.record(audits);
+        Ok(true)
+    }
+
     async fn share(
         &self,
         device: &Device,
@@ -531,7 +548,7 @@ impl DeviceRepository for MemoryDevices {
                 ..device.clone()
             },
         );
-        store.forget(device.id, forget);
+        store.forget(device.id, forget, device.updated_at);
         store.record(audits);
         Ok(true)
     }
@@ -587,6 +604,7 @@ impl DeviceRepository for MemoryDevices {
             id: Uuid::now_v7(),
             device: device.id,
             keys: Vec::new(),
+            at: device.updated_at,
             task: None,
         });
         store.audit.push(audit.clone());

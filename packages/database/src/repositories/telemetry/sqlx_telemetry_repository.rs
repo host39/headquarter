@@ -58,6 +58,15 @@ struct BucketRow {
 impl SqlxTelemetryRepository {
     /// The rollups of one device's hours that received samples since `since`.
     async fn roll_up_device(&self, since: Timestamp, device: Uuid) -> DomainResult<u64> {
+        const KEY: &str = "database.telemetry.roll-up.failed";
+        let mut tx = self.pool.begin().await.map_err(failed(KEY))?;
+        // Holds off a sharing change until the rollups are written, and waits for one under way,
+        // so that the history of a field just switched off is not written back.
+        sqlx::query("SELECT 1 FROM devices WHERE id = $1 FOR SHARE")
+            .bind(device)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed(KEY))?;
         let result = sqlx::query(
             "WITH touched AS ( \
                SELECT DISTINCT device_id, field, instance, \
@@ -79,9 +88,10 @@ impl SqlxTelemetryRepository {
         )
         .bind(since.to_sqlx())
         .bind(device)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
-        .map_err(failed("database.telemetry.roll-up.failed"))?;
+        .map_err(failed(KEY))?;
+        tx.commit().await.map_err(failed(KEY))?;
         Ok(result.rows_affected())
     }
 }
@@ -584,6 +594,38 @@ mod tests {
         }
         let rows = count(&setup.pool, "telemetry_samples", id).await?;
         assert_eq!(rows, i64::try_from(INSTANCES)?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
+    async fn a_roll_up_waits_for_a_sharing_change() -> Result<(), BoxError> {
+        let setup = setup().await?;
+        let id = setup.device.id;
+        let now = Timestamp::now();
+        setup
+            .telemetry
+            .ingest(
+                setup.device.clone(),
+                vec![sample(now - SignedDuration::from_mins(10), 10.0)],
+                millis(now),
+            )
+            .await?;
+        // A sharing change under way: it writes the device, then deletes what it forgets.
+        let mut change = setup.pool.begin().await?;
+        for sql in [
+            "UPDATE devices SET revision = revision WHERE id = $1",
+            "DELETE FROM telemetry_samples WHERE device_id = $1",
+        ] {
+            sqlx::query(sql).bind(id).execute(&mut *change).await?;
+        }
+        let repository = SqlxTelemetryRepository::new(setup.pool.clone());
+        let since = now - SignedDuration::from_hours(1);
+        let roll_up = tokio::spawn(async move { repository.roll_up_device(since, id).await });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        change.commit().await?;
+        assert_eq!(roll_up.await??, 0);
+        assert_eq!(count(&setup.pool, "telemetry_hourly", id).await?, 0);
         Ok(())
     }
 

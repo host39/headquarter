@@ -142,7 +142,7 @@ const Permissions: FC<FormProps> = ({ device, report, sharing }) => {
       <div className="mb-3 flex min-h-9 flex-wrap items-center justify-between gap-3">
         <span className="text-[13px] text-muted">
           {editable
-            ? "Turning a field off deletes what the hub stored of it."
+            ? "Turning a field off deletes what the hub stored of it. Administrators see the hostname and connection address of every device either way."
             : "Only the owner can change what is shared."}
         </span>
         {editable && (

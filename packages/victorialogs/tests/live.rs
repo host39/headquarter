@@ -42,7 +42,11 @@ fn line(device: Uuid, minutes: i64, level: Level, source: Source, message: &str)
 
 fn query(device: Uuid, keys: Vec<LogKey>) -> LogQuery {
     LogQuery {
-        targets: vec![LogTarget { device, keys }],
+        targets: vec![LogTarget {
+            device,
+            keys,
+            since: None,
+        }],
         from: Timestamp::now() - SignedDuration::from_hours(1),
         to: Timestamp::now() + SignedDuration::from_mins(1),
         minimum: Level::Debug,

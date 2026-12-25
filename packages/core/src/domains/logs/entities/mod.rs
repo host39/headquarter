@@ -134,6 +134,8 @@ pub struct LogTarget {
     pub device: Uuid,
     /// Never empty.
     pub keys: Vec<LogKey>,
+    /// Only lines from this time on: older ones wait for their deletion.
+    pub since: Option<Timestamp>,
 }
 
 /// A search of the lines of one or more devices.
@@ -164,6 +166,8 @@ pub struct Deletion {
     pub device: Uuid,
     /// The sources removed; empty for every line of the device (a deleted device).
     pub keys: Vec<LogKey>,
+    /// When the change removed them: a source shared again holds lines from then on.
+    pub at: Timestamp,
     /// The log store's task while it runs.
     pub task: Option<String>,
 }

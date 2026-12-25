@@ -9,14 +9,15 @@ use std::sync::Arc;
 
 use headquarter_protocol::{
     Capabilities, CapabilityId, Command as Wire, DevicePolicy, Enrolled, FieldId, Invalid, KeyHash,
-    PollAnswer, Report, Results, Rotate, Sample, Settings,
+    PollAnswer, Report, Results, Rotate, Sample, Settings, Source,
 };
 use jiff::Timestamp;
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::domains::commands::{CommandService, withdraw};
-use crate::domains::devices::entities::{Audit, AuditAction, Device, DeviceState, cloned};
+use crate::domains::devices::entities::LogKey;
+use crate::domains::devices::entities::{Audit, AuditAction, Device, DeviceState, Forget, cloned};
 use crate::domains::devices::repositories::{ActivityQuery, Announcement, DeviceRepository};
 use crate::domains::devices::services::device_service::changed;
 use crate::ports::accounts::Accounts;
@@ -193,6 +194,17 @@ impl AgentService {
                 .hourly(),
             ]
         };
+        let mut gone = no_longer_allowed(&device.device_policy, &message.policy);
+        // File patterns the device's config no longer covers, of those the hub knows about.
+        gone.logs.extend(
+            device
+                .logs
+                .paths
+                .iter()
+                .chain(device.owner_policy.paths.keys())
+                .filter(|path| device.device_policy.allows(path) && !message.policy.allows(path))
+                .map(|path| LogKey::Path(path.clone())),
+        );
         let device = Device {
             agent: message.agent,
             supported: message.supported,
@@ -200,7 +212,7 @@ impl AgentService {
             background: message.background,
             ..device.changed(now)
         };
-        if !self.devices.update(&device, &audits).await? {
+        if !self.devices.unshare(&device, &gone, &audits).await? {
             return Err(changed());
         }
         withdraw(self.devices.as_ref(), &device, now).await
@@ -401,6 +413,28 @@ fn active(device: &Device) -> DomainResult<()> {
             "The device is waiting for an administrator's approval.",
         )),
         DeviceState::Rejected | DeviceState::Revoked => Err(archived()),
+    }
+}
+
+/// The stored data of the fields a device's own config switched off: allowed before, and now
+/// neither readable nor listed as unavailable. A sensor missing at one start is unavailable, so its
+/// history stays.
+fn no_longer_allowed(old: &DevicePolicy, new: &DevicePolicy) -> Forget {
+    let fields: BTreeSet<FieldId> = old
+        .fields
+        .union(&old.unavailable)
+        .filter(|field| !new.fields.contains(field) && !new.unavailable.contains(field))
+        .copied()
+        .collect();
+    let logs = fields
+        .iter()
+        .filter_map(|field| Source::of(*field))
+        .map(LogKey::Source)
+        .collect();
+    Forget {
+        fields,
+        history: BTreeSet::new(),
+        logs,
     }
 }
 
@@ -1011,5 +1045,22 @@ mod tests {
         assert_eq!(device.settings, 2);
         assert_eq!(setup.agent.settings(&device).pins, [PIN, next]);
         assert!(setup.agent.answer(&device, 1).await.expect("answer").1);
+    }
+
+    #[test]
+    fn keeps_the_history_of_a_field_that_is_only_unavailable() {
+        let old = DevicePolicy {
+            fields: BTreeSet::from([FieldId::Cpu, FieldId::Disk, FieldId::Journal]),
+            ..DevicePolicy::default()
+        };
+        let new = DevicePolicy {
+            fields: BTreeSet::from([FieldId::Cpu]),
+            unavailable: BTreeSet::from([FieldId::Disk]),
+            ..DevicePolicy::default()
+        };
+        let gone = no_longer_allowed(&old, &new);
+        assert_eq!(gone.fields, BTreeSet::from([FieldId::Journal]));
+        assert_eq!(gone.logs, BTreeSet::from([LogKey::Source(Source::Journal)]));
+        assert!(no_longer_allowed(&new, &new).is_empty());
     }
 }
