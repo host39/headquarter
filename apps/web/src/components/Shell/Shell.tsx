@@ -18,6 +18,7 @@ import { type FC, type ReactNode, useState } from "react";
 import {
   LuActivity,
   LuAlignLeft,
+  LuBell,
   LuBox,
   LuCircleHelp,
   LuEllipsis,
@@ -36,9 +37,13 @@ type Place = { to: string; name: string; icon: ReactNode };
 const HOME = { to: path.home, name: "Home", icon: <LuHouse aria-hidden /> };
 const DEVICES = { to: path.devices, name: "Devices", icon: <LuMonitor aria-hidden /> };
 const APPS = { to: path.apps, name: "Apps", icon: <LuLayoutGrid aria-hidden /> };
+const ALERTS = { to: path.alerts, name: "Alerts", icon: <LuBell aria-hidden /> };
 const ACTIVITY = { to: path.activity, name: "Activity", icon: <LuActivity aria-hidden /> };
 const LOGS = { to: path.logs, name: "Logs", icon: <LuAlignLeft aria-hidden /> };
 const SETTINGS = { to: path.settings, name: "Settings", icon: <LuSettings aria-hidden /> };
+
+/** They do not fit into the bar of a phone, so its menu has them. */
+const IN_PHONE_MENU: Place[] = [ALERTS, ACTIVITY, LOGS];
 
 /** In the Android app the bars also lead to its own screen, before the last place. */
 function withThisPhone(places: Place[], bar: Place[]): Place[] {
@@ -50,8 +55,8 @@ function withThisPhone(places: Place[], bar: Place[]): Place[] {
 
 /** People with the User role see their apps and their own devices. */
 function placesOf(user: UserResponse): Place[] {
-  if (!hasRole(user.role, "manager")) return [DEVICES, APPS];
-  return [HOME, DEVICES, APPS, ACTIVITY, LOGS];
+  if (!hasRole(user.role, "manager")) return [DEVICES, APPS, ALERTS];
+  return [HOME, DEVICES, APPS, ALERTS, ACTIVITY, LOGS];
 }
 
 const nameOf = ({ displayName, username }: UserResponse) => displayName || username;
@@ -191,13 +196,9 @@ export const Shell: FC = () => {
       danger: true,
     },
   ];
-  // Activity and Logs do not fit into the bar of a phone, so its menu has them.
   const link = ({ to, name, icon }: Place): MenuItem => ({ label: name, icon, action: to });
-  const phoneMenu = [
-    ...places.filter((place) => place === ACTIVITY || place === LOGS).map(link),
-    ...menu,
-  ];
-  const bottom = places.filter((place) => place !== ACTIVITY && place !== LOGS).concat(SETTINGS);
+  const phoneMenu = [...places.filter((place) => IN_PHONE_MENU.includes(place)).map(link), ...menu];
+  const bottom = places.filter((place) => !IN_PHONE_MENU.includes(place)).concat(SETTINGS);
 
   return (
     <ShellContext value={setOpened}>

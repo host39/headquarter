@@ -1,5 +1,5 @@
-//! Containers of Docker and Podman (#37): name, image, state, restart count, and the app the
-//! container serves. Read through the Docker Engine API, which Podman also serves, over a Unix
+//! Containers of Docker and Podman (#37): name, image, state, health, restart count, and the app
+//! the container serves. Read through the Docker Engine API, which Podman also serves, over a Unix
 //! socket or a loopback TCP port, preferably a read-only socket proxy rather than the engine's
 //! own socket (see the agent README, "Containers").
 //!
@@ -130,6 +130,9 @@ struct Listed {
     image: String,
     #[serde(default)]
     state: String,
+    /// Such as `Up 3 hours (healthy)`.
+    #[serde(default)]
+    status: String,
     #[serde(default)]
     labels: Option<BTreeMap<String, String>>,
 }
@@ -222,6 +225,7 @@ fn row(endpoint: &Endpoint, engine: Engine, container: Listed) -> BTreeMap<Strin
         ("name", name.and_then(clean)),
         ("image", clean(&container.image)),
         ("state", clean(&container.state)),
+        ("health", health(&container.status).map(str::to_owned)),
         ("restarts", restarts(endpoint, &container.id)),
         ("app", app(&labels)),
     ];
@@ -231,6 +235,18 @@ fn row(endpoint: &Endpoint, engine: Engine, container: Listed) -> BTreeMap<Strin
         }
     }
     row
+}
+
+/// The result of the container's health check from its status text, which the list holds and the
+/// container proxy passes; `None` for a container without one or that does not run.
+fn health(status: &str) -> Option<&'static str> {
+    let (_, check) = status.strip_suffix(')')?.rsplit_once('(')?;
+    match check {
+        "healthy" => Some("healthy"),
+        "unhealthy" => Some("unhealthy"),
+        "health: starting" | "starting" => Some("starting"),
+        _ => None,
+    }
 }
 
 /// The restart count from the container's inspect answer; left out when the container went away
@@ -668,9 +684,9 @@ mod tests {
         let root = root();
         let list = r#"[
             {"Id":"aaa111","Names":["/web"],"Image":"ghcr.io/host39/taskies:0.3","State":"running",
-             "Status":"Up 3 hours","Labels":{"org.opencontainers.image.source":"https://github.com/host39/taskies"}},
+             "Status":"Up 3 hours (unhealthy)","Labels":{"org.opencontainers.image.source":"https://github.com/host39/taskies"}},
             {"Id":"bbb222","Names":["/db"],"Image":"postgres:18","State":"exited",
-             "Labels":{"headquarter.app":"Wiki","com.example.secret":"x"}},
+             "Status":"Exited (137) 2 minutes ago","Labels":{"headquarter.app":"Wiki","com.example.secret":"x"}},
             {"Id":"ccc333","Names":["/gone"],"Image":"busybox","State":"restarting","Labels":null}
         ]"#;
         let fake = Fake::start(
@@ -711,6 +727,7 @@ mod tests {
                 ("name", "web"),
                 ("image", "ghcr.io/host39/taskies:0.3"),
                 ("state", "running"),
+                ("health", "unhealthy"),
                 ("restarts", "0"),
                 ("app", "taskies"),
             ]),
@@ -798,6 +815,15 @@ mod tests {
             "",
         ] {
             assert!(Endpoint::parse(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn reads_the_health_check_from_the_status() {
+        assert_eq!(health("Up 5 minutes (healthy)"), Some("healthy"));
+        assert_eq!(health("Up 2 seconds (health: starting)"), Some("starting"));
+        for without in ["Up 5 minutes", "Up 5 minutes (Paused)", "Exited (0)", ""] {
+            assert_eq!(health(without), None, "{without}");
         }
     }
 

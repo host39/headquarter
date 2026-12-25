@@ -19,6 +19,7 @@ headquarter-database = { path = "packages/database" }
 headquarter-logger = { path = "packages/logger" }
 headquarter-middleware = { path = "packages/middleware" }
 headquarter-agent = { path = "apps/agent", default-features = false }
+headquarter-notify = { path = "packages/notify" }
 headquarter-os = { path = "packages/os" }
 headquarter-protocol = { path = "packages/protocol" }
 headquarter-victorialogs = { path = "packages/victorialogs" }
@@ -55,6 +56,8 @@ hyper-util = "0.1.21"
 # `timestamptz`, which sqlx has no feature for.
 jiff = { version = "0.2.46", default-features = false, features = ["std"] }
 jiff-sqlx = { version = "0.2.2", default-features = false, features = ["postgres"] }
+# Alert mail (#167): SMTP on rustls with aws-lc-rs, no OpenSSL; the version RSAuth uses.
+lettre = { version = "0.11.26", default-features = false }
 # The Android agent's one JNI entry point (ADR-013): raw bindings, no runtime.
 jni-sys = "0.4.1"
 # The MCP server's HTTPS client to the API; rustls gets its provider explicitly.

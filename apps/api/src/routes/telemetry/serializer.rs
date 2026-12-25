@@ -225,6 +225,7 @@ fn category(category: Category) -> FieldCategory {
         Category::Network => FieldCategory::Network,
         Category::Apps => FieldCategory::Apps,
         Category::Containers => FieldCategory::Containers,
+        Category::Services => FieldCategory::Services,
         Category::Router => FieldCategory::Router,
         Category::Logs => FieldCategory::Logs,
     }

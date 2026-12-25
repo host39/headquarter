@@ -4,6 +4,7 @@ import { useUser } from "@web/auth/session";
 import { RequireRole, RequireSession } from "@web/components/Shell/RequireSession";
 import { Shell } from "@web/components/Shell/Shell";
 import ActivityPage from "@web/routes/activity/page";
+import AlertsPage from "@web/routes/alerts/page";
 import AppConfigurationPage from "@web/routes/apps/configuration";
 import AppsPage from "@web/routes/apps/page";
 import ArchivedPage from "@web/routes/archived/page";
@@ -38,6 +39,7 @@ export function AppRouter() {
           <Route path={path.deviceTab} element={<DevicePage />} />
           <Route path={path.archived} element={<ArchivedPage />} />
           <Route path={path.apps} element={<AppsPage />} />
+          <Route path={path.alerts} element={<AlertsPage />} />
           <Route path={path.settings} element={<SettingsPage />} />
           <Route path={path.settingsSection} element={<SettingsPage />} />
           <Route element={<RequireRole least="manager" />}>

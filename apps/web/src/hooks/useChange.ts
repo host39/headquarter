@@ -6,6 +6,7 @@ import { notify } from "@web/components/Shell/Notices";
 export type Topic =
   | "devices"
   | "activity"
+  | "alerts"
   | "commands"
   | "tokens"
   | "hub-key"

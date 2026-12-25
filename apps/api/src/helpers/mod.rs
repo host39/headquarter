@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod addresses;
+pub mod alerts;
 pub mod apps;
 pub mod bootstrap;
 pub mod certificate;

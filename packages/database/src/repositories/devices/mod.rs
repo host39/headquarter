@@ -5,4 +5,4 @@ mod sqlx_log_repository;
 mod sqlx_release_repository;
 
 pub use crate::repositories::devices::sqlx_device_repository::SqlxDeviceRepository;
-pub(crate) use crate::repositories::devices::sqlx_device_repository::invalid;
+pub(crate) use crate::repositories::devices::sqlx_device_repository::{failed, invalid, record};

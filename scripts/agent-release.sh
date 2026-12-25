@@ -52,7 +52,8 @@ for pair in "${pairs[@]}"; do
   install -m 0644 "$ROOT/LICENSE" "$stage/$name/LICENSE"
   install -m 0755 "$ROOT/apps/agent/packaging/linux/install.sh" "$stage/$name/install.sh"
   for file in headquarter-agent.service headquarter-agent-update.service \
-    headquarter-agent-update.path sysusers.conf tmpfiles.conf config.example.json; do
+    headquarter-agent-update.path headquarter-agent-smart.service \
+    headquarter-agent-smart.timer sysusers.conf tmpfiles.conf config.example.json; do
     install -m 0644 "$ROOT/apps/agent/packaging/linux/$file" "$stage/$name/$file"
   done
   tar --sort=name --format=gnu --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \

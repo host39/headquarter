@@ -51,6 +51,7 @@ export default {
         "headquarter-database",
         "headquarter-logger",
         "headquarter-middleware",
+        "headquarter-notify",
         "headquarter-victorialogs",
         "rsauth",
         "axum",
@@ -148,6 +149,23 @@ export default {
       comment:
         "packages/victorialogs implements the core's LogStore over VictoriaLogs' HTTP API (ADR-011): no app, database, server or OpenAPI crate",
       from: "headquarter-victorialogs",
+      to: [
+        "headquarter-api",
+        "headquarter-contracts",
+        "headquarter-database",
+        "headquarter-middleware",
+        "axum",
+        "sqlx",
+        "tower-http",
+        "utoipa",
+      ],
+    },
+    {
+      name: "notify-adapter",
+      severity: "error",
+      comment:
+        "packages/notify implements the core's Notifier over ntfy and SMTP (ADR-019): no app, database, server or OpenAPI crate",
+      from: "headquarter-notify",
       to: [
         "headquarter-api",
         "headquarter-contracts",

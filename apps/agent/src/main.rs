@@ -7,6 +7,7 @@
 //! headquarter-agent [--config <path>] sample
 //! headquarter-agent [--config <path>] apply <capability> <arguments>
 //! headquarter-agent [--config <path>] update-apply
+//! headquarter-agent smart                          (Linux)
 //! headquarter-agent --version
 //! headquarter-agent install [--hub <host:port>]    (Windows)
 //! headquarter-agent uninstall                      (Windows)
@@ -18,7 +19,8 @@
 //! `apply` runs one change on this machine as a command from the hub would, within the device
 //! policy, and prints its outcome. `update-apply` is the updater: run as root by the update unit,
 //! it installs the release the agent asked for, waits for the new agent and rolls back when it
-//! does not come back (ADR-012). `install` and `uninstall` put the program and its services in
+//! does not come back (ADR-012). `smart`, run as root by its timer, asks the disks for their health
+//! and leaves the answer for the agent. `install` and `uninstall` put the program and its services in
 //! place on Windows and take the services away again (ADR-017). `--log-file`, before the command, sends
 //! the log to a file on macOS, where launchd keeps none (ADR-018).
 
@@ -52,6 +54,8 @@ enum Command {
     },
     #[cfg(feature = "update")]
     UpdateApply,
+    #[cfg(all(target_os = "linux", feature = "services"))]
+    Smart,
     Version,
     #[cfg(windows)]
     Install {
@@ -102,6 +106,8 @@ fn arguments(mut words: impl Iterator<Item = String>) -> Result<(PathBuf, Comman
             "sample" => command = Some(Command::Sample),
             #[cfg(feature = "update")]
             "update-apply" => command = Some(Command::UpdateApply),
+            #[cfg(all(target_os = "linux", feature = "services"))]
+            "smart" => command = Some(Command::Smart),
             #[cfg(windows)]
             "install" => command = Some(Command::Install { hub: None }),
             #[cfg(windows)]
@@ -139,6 +145,12 @@ fn arguments(mut words: impl Iterator<Item = String>) -> Result<(PathBuf, Comman
 fn execute(path: PathBuf, command: Command) -> Result<(), String> {
     match &command {
         Command::Version => return say(&format!("headquarter-agent {VERSION}")),
+        // Needs no config, and runs without the rights to read it.
+        #[cfg(all(target_os = "linux", feature = "services"))]
+        Command::Smart => {
+            let disks = headquarter_agent::modules::smart::refresh()?;
+            return say(&format!("Asked {disks} disks"));
+        }
         #[cfg(windows)]
         Command::Install { hub } => {
             windows::install(hub.as_deref())?;

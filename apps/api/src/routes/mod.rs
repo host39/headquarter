@@ -9,6 +9,7 @@
 #[cfg(test)]
 mod access_tests;
 pub mod agent;
+pub mod alerts;
 pub mod apps;
 pub mod commands;
 pub mod devices;
@@ -43,6 +44,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .merge(telemetry::router(auth))
         .merge(logs::router(auth))
         .merge(apps::router(auth))
+        .merge(alerts::router(auth))
         .nest("/api", auth.router());
     mark_sessions(router.get_openapi_mut());
     router

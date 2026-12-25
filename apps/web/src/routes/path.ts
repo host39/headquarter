@@ -7,6 +7,7 @@ const path = {
   apps: "/apps",
   appConfiguration: "/apps/configuration",
   signedOutPreview: "/apps/signed-out",
+  alerts: "/alerts",
   activity: "/activity",
   logs: "/logs",
   settings: "/settings",

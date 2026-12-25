@@ -8,6 +8,7 @@
 //! HTTP framework crates.
 
 pub mod activity;
+pub mod alerts;
 pub mod apps;
 pub mod commands;
 pub mod devices;
@@ -19,6 +20,10 @@ pub mod releases;
 pub mod telemetry;
 
 pub use crate::activity::ActivityDto;
+pub use crate::alerts::{
+    AlertChannelTestDto, AlertDto, AlertResolution, AlertRuleDto, AlertRulesDto, AlertSeverity,
+    AlertSilenceDto, CreateAlertSilenceRequest,
+};
 pub use crate::apps::{
     AppAccess, AppConfigurationDto, AppContainerDto, AppContainerStatus, AppCountsDto,
     AppDetailsDto, AppDto, AppFileErrorDto, AppHealthDto, AppLogsDto, AppStatus, ContainerDto,

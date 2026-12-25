@@ -13,7 +13,7 @@
 
 **Headquarter (HQ)** is the central control plane for the homelab. Think of it as an office.com style portal for everything running at home: one place to launch your apps, manage your Docker containers, watch the health of every service, and get alerted when something goes wrong.
 
-> **Status:** Early development. The hub (API, web portal and MCP server) and the agents for Linux, OpenWrt, Android, Windows and macOS are built; container actions, uptime history and alerting are not.
+> **Status:** Early development. The hub (API, web portal and MCP server) and the agents for Linux, OpenWrt, Android, Windows and macOS are built; alerts go out by push and email. Container actions and uptime history are not built yet.
 >
 > A central hub (UI and API) manages the whole network through a small agent installed on each device (servers, Raspberry Pis, routers, phones), with device-specific capabilities and separate admin and user views. See [docs/multi-node-architecture.md](docs/multi-node-architecture.md).
 
@@ -57,9 +57,10 @@ A homelab grows fast. Services end up scattered across ports, hosts, and bookmar
 
 ### 4. Alerting
 
-- Configurable rules (service down, disk above threshold, container restarting in a loop, certificate expiring, and similar).
-- Notification channels such as email, push, or chat webhooks.
+- Built-in rules for memory, CPU, load, swap, temperature, disks, services, containers and devices that stop reporting, which a file can change ([docs/alerts.md](docs/alerts.md)).
+- Push notifications through ntfy, and email.
 - Alert history, acknowledgement, and silencing.
+- Later: alerts for apps that are down and certificates that expire.
 
 ## Planned Architecture (draft)
 
@@ -108,7 +109,7 @@ Headquarter will have control over the Docker socket, which is effectively root 
 - [ ] Container actions (start, stop, restart, logs)
 - [x] Health checks and status badges
 - [x] Host metrics dashboard
-- [ ] Alert rules and notification channels
+- [x] Alert rules and notification channels
 - [x] Authentication and roles
 - [x] Deployment via Docker Compose
 
@@ -162,7 +163,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | Path | Package | Responsibility |
 | --- | --- | --- |
 | `apps/api` | `headquarter-api` | axum HTTP server, composition root, OpenAPI routes, and the `server` commands: migrate, release import, first administrator and session |
-| `apps/web` | `@headquarter/web` | The web portal (React, Rsbuild, Tailwind): home, devices, apps, activity, logs and settings, and the signed-out page with the public apps; the API serves its build (`WEB_DIR`) |
+| `apps/web` | `@headquarter/web` | The web portal (React, Rsbuild, Tailwind): home, devices, apps, alerts, activity, logs and settings, and the signed-out page with the public apps; the API serves its build (`WEB_DIR`) |
 | `apps/agent` | `headquarter-agent` | The device agent ([README](./apps/agent/README.md)): enrollment, identity, the hub connection, scheduling, the consent filter, capability modules behind Cargo features |
 | `apps/agent-android` | `headquarter-agent-android` | The Android app: the device agent of a phone, its screens and the portal ([ADR-013](./docs/adr/013-android-agent-without-ui.md), [ADR-015](./docs/adr/015-android-app-screens.md)) |
 | `apps/mcp` | `headquarter-mcp` | The MCP server for AI clients ([docs/mcp.md](./docs/mcp.md)): device, telemetry and command tools over stdio, or hosted over HTTP with its own OAuth sign-in, on the API with each person's own session; optional, a separate process outside the hub's image |
@@ -172,6 +173,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | `packages/logger` | `headquarter-logger` | tracing subscriber (readable locally, JSON elsewhere) |
 | `packages/contracts` | `headquarter-contracts` + `@headquarter/contracts` | Shared DTOs: OpenAPI schemas, TypeScript bindings, Zod schemas |
 | `packages/victorialogs` | `headquarter-victorialogs` | The optional log store: inserts, LogsQL queries, delete tasks and the storage size over VictoriaLogs' HTTP API |
+| `packages/notify` | `headquarter-notify` | The channels of alerts: push through ntfy, email through SMTP |
 | `packages/os` | `headquarter-os` | Operating system calls of the agent behind safe functions, the only crate with `unsafe` ([ADR-017](./docs/adr/017-windows-agent.md), [ADR-018](./docs/adr/018-macos-agent.md)) |
 | `packages/protocol` | `headquarter-protocol` | Agent to hub wire protocol ([README](./packages/protocol/README.md)): messages, field catalog, capabilities, validation; no IO, builds for every agent target |
 
@@ -190,6 +192,7 @@ See [docs/env.md](./docs/env.md) for the full reference. `make setup` creates `a
 - **Data on the server**: [docs/server-data.md](./docs/server-data.md) (every stored field, who reads it and for how long)
 - **OpenAPI / Swagger**: [docs/openapi.md](./docs/openapi.md)
 - **Apps**: [docs/apps.md](./docs/apps.md) (the apps file, access levels, health checks, per-app log retention)
+- **Alerts**: [docs/alerts.md](./docs/alerts.md) (built-in rules, the rules file, push and email, silences)
 - **MCP**: [docs/mcp.md](./docs/mcp.md) (Headquarter's tools for AI clients and Copilot, `headquarter-mcp`)
 - [Deploy the hub](./docs/deployment-container.md) with `deploy/compose.yaml`: the server, PostgreSQL, a reverse proxy for TLS, backups and the hub's own agent
 - **Shared conventions** (what flows from this template to other repos, and how): [docs/template/README.md](https://github.com/atb00ker/template-rust-init/blob/main/docs/template/README.md)

@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use axum::Router;
 use headquarter_core::{
-    AgentService, AppService, BoxError, CommandService, ContainerService, DeviceService, LogConfig,
-    LogService, LogStore, ReleaseService, SystemClock, TelemetryService,
+    AgentService, AlertService, AppService, BoxError, CommandService, ContainerService,
+    DeviceService, LogConfig, LogService, LogStore, ReleaseService, SystemClock, TelemetryService,
 };
 use headquarter_database::operations::migrate;
-use headquarter_database::repositories::{SqlxDeviceRepository, SqlxTelemetryRepository};
+use headquarter_database::repositories::{
+    SqlxAlertRepository, SqlxDeviceRepository, SqlxTelemetryRepository,
+};
 use headquarter_database::{DbPool, Env};
 use headquarter_logger::{LoggerOptions, Output};
 use headquarter_middleware::{AuthConfig, RsAuth};
@@ -23,6 +25,7 @@ use rustls::ServerConfig;
 
 use crate::config::AppConfig;
 use crate::helpers::accounts::AuthAccounts;
+use crate::helpers::alerts;
 use crate::helpers::apps::{self, Seen};
 use crate::helpers::hub_keys::HubKeyFiles;
 use crate::helpers::jobs::Jobs;
@@ -43,6 +46,7 @@ pub struct ApiContext {
     pub logs: LogService,
     pub commands: CommandService,
     pub apps: AppService,
+    pub alerts: AlertService,
     pub jobs: Arc<Jobs>,
     /// The apps file and what its first read found, for the watcher.
     pub apps_file: Option<(PathBuf, Seen)>,
@@ -150,6 +154,20 @@ impl ApiContext {
             .map_err(|error| format!("api.telemetry.prepare.failed {error}"))?;
         // Apps come from the apps file (#39), loaded once before the server answers.
         let (apps, apps_file) = apps::open(repository.clone(), config.apps_file.as_deref()).await;
+        let alerts = AlertService::new(
+            Arc::new(SqlxAlertRepository::new(db.clone())),
+            repository.clone(),
+            readings.clone(),
+            Arc::new(SystemClock),
+            alerts::channels(&config.alerts)
+                .map_err(|error| format!("api.alerts.channels.invalid {error}"))?,
+            DEFAULT_WAIT,
+            config
+                .alerts
+                .file
+                .as_ref()
+                .map(|path| path.display().to_string()),
+        );
         let containers = ContainerService::new(apps.clone(), repository, readings, logs.clone());
         let polls = Arc::new(Polls::default());
         let jobs = Arc::new(Jobs::default());
@@ -164,6 +182,7 @@ impl ApiContext {
             releases: releases.clone(),
             apps: apps.clone(),
             containers,
+            alerts: alerts.clone(),
             polls: polls.clone(),
             jobs: jobs.clone(),
         });
@@ -189,6 +208,7 @@ impl ApiContext {
             logs,
             commands,
             apps,
+            alerts,
             apps_file,
             jobs,
         })

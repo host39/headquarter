@@ -12,6 +12,10 @@ pub mod shared;
 pub mod testing;
 
 // Domains
+pub use crate::domains::alerts::{
+    Alert, AlertQuery, AlertRepository, AlertService, AlertView, Check, NewSilence, Notice,
+    Resolution, Rule, RulesFile, RulesView, Severity, Silence,
+};
 pub use crate::domains::apps::{
     App, AppFile, AppLogs, AppRepository, AppService, AppView, Configuration, Container,
     ContainerService, Detected, FileError, Health, HealthStatus, Icon, Link, LinkStatus, Links,
@@ -42,6 +46,7 @@ pub use crate::ports::accounts::{Account, Accounts};
 pub use crate::ports::clock::{Clock, SystemClock};
 pub use crate::ports::hub_keys::{HubKeys, Pins};
 pub use crate::ports::logger::LogLevel;
+pub use crate::ports::notifier::{Message, Notifier};
 // Shared errors and types
 pub use crate::shared::constants::DEFAULT_PAGE_SIZE;
 pub use crate::shared::errors::{BoxError, Context, DomainError, DomainResult};

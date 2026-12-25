@@ -36,7 +36,7 @@ headquarter-os = { workspace = true }
 windows-service = { workspace = true }
 
 [features]
-default = ["device", "health", "network", "apps", "containers", "router", "logs", "update"]
+default = ["device", "health", "network", "apps", "containers", "services", "router", "logs", "update"]
 # Collector of the device fields: hostname, OS, kernel, model, uptime.
 device = []
 # Collector of CPU, memory, load, disk, temperature and battery from /proc and /sys (statvfs
@@ -50,6 +50,10 @@ apps = []
 # Collector of Docker and Podman containers through the Docker Engine API on a Unix socket or a
 # loopback port (a read-only socket proxy preferably). Reports nothing on OpenWrt.
 containers = []
+# Collectors of failed and restarted systemd services (`systemctl`) and of what disks say about
+# themselves, and `smart`, the root command that asks the disks (`smartctl`). Report nothing on
+# OpenWrt.
+services = []
 # Collector of OpenWrt's DHCP leases, static hosts, routes, WireGuard peers (generic netlink) and
 # firewall zones, from UCI files, lease files and /proc/net. Reports nothing on plain Linux.
 router = ["dep:rustix"]

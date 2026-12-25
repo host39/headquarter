@@ -32,6 +32,7 @@ pub enum FieldCategory {
     Network,
     Apps,
     Containers,
+    Services,
     Router,
     Logs,
 }

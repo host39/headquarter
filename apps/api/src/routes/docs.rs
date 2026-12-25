@@ -25,6 +25,7 @@ use crate::config::AppState;
         (name = "telemetry", description = "What devices report and what their owners share"),
         (name = "logs", description = "Device log lines and the log file paths administrators add"),
         (name = "commands", description = "Changes sent to devices, their approval and results, and the Activity log"),
+        (name = "alerts", description = "What the alert rules found wrong, its acknowledgement, silences and channels"),
         (name = "releases", description = "Signed agent releases the hub holds for agent updates")
     ),
     components(schemas(ErrorResponse))

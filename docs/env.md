@@ -57,6 +57,19 @@ Device logs (#36) are off unless `VICTORIALOGS_URL` names a VictoriaLogs server;
 | --- | --- | --- | --- |
 | `APPS_FILE` | No | none (no apps) | The apps file, such as `/etc/headquarter/apps.yaml`; reloaded when it changes ([apps.md](./apps.md)) |
 
+## Alerts
+
+The built-in rules run without any of these; alerts then show in the portal only ([alerts.md](./alerts.md)).
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `ALERTS_FILE` | No | none (built-in rules) | The rules file, such as `/etc/headquarter/alerts.yaml`; reloaded when it changes |
+| `ALERTS_NTFY_URL` | No | none (no push) | The address of an ntfy topic, such as `https://ntfy.example.com/headquarter`. Whoever knows a topic without access control reads it |
+| `ALERTS_NTFY_TOKEN` | No | none | Access token of the ntfy server |
+| `ALERTS_SMTP_URL` | No | none (no email) | `smtps://user:password@host:465`, or `smtp://user:password@host:587?tls=required` for STARTTLS. Escape special characters in the password (`@` is `%40`) |
+| `ALERTS_SMTP_FROM` | With the SMTP URL | none | The sender, `Headquarter <hq@example.com>` |
+| `ALERTS_EMAIL_TO` | With the SMTP URL | none | Comma-separated recipients |
+
 ## Migrate and Seed Binaries
 
 The local `migrate` binary and `server migrate` apply migrations even when `AUTO_MIGRATE=false`. Only these manual commands use the optional `DB_READONLY_*` pair. Avoid passing those credentials to the running API.
@@ -105,4 +118,6 @@ Always public: `/`, `/health`, `/health/ready`, `/doc`, `/ui`, and RSAuth's own 
 | `GET /api/v1/devices/{deviceId}/logs` | User: the device's owner and administrators, lines of sources the owner shares now; managers get `403` on other people's devices |
 | `POST /api/v1/devices/{deviceId}/log-paths` | Administrator (the path starts shared only on the administrator's own device) |
 | `DELETE /api/v1/devices/{deviceId}/log-paths` | User: the device's owner and administrators |
+| `GET /api/v1/alerts`, `POST /api/v1/alerts/{alertId}/acknowledge` | User: alerts of their own devices; administrators, every alert |
+| `/api/v1/alert-rules`, `/api/v1/alert-silences`, `/api/v1/alert-channels/test` | Administrator |
 | `/api/v1/enrollment-tokens`, and every other `/api/v1/devices` route (approve, reject, revoke, rename, assign an owner, delete) | Administrator |

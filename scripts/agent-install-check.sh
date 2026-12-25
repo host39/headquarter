@@ -45,7 +45,10 @@ printf '{"hub": "127.0.0.1:9"}\n' | install -m 0640 -g headquarter-agent /dev/st
 systemctl start "$unit"
 if systemctl is-active --quiet "$unit"; then exit 1; fi
 
-systemd-analyze verify "$unit" headquarter-agent-update.service headquarter-agent-update.path
+systemd-analyze verify "$unit" headquarter-agent-update.service headquarter-agent-update.path \
+  headquarter-agent-smart.service headquarter-agent-smart.timer
+# The disk health check (#167) is the owner's to turn on.
+if systemctl is-enabled --quiet headquarter-agent-smart.timer; then exit 1; fi
 # The updater (#31) waits for a request; without one it does not run.
 systemctl is-enabled --quiet headquarter-agent-update.path
 systemctl is-active --quiet headquarter-agent-update.path
@@ -88,6 +91,7 @@ dpkg-deb --fsys-tarfile "$deb" | tar -xO ./usr/bin/headquarter-agent > "$tarball
 chmod 0755 "$tarball/headquarter-agent"
 cp "$packaging/install.sh" "$packaging/headquarter-agent.service" \
   "$packaging/headquarter-agent-update.service" "$packaging/headquarter-agent-update.path" \
+  "$packaging/headquarter-agent-smart.service" "$packaging/headquarter-agent-smart.timer" \
   "$packaging/sysusers.conf" "$packaging/tmpfiles.conf" "$tarball/"
 "$tarball/install.sh"
 [[ "$(stat -c '%a %U %G' /var/lib/headquarter-agent)" == "700 headquarter-agent headquarter-agent" ]]
@@ -96,9 +100,11 @@ grep -qx 'ExecStart=/usr/local/bin/headquarter-agent run' \
 grep -qx 'ExecStart=/usr/local/bin/headquarter-agent update-apply' \
   /usr/local/lib/systemd/system/headquarter-agent-update.service
 systemctl is-enabled --quiet headquarter-agent-update.path
-systemd-analyze verify "$unit" headquarter-agent-update.service headquarter-agent-update.path
+systemd-analyze verify "$unit" headquarter-agent-update.service headquarter-agent-update.path \
+  headquarter-agent-smart.service headquarter-agent-smart.timer
 "$tarball/install.sh" --uninstall
 [[ ! -e /usr/local/bin/headquarter-agent && ! -e /usr/local/lib/systemd/system/$unit ]]
 [[ ! -e /usr/local/lib/systemd/system/headquarter-agent-update.path ]]
+[[ ! -e /usr/local/lib/systemd/system/headquarter-agent-smart.timer ]]
 rm -rf /etc/headquarter-agent /var/lib/headquarter-agent
 echo "Install check passed"

@@ -34,11 +34,17 @@ const CATEGORIES: Record<FieldCategory, string> = {
   network: "Network",
   apps: "Apps",
   containers: "Containers",
+  services: "Services",
   router: "Router",
   logs: "Logs",
 };
 
-const INTERVALS: Record<string, string> = { 900: "15 Min", 3600: "60 Min", 21600: "6 Hours" };
+const INTERVALS: Record<string, string> = {
+  60: "1 Min",
+  900: "15 Min",
+  3600: "60 Min",
+  21600: "6 Hours",
+};
 
 const NOTES: Record<string, string> = {
   "agent.update": "Install signed agent updates.",

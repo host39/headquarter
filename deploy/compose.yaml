@@ -57,7 +57,7 @@ services:
       # The device listener key (DEVICE_KEY_FILE). Back it up apart from the database.
       - data:/data
       # A folder, so the server sees the new file when an editor replaces it. Icon files can sit
-      # next to it and be named as /etc/headquarter/<file>.
+      # next to it and be named as /etc/headquarter/<file>, and so can the alert rules (ALERTS_FILE).
       - ./apps:/etc/headquarter:ro
     ports:
       # The administration API, for the reverse proxy on this machine.

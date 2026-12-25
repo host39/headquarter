@@ -91,6 +91,16 @@ describe("fields", () => {
     expect(valueText("health.memory", 48.4)).toBe("48%");
     expect(valueText("health.load", 0.4)).toBe("0.40");
     expect(valueText("device.lock", "Secured")).toBe("Screen Lock On");
+    expect(
+      valueText("health.smart", [{ disk: "sda", health: "Passed", problem: "Worn out" }])
+    ).toBe("sda Worn out");
+    expect(
+      valueText("services.list", [
+        { name: "backup", state: "failed", restarts: "0" },
+        { name: "web", state: "active", restarts: "3" },
+      ])
+    ).toBe("backup failed, web restarted, 3 in total");
+    expect(valueText("services.list", [])).toBe("None");
   });
 });
 

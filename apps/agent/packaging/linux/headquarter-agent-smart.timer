@@ -1,0 +1,11 @@
+# Runs headquarter-agent-smart.service every 10 minutes once the owner enables it (#167).
+[Unit]
+Description=Headquarter disk health check
+Documentation=https://github.com/host39/headquarter/blob/main/apps/agent/README.md
+
+[Timer]
+OnActiveSec=0
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

@@ -186,7 +186,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "get_telemetry",
-            description: "A device's latest telemetry: every catalog field (device.*, health.*, net.*, apps.*, containers.*, router.*) with its status, its value while the owner shares it, and whether it is stale.",
+            description: "A device's latest telemetry: every catalog field (device.*, health.*, net.*, apps.*, containers.*, services.*, router.*) with its status, its value while the owner shares it, and whether it is stale.",
             schema: device_only(),
             need: Need::Read,
             destructive: false,

@@ -37,7 +37,8 @@ chmod 0755 "$tree"
 install -D -m 0755 "$binary" "$tree/usr/bin/headquarter-agent"
 install -D -m 0644 "$packaging/headquarter-agent.service" \
   "$tree/usr/lib/systemd/system/headquarter-agent.service"
-for unit in headquarter-agent-update.service headquarter-agent-update.path; do
+for unit in headquarter-agent-update.service headquarter-agent-update.path \
+  headquarter-agent-smart.service headquarter-agent-smart.timer; do
   install -D -m 0644 "$packaging/$unit" "$tree/usr/lib/systemd/system/$unit"
 done
 install -D -m 0644 "$packaging/sysusers.conf" "$tree/usr/lib/sysusers.d/headquarter-agent.conf"

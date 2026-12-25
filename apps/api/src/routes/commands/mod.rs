@@ -327,7 +327,7 @@ async fn list(
     })
 }
 
-fn page(limit: Option<u32>, offset: u32) -> Result<PaginationOptions, DomainError> {
+pub(crate) fn page(limit: Option<u32>, offset: u32) -> Result<PaginationOptions, DomainError> {
     let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE);
     if !(1..=MAX_PAGE_SIZE).contains(&limit) {
         return Err(DomainError::validation(format!(
@@ -339,12 +339,12 @@ fn page(limit: Option<u32>, offset: u32) -> Result<PaginationOptions, DomainErro
 }
 
 /// An id from the path; anything else is a record that does not exist.
-fn parse(id: &str, entity: &str) -> Result<Uuid, DomainError> {
+pub(crate) fn parse(id: &str, entity: &str) -> Result<Uuid, DomainError> {
     id.parse().map_err(|_| DomainError::not_found(entity, id))
 }
 
 /// An id from the query.
-fn uuid(value: &str, field: &str) -> Result<Uuid, DomainError> {
+pub(crate) fn uuid(value: &str, field: &str) -> Result<Uuid, DomainError> {
     value.parse().map_err(|_| {
         DomainError::validation(format!("`{field}` is not a valid id.")).with_field(field)
     })

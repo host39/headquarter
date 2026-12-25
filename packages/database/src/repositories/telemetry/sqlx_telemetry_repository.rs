@@ -689,6 +689,19 @@ mod tests {
         setup.telemetry.expire().await?;
         assert!(count(&setup.pool, "telemetry_hourly", id).await? >= 2);
 
+        for field in ["health.cpu", "health.disk"] {
+            sqlx::query(
+                "INSERT INTO alerts (fired_at, id, device_id, rule, severity, field, instance, \
+                   summary) \
+                 VALUES (now(), $1, $2, $3, 'warning', $3, '', 'High')",
+            )
+            .bind(Uuid::now_v7())
+            .bind(id)
+            .bind(field)
+            .execute(&setup.pool)
+            .await?;
+        }
+
         let update = SharingUpdate {
             fields: BTreeMap::from([
                 (
@@ -718,7 +731,8 @@ mod tests {
         assert!(sharing.device.settings > setup.device.settings);
         assert_eq!(count(&setup.pool, "telemetry_samples", id).await?, 0);
         assert_eq!(count(&setup.pool, "telemetry_hourly", id).await?, 0);
-        // Disk keeps its latest value; CPU is gone.
+        // Disk keeps its latest value and its alert; CPU is gone.
+        assert_eq!(count(&setup.pool, "alerts", id).await?, 1);
         assert_eq!(count(&setup.pool, "telemetry_latest", id).await?, 2);
 
         // A report read before the change stores only what is still shared.

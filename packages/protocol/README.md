@@ -50,13 +50,18 @@ Each `FieldId` has a category, a class, a kind with its unit, whether the hub ma
 | `health.cpu` | Number, percent | Standard | Yes | All but Android |
 | `health.memory`, `health.battery` | Number, percent | Standard | Yes | All |
 | `health.load` | Number, load average | Standard | Yes | Linux, OpenWrt, macOS |
+| `health.load5` | Number, load average over 5 minutes | Standard | No | Linux, OpenWrt |
+| `health.swap` | Number, percent | Standard | Yes | Linux, OpenWrt |
 | `health.disk` | Percent per mount | Standard | Yes | All |
+| `health.inodes` | Percent per mount | Standard | No | Linux, OpenWrt |
+| `health.smart` | Records: disk, model, health, problem | Standard | No | Linux |
 | `health.temperature` | Celsius per sensor | Standard | Yes | Linux, OpenWrt, Android |
 | `net.addresses` | Records: interface, address, kind | Standard | No | All |
 | `net.dns` | List | Standard | No | All |
 | `net.tailnet` | Records: state, name, version, exit, exit_state, health (one row) | Standard | No | Linux, OpenWrt |
 | `apps.host39` | Records: name, version | Standard | No | All |
-| `containers.list` | Records: engine, name, image, state, restarts, app | Personal | No | Linux |
+| `containers.list` | Records: engine, name, image, state, health, restarts, app | Personal | No | Linux |
+| `services.list` | Records: name, state, restarts (only services that failed or restarted) | Personal | No | Linux |
 | `router.hosts` | Records: name, address | Personal | No | OpenWrt |
 | `router.routes` | Records: target, gateway, interface | Personal | No | OpenWrt |
 | `router.leases` | Records: address, mac, hostname | Personal | No | OpenWrt |

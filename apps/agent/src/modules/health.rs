@@ -1,5 +1,5 @@
-//! Health fields from `/proc` and `/sys`, without starting a process: CPU use, memory use, load,
-//! disk use per mount, temperatures where sensors exist, and battery only where a system battery
+//! Health fields from `/proc` and `/sys`, without starting a process: CPU use, memory and swap use,
+//! load, disk and inode use per mount, temperatures where sensors exist, and battery only where a system battery
 //! exists.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,23 +16,50 @@ use crate::system::{clean, entries, percent, read_line, read_number, round};
 /// images (squashfs), overlays (container layers, the OpenWrt root over `/overlay`) and network
 /// filesystems are left out; a hung network mount would block the agent's only thread.
 const DISK_FILESYSTEMS: &[&str] = &[
-    "btrfs", "exfat", "ext2", "ext3", "ext4", "f2fs", "fuseblk", "jffs2", "ntfs", "ntfs3", "ubifs",
-    "vfat", "xfs", "zfs",
+    "btrfs",
+    "exfat",
+    "ext2",
+    "ext3",
+    "ext4",
+    "f2fs",
+    "fuse.mergerfs",
+    "fuseblk",
+    "jffs2",
+    "ntfs",
+    "ntfs3",
+    "ubifs",
+    "vfat",
+    "xfs",
+    "zfs",
 ];
 
 /// Readings outside this range in degrees Celsius come from absent or broken sensors.
 const PLAUSIBLE_CELSIUS: std::ops::RangeInclusive<f64> = -60.0..=200.0;
 
-/// Percent of a filesystem in use, as `df` shows it, for a mount point.
-pub type Usage = fn(&Path) -> Option<f64>;
+/// How much of the filesystem at a mount point is in use, in percent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Used {
+    /// As `df` shows it.
+    pub space: f64,
+    /// `None` on a filesystem without a fixed number of inodes, such as btrfs or vfat.
+    pub inodes: Option<f64>,
+}
+
+pub type Usage = fn(&Path) -> Option<Used>;
 
 /// The used share of the filesystem at `path`: used blocks over the blocks a normal user can
-/// reach, so reserved blocks count as neither.
-pub fn usage(path: &Path) -> Option<f64> {
+/// reach, so reserved blocks count as neither. Inodes count the same way.
+pub fn usage(path: &Path) -> Option<Used> {
     let stats = rustix::fs::statvfs(path).ok()?;
-    let used = stats.f_blocks.checked_sub(stats.f_bfree)?;
-    let reachable = used.checked_add(stats.f_bavail)?;
-    (reachable > 0).then(|| percent(used as f64 / reachable as f64))
+    let share = |total: u64, free: u64, available: u64| {
+        let used = total.checked_sub(free)?;
+        let reachable = used.checked_add(available)?;
+        (reachable > 0).then(|| percent(used as f64 / reachable as f64))
+    };
+    Some(Used {
+        space: share(stats.f_blocks, stats.f_bfree, stats.f_bavail)?,
+        inodes: share(stats.f_files, stats.f_ffree, stats.f_favail),
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,8 +96,11 @@ impl Health {
         match field {
             FieldId::Cpu => self.cpu().map(Value::Number),
             FieldId::Memory => self.memory().map(Value::Number),
-            FieldId::Load => self.load().map(Value::Number),
-            FieldId::Disk => self.disk().map(Value::Gauges),
+            FieldId::Load => self.load(0).map(Value::Number),
+            FieldId::Load5 => self.load(1).map(Value::Number),
+            FieldId::Swap => self.swap().map(Value::Number),
+            FieldId::Disk => self.mounted(|used| Some(used.space)).map(Value::Gauges),
+            FieldId::Inodes => self.mounted(|used| used.inodes).map(Value::Gauges),
             FieldId::Temperature => self.temperature().map(Value::Gauges),
             FieldId::Battery => self.battery().map(Value::Number),
             _ => None,
@@ -113,6 +143,16 @@ impl Health {
     /// Memory in use: total less what the kernel says is available without swapping. Kernels
     /// without `MemAvailable` (before 3.14) give nothing rather than a guess.
     fn memory(&self) -> Option<f64> {
+        self.occupied("MemTotal", "MemAvailable")
+    }
+
+    /// Swap in use; `None` on a machine without swap.
+    fn swap(&self) -> Option<f64> {
+        self.occupied("SwapTotal", "SwapFree")
+    }
+
+    /// The share of `total` that is not `free`, two keys of `/proc/meminfo`.
+    fn occupied(&self, total: &str, free: &str) -> Option<f64> {
         let text = fs::read_to_string(self.path("proc/meminfo")).ok()?;
         let kilobytes = |key: &str| {
             text.lines()
@@ -120,23 +160,23 @@ impl Health {
                 .and_then(|rest| rest.split_whitespace().next())
                 .and_then(|number| number.parse::<u64>().ok())
         };
-        let total = kilobytes("MemTotal")?;
-        let available = kilobytes("MemAvailable")?;
-        (total > 0).then(|| percent(total.saturating_sub(available) as f64 / total as f64))
+        let (total, free) = (kilobytes(total)?, kilobytes(free)?);
+        (total > 0).then(|| percent(total.saturating_sub(free) as f64 / total as f64))
     }
 
-    fn load(&self) -> Option<f64> {
+    /// The load average at `position` in `/proc/loadavg`: over 1, 5 or 15 minutes.
+    fn load(&self, position: usize) -> Option<f64> {
         read_line(&self.path("proc/loadavg"))?
             .split_whitespace()
-            .next()?
+            .nth(position)?
             .parse::<f64>()
             .ok()
             .filter(|load| load.is_finite() && *load >= 0.0)
     }
 
-    /// Use per mount point of each local filesystem, the first mount of each source only (bind
+    /// `share` of the use per mount point of each local filesystem, the first mount of each source only (bind
     /// mounts and btrfs subvolumes repeat it).
-    fn disk(&self) -> Option<BTreeMap<String, f64>> {
+    fn mounted(&self, share: fn(Used) -> Option<f64>) -> Option<BTreeMap<String, f64>> {
         let mounts = self.mounts()?;
         let mut sources = BTreeSet::new();
         let mut gauges = BTreeMap::new();
@@ -145,7 +185,7 @@ impl Health {
                 continue;
             }
             let path = self.root.join(mount.trim_start_matches('/'));
-            if let Some(used) = (self.usage)(&path)
+            if let Some(used) = (self.usage)(&path).and_then(share)
                 && let Some(key) = clean(&mount)
             {
                 gauges.insert(key, used);
@@ -302,11 +342,14 @@ fn unescape(field: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-const FIELDS: [FieldId; 6] = [
+const FIELDS: [FieldId; 9] = [
     FieldId::Cpu,
     FieldId::Memory,
     FieldId::Load,
+    FieldId::Load5,
+    FieldId::Swap,
     FieldId::Disk,
+    FieldId::Inodes,
     FieldId::Temperature,
     FieldId::Battery,
 ];
@@ -324,11 +367,20 @@ impl Collector for Health {
         if self.memory().is_none() {
             missing.push(FieldId::Memory);
         }
-        if self.load().is_none() {
+        if self.load(0).is_none() {
             missing.push(FieldId::Load);
         }
-        if self.disk().is_none() {
+        if self.load(1).is_none() {
+            missing.push(FieldId::Load5);
+        }
+        if self.swap().is_none() {
+            missing.push(FieldId::Swap);
+        }
+        if self.mounted(|used| Some(used.space)).is_none() {
             missing.push(FieldId::Disk);
+        }
+        if self.mounted(|used| used.inodes).is_none() {
+            missing.push(FieldId::Inodes);
         }
         if self.temperature().is_none() {
             missing.push(FieldId::Temperature);
@@ -355,17 +407,21 @@ mod tests {
     use super::*;
     use crate::modules::fixture;
 
-    /// Disk use by mount point, standing in for `statvfs` on fixture paths.
-    fn fake(path: &Path) -> Option<f64> {
+    /// Disk use by mount point, standing in for `statvfs` on fixture paths. The boot partition
+    /// is vfat, which has no inodes.
+    fn fake(path: &Path) -> Option<Used> {
         let name = path.to_str()?;
+        let used = |space, inodes| Some(Used { space, inodes });
         if name.ends_with("/home") {
-            Some(71.5)
+            used(71.5, Some(9.5))
         } else if name.ends_with("/overlay") {
-            Some(12.0)
+            used(12.0, None)
         } else if name.ends_with("/media/USB Disk") {
-            Some(40.0)
+            used(40.0, Some(1.0))
+        } else if name.ends_with("/boot/efi") {
+            used(33.3, None)
         } else {
-            Some(33.3)
+            used(33.3, Some(20.0))
         }
     }
 
@@ -388,6 +444,17 @@ mod tests {
         // 16 GiB total, 6 GiB available.
         assert_eq!(values.get(&FieldId::Memory), Some(&Value::Number(62.5)));
         assert_eq!(values.get(&FieldId::Load), Some(&Value::Number(0.42)));
+        assert_eq!(values.get(&FieldId::Load5), Some(&Value::Number(0.35)));
+        assert_eq!(values.get(&FieldId::Swap), Some(&Value::Number(0.0)));
+        // No boot partition: vfat has no inodes.
+        assert_eq!(
+            values.get(&FieldId::Inodes),
+            Some(&Value::Gauges(BTreeMap::from([
+                ("/".to_owned(), 20.0),
+                ("/home".to_owned(), 9.5),
+                ("/media/USB Disk".to_owned(), 1.0),
+            ])))
+        );
         assert_eq!(
             values.get(&FieldId::Disk),
             Some(&Value::Gauges(BTreeMap::from([
@@ -435,7 +502,7 @@ mod tests {
         assert!(!values.contains_key(&FieldId::Battery));
         assert_eq!(
             health.unavailable(Platform::OpenWrt),
-            vec![FieldId::Battery]
+            vec![FieldId::Swap, FieldId::Inodes, FieldId::Battery]
         );
     }
 
@@ -444,7 +511,12 @@ mod tests {
         let health = Health::new(fixture("server"), fake);
         assert_eq!(
             health.unavailable(Platform::Linux),
-            vec![FieldId::Memory, FieldId::Temperature, FieldId::Battery]
+            vec![
+                FieldId::Memory,
+                FieldId::Swap,
+                FieldId::Temperature,
+                FieldId::Battery
+            ]
         );
     }
 
