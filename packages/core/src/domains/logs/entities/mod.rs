@@ -100,6 +100,8 @@ impl AppTags {
     /// names no app, so a query by app finds exactly its lines.
     pub fn tag(&self, line: &mut StoredLine) {
         if !matches!(line.source, Source::Docker | Source::Podman) {
+            // Only containers belong to apps, whatever another source claims.
+            line.extra.remove(APP_FIELD);
             return;
         }
         let key = self
@@ -227,4 +229,6 @@ pub struct LogsIngested {
     pub unshared: usize,
     /// Lines more than 5 minutes ahead of the hub's clock or past their retention.
     pub out_of_range: usize,
+    /// Lines the protocol does not allow, such as one with a name too long.
+    pub rejected: usize,
 }

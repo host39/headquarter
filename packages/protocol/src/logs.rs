@@ -135,7 +135,8 @@ impl Logs {
 }
 
 impl Line {
-    fn validate(&self) -> Result<(), Invalid> {
+    /// Checks one line's sizes and shapes.
+    pub fn validate(&self) -> Result<(), Invalid> {
         text(&self.name, "name")?;
         if self.message.len() > LINE_BYTES {
             return Err(Invalid::Range("message"));

@@ -18,6 +18,17 @@ export function toCsv(rows: string[][]): string {
   return `${rows.map((row) => row.map(cell).join(",")).join("\r\n")}\r\n`;
 }
 
+/**
+ * `text` with line breaks, tabs and other control characters written out, so a value of a text
+ * file stays in its place and cannot look like a line of its own.
+ */
+export function oneLine(text: string): string {
+  return text.replace(
+    /[\p{Cc}\u2028\u2029]/gu,
+    (control) => `[U+${control.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}]`
+  );
+}
+
 /** `headquarter-devices-2026-12-19.csv` */
 export function fileName(what: string, extension: string): string {
   return `headquarter-${what}-${new Date().toISOString().slice(0, 10)}.${extension}`;

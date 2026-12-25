@@ -156,10 +156,10 @@ fn place(file: &File) -> Option<PathBuf> {
 }
 
 /// The path as a line carries it: the hub takes no control characters and at most
-/// [`TEXT_BYTES`], so the middle of a long file name makes way. The pattern still matches what is
-/// left, and reading goes by the real path.
-fn shown(path: &str) -> String {
-    let path: String = path
+/// [`TEXT_BYTES`], and refuses a whole batch for a name outside the pattern. A path that cannot
+/// be shortened or cleaned into one that still matches goes by the pattern itself.
+fn shown(pattern: &str, path: &str) -> String {
+    let mut name: String = path
         .chars()
         .map(|character| {
             if character.is_control() {
@@ -169,13 +169,17 @@ fn shown(path: &str) -> String {
             }
         })
         .collect();
-    if path.len() <= TEXT_BYTES {
-        return path;
+    if name.len() > TEXT_BYTES {
+        let start = name.rfind('/').map_or(0, |at| at + 1);
+        let head = name.floor_char_boundary(TEXT_BYTES - 64).max(start);
+        let tail = name.ceil_char_boundary(name.len() - 48).max(head);
+        name = format!("{}…{}", &name[..head], &name[tail..]);
     }
-    let name = path.rfind('/').map_or(0, |at| at + 1);
-    let head = path.floor_char_boundary(TEXT_BYTES - 64).max(name);
-    let tail = path.ceil_char_boundary(path.len() - 48).max(head);
-    format!("{}…{}", &path[..head], &path[tail..])
+    if name.len() <= TEXT_BYTES && logs::matches(pattern, &name) {
+        name
+    } else {
+        pattern.to_owned()
+    }
 }
 
 /// Reads the complete lines of `path` from `start`, at most [`READ_BYTES`]; returns the offset
@@ -193,7 +197,7 @@ fn read(
     let mut bytes = Vec::new();
     file.take(READ_BYTES).read_to_end(&mut bytes).ok()?;
     let mut taken = 0;
-    let name = shown(path.to_str()?);
+    let name = shown(pattern, path.to_str()?);
     let time = now();
     while taken < bytes.len() {
         let rest = &bytes[taken..];
@@ -337,10 +341,17 @@ mod tests {
     fn a_name_the_hub_would_refuse_is_shown_so_that_it_still_matches() {
         let long = format!("/var/log/app/{}.log", "é".repeat(200));
         for path in [long.as_str(), "/var/log/app/a\nb.log"] {
-            let name = shown(path);
+            let name = shown("/var/log/app/*.log", path);
             assert!(name.len() <= TEXT_BYTES && !name.chars().any(char::is_control));
             assert!(logs::matches("/var/log/app/*.log", &name), "{name}");
         }
+        let pattern = "/var/log/app/*error*.log";
+        let cut = format!(
+            "/var/log/app/{}error{}.log",
+            "a".repeat(200),
+            "b".repeat(100)
+        );
+        assert_eq!(shown(pattern, &cut), pattern);
     }
 
     #[test]
