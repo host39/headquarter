@@ -209,6 +209,11 @@ jobs:
           cargo build --locked -p headquarter-agent --bin headquarter-agent
           bash scripts/deploy-check.sh target/debug/headquarter-agent
 
+      # The proxy between the agent and a container engine refuses what would hand out files.
+      - name: Verify the container proxy
+        if: needs.scope.outputs.agent == 'true' && github.event_name != 'push'
+        run: bash scripts/containers-proxy-check.sh
+
   # The agent's release binaries (#29, ADR-007): every target on the pinned nightly, its size budget,
   # and an enrollment over TLS under QEMU; on x86_64 also the Linux packages (#13); on x86_64 and
   # mips the OpenWrt package installed in an OpenWrt 25.12 root file system (#14). Releases build

@@ -129,9 +129,28 @@ When ZTNET installs the agent beside the official Tailscale daemon ([ADR-006](..
 
 - **Which engines.** The `containers` config key lists the endpoints. Left out, the agent uses `/run/docker.sock` and `/run/podman/podman.sock` where they exist. A machine with neither, or with `"containers": []`, reports `containers.list` as unavailable, never as an empty list. An endpoint that does not answer leaves the whole value out of that sample (logged once as `agent.containers.unreadable` until it answers again), so a partial list never stands in for the whole one. A rootless Podman socket (`/run/user/<uid>/podman/podman.sock`) is read only when listed.
 - **`app`.** The value of the container's `headquarter.app` label, which an owner sets to name the app the container serves (`labels: { headquarter.app: Wiki }` in a compose file), else the host39 repository of an image whose `org.opencontainers.image.source` label is under `github.com/host39/`. Hub app records (#35) match on it. No other label is read.
-- **Access.** The engine sockets belong to `root` and the `docker` group. Whoever can use them can start a privileged container, which is root on the machine, so the package never adds the agent's user to that group and the agent works without it. Instead, run a read-only socket proxy that passes only `GET` requests for containers and the version (for example `tecnativa/docker-socket-proxy` with `CONTAINERS=1` and `POST=0`) and point `containers` at it. A proxy on a Unix socket owned by the `headquarter-agent` group is preferable to a loopback port, which every local user can reach, inspect answers and their environments included. Until the agent can reach an engine, `containers.list` stays without a value and the warning above names the endpoint and the error (`Permission denied` on the raw socket).
+- **Access.** The engine sockets belong to `root` and the `docker` group. Whoever can use them can start a privileged container, which is root on the machine, so the package never adds the agent's user to that group and the agent works without it. A proxy that passes every `GET` for containers is not enough either: `/containers/{id}/archive` hands out any file of a container and the inspect answer its environment, secrets included. Run the [proxy that ships here](#container-proxy) instead. Until the agent can reach an engine, `containers.list` stays without a value and the warning above names the endpoint and the error (`Permission denied` on the raw socket).
 - **Measured** on 2026-12-19 against Docker 29.9.3 on x86_64: `headquarter-agent sample` listed a running container with its `headquarter.app` label, one exited after three restarts (`restarts` 3) and one only created; with the socket moved away it reported `containers.list` as unavailable.
 - Container actions (start, stop, restart, pull, remove) are a later step, each a write capability that is off by default.
+
+### Container Proxy
+
+[containers-proxy](./containers-proxy/) is HAProxy with a configuration that passes `GET /version`, `GET /containers/json` and `GET /containers/{id}/logs`, and answers `403` to everything else. It listens on a Unix socket for the agent's group, not on a port, which every account on the machine could reach. Copy the folder to the device, then from it, as root:
+
+```bash
+export AGENT_GID=$(getent group headquarter-agent | cut -d: -f3)
+export ENGINE_GID=$(stat -c %g /var/run/docker.sock)
+install -d -o 99 -g headquarter-agent -m 750 /var/lib/headquarter-containers
+printf 'AGENT_GID=%s\nENGINE_GID=%s\n' "$AGENT_GID" "$ENGINE_GID" > .env
+docker compose up -d
+```
+
+Set `"containers": ["/var/lib/headquarter-containers/docker.sock"]` in the agent's config and restart it. For Podman, add `ENGINE_SOCKET=/run/podman/podman.sock` to `.env` and take `ENGINE_GID` from that socket.
+
+- **Restart counts are lost.** They come from the inspect request, which the proxy refuses, so `restarts` stays empty.
+- **Logs.** A device that shares no container logs can remove the `logs` lines of `haproxy.cfg`, since a container's output can hold secrets too.
+
+`scripts/containers-proxy-check.sh` runs the shipped configuration against a real engine.
 
 ### Logs
 
@@ -141,7 +160,7 @@ Log sources (#36) are catalog fields of the Personal class, so they start off on
 - **No history.** A source starts at its end when it is shared and again whenever it is shared after being off, and positions live in memory, so a restart starts every source at its end and no line is sent twice. Lines written while the agent was stopped are not sent.
 - **`logs.journal`** runs `journalctl --output=json --priority=0..N`, after the cursor of the last entry read, at most 2048 entries and 8 MiB per read. An entry over 64 KiB is skipped, and when a full read ends more than five minutes back the agent jumps to the present; the log says how many lines are missing. Lines carry `pid` and `unit`. Reading the system journal needs the `systemd-journal` group, which the service unit adds (`SupplementaryGroups`); without it `journalctl` sees only the agent's own entries.
 - **`logs.logread`** runs `logread -t` (the ring buffer of `logd`) and keeps the newest time it sent and how many lines carried it, since `logread` has no cursor. Lines carry `pid`.
-- **`logs.docker`, `logs.podman`** read `GET /containers/{id}/logs?timestamps=1&since=` for each running container of each shared engine, on the endpoints of Containers (a read-only socket proxy must also pass `/containers/{id}/logs`; with `tecnativa/docker-socket-proxy`, `CONTAINERS=1` does). Lines carry the container's name and, as `app`, its app (the `headquarter.app` label), so the hub can show an app's logs (#99). An engine no endpoint serves is unavailable.
+- **`logs.docker`, `logs.podman`** read `GET /containers/{id}/logs?timestamps=1&since=` for each running container of each shared engine, on the endpoints of Containers (the [shipped proxy](#container-proxy) passes it). Lines carry the container's name and, as `app`, its app (the `headquarter.app` label), so the hub can show an app's logs (#99). An engine no endpoint serves is unavailable.
 - **Files** are expanded one component at a time (at most 64 files per pattern) and resolved through links; a file whose resolved path no longer matches the pattern is skipped, so a link cannot lead outside an allowed folder. Files are followed by inode and offset like `tail -F`: a replaced or shorter file (rotation) is read from its start, a file that appears later from its start, at most 256 KiB per file per read. A last line without its newline waits for the next read. The service reads with `ProtectSystem=strict`, so it sees `/var/log` read-only; files readable only by `adm` need that group added in a drop-in (`systemctl edit headquarter-agent`, `SupplementaryGroups=systemd-journal adm`). Phones have no paths (ADR-013).
 - **Buffer (#52).** Lines wait in RAM in a ring of `log_buffer` bytes (64 KiB on OpenWrt, 1 MiB elsewhere), apart from the sample buffer, so a log burst never pushes out metrics. When it is full the oldest lines go; the next batch carries `dropped`, the count since the last batch the hub took, and the hub logs it. Nothing is written to flash. Batches hold at most 2048 lines and are gzipped like reports.
 - **Measured** only in tests and against VictoriaLogs 1.56 on x86_64 on 2026-12-19. Memory and CPU on a real router with logs on are not measured yet.
