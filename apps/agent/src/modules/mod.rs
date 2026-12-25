@@ -118,31 +118,59 @@ pub trait Tail {
 pub fn level(message: &str) -> Option<Level> {
     let start = &message[..message.floor_char_boundary(160)];
     if start.starts_with('{') {
-        let value = start.split_once("\"level\":\"")?.1;
-        return named(value.split('"').next()?);
+        let value = start.split_once("\"level\":")?.1.trim_start();
+        return named(value.strip_prefix('"')?.split('"').next()?);
+    }
+    let tokens: Vec<&str> = start.split_whitespace().take(8).collect();
+    let pair = |token: &str| {
+        token
+            .strip_prefix("level=")
+            .and_then(|value| named(value.trim_matches('"')))
+    };
+    // logfmt, such as `time="..." level=error`.
+    if tokens
+        .first()
+        .is_some_and(|first| first.starts_with("time=") || first.starts_with("ts="))
+    {
+        return tokens.iter().find_map(|token| pair(token));
+    }
+    // An access log starts with who asked, and the rest is what they chose.
+    if tokens
+        .iter()
+        .take(2)
+        .any(|token| token.parse::<std::net::IpAddr>().is_ok())
+    {
+        return None;
     }
     let mut words = 0;
-    for token in start.split_whitespace().take(8) {
-        if let Some(value) = token.strip_prefix("level=") {
-            return named(value.trim_matches('"'));
+    let mut before = "";
+    for token in tokens {
+        if token.starts_with("level=") {
+            return pair(token);
         }
         // What follows a quote is text somebody else may have chosen.
         if token.contains(['"', '\'']) {
             break;
         }
-        let word = token.trim_matches(|character: char| !character.is_ascii_alphanumeric());
-        // A module in front, as in `[core:error]`.
-        let word = word.rsplit(':').next().unwrap_or(word);
-        let marked = token.starts_with(['[', '<', '('])
-            || token.ends_with([':', ']', '>', ')', '|'])
-            || word.chars().all(|character| character.is_ascii_uppercase());
-        let first = words == 0 && !token.contains(|character: char| character.is_ascii_digit());
-        if let Some(level) = named(word).filter(|_| marked || first) {
+        let mut word = token.trim_matches(|character: char| !character.is_ascii_alphanumeric());
+        let bracketed = token.starts_with(['[', '<']) && token.ends_with([']', '>', ':']);
+        if bracketed {
+            // A module in front, as in `[core:error]`.
+            word = word.rsplit(':').next().unwrap_or(word);
+        }
+        // Behind a program's tag or a separator.
+        let tagged = (before.ends_with(':') || before == "-")
+            && (token.ends_with(':') || word.chars().all(|c| c.is_ascii_uppercase()));
+        let dated = token.contains(|character: char| character.is_ascii_digit());
+        if let Some(level) =
+            named(word).filter(|_| (words == 0 && !dated) || (bracketed && words <= 2) || tagged)
+        {
             return Some(level);
         }
-        if !token.contains(|character: char| character.is_ascii_digit()) {
+        if !dated {
             words += 1;
         }
+        before = token;
     }
     None
 }
@@ -581,6 +609,24 @@ mod level_tests {
             ),
             ("GET /admin?debug 200", None),
             ("user asked to trace the parcel", None),
+            (
+                r#"10.0.0.9 - DEBUG [19/Dec/2026] "GET / HTTP/1.1" 200"#,
+                None,
+            ),
+            (
+                "Dec 19 10:00:00 nas sshd[123]: Invalid user DEBUG from x",
+                None,
+            ),
+            ("GET /x:debug) 200", None),
+            (
+                r#"time="2026-12-19T10:00:00Z" level=error msg=x"#,
+                Some(Level::Error),
+            ),
+            (r#"{"level": "ERROR", "msg": "x"}"#, Some(Level::Error)),
+            (
+                "2026-12-19 10:00:00 - app - ERROR - failed",
+                Some(Level::Error),
+            ),
         ] {
             assert_eq!(level(line), expected, "{line}");
         }

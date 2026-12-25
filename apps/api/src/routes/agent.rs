@@ -310,10 +310,11 @@ async fn logs(
         unshared = counts.unshared,
         "api.agent.logs.stored"
     );
-    if counts.out_of_range > 0 || dropped > 0 {
+    if counts.out_of_range > 0 || counts.rejected > 0 || dropped > 0 {
         tracing::warn!(
             device = %device.id,
             out_of_range = counts.out_of_range,
+            rejected = counts.rejected,
             dropped_on_device = dropped,
             "api.agent.logs.dropped"
         );
@@ -903,8 +904,12 @@ mod tests {
         let stored = agent.post(paths::LOGS, &line("logread")).await;
         assert_eq!(stored.status, StatusCode::NO_CONTENT);
         let lines = hub.log_store.lines();
-        assert_eq!(lines.len(), 1);
+        assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].message, "no address");
+        assert_eq!(
+            lines[1].message,
+            "Log lines missing from this device around here: 2"
+        );
         let ceiling = agent.post(paths::LOGS, &line("journal")).await;
         assert_eq!(ceiling.status, StatusCode::BAD_REQUEST, "{}", ceiling.body);
     }

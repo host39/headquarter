@@ -299,6 +299,8 @@ pub struct ContainerLogs {
     shared: BTreeMap<&'static str, u64>,
     /// For each container id, the time of the newest line sent, in nanoseconds.
     newest: BTreeMap<String, u128>,
+    /// Reads that had to leave older lines out.
+    skipped: u64,
     failing: bool,
 }
 
@@ -323,6 +325,7 @@ impl ContainerLogs {
             endpoints,
             shared: BTreeMap::new(),
             newest: BTreeMap::new(),
+            skipped: 0,
             failing: false,
         }
     }
@@ -357,12 +360,19 @@ impl ContainerLogs {
                 let from = after.map_or(since, |nanos| {
                     u64::try_from(nanos / 1_000_000_000).unwrap_or(since)
                 });
-                let path = format!(
-                    "/containers/{}/logs?stdout=1&stderr=1&timestamps=1&since={from}&tail={LOG_LINES}",
-                    container.id
-                );
-                // A container that stopped between the list and this request is skipped.
-                let Ok(body) = endpoint.get(&path) else {
+                // Fewer lines when the answer is too long, so large ones cannot hold back
+                // everything after them. A container that stopped between the list and this
+                // request is skipped.
+                let Some((body, asked)) = [LOG_LINES, LOG_LINES / 8, LOG_LINES / 64, 1]
+                    .into_iter()
+                    .find_map(|tail| {
+                        let path = format!(
+                            "/containers/{}/logs?stdout=1&stderr=1&timestamps=1&since={from}&tail={tail}",
+                            container.id
+                        );
+                        endpoint.get(&path).ok().map(|body| (body, tail))
+                    })
+                else {
                     continue;
                 };
                 let name = container
@@ -373,7 +383,10 @@ impl ContainerLogs {
                     .unwrap_or_else(|| container.id.chars().take(12).collect());
                 let app = app(&container.labels.unwrap_or_default());
                 let mut newest = after;
-                for (stderr, text) in frames(&body) {
+                let frames = frames(&body);
+                // As many as were asked for since the last read: older ones were cut off.
+                let cut = asked < LOG_LINES || (after.is_some() && frames.len() >= asked);
+                for (stderr, text) in frames {
                     let Some((stamp, message)) = text.split_once(' ') else {
                         continue;
                     };
@@ -412,6 +425,9 @@ impl ContainerLogs {
                         message,
                         extra,
                     });
+                }
+                if cut {
+                    self.skipped += 1;
                 }
                 if let Some(newest) = newest {
                     self.newest.insert(container.id, newest);
@@ -527,6 +543,10 @@ impl Tail for ContainerLogs {
             .filter(|engine| !known.contains(engine))
             .map(field)
             .collect()
+    }
+
+    fn skipped(&mut self) -> u64 {
+        std::mem::take(&mut self.skipped)
     }
 
     fn read(&mut self, policy: &Policy, lines: &mut Vec<Line>) {

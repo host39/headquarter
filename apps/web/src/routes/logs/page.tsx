@@ -13,7 +13,7 @@ import { useApps, useDevices } from "@web/hooks/data";
 import { useChange } from "@web/hooks/useChange";
 import { useQueryState } from "@web/hooks/useQueryState";
 import { hasLogs } from "@web/lib/devices";
-import { download, fileName } from "@web/lib/download";
+import { download, fileName, oneLine } from "@web/lib/download";
 import { DEFAULT_TIME, LOG_TIMES, LOGS_EMPTY, MINIMUMS, timeName } from "@web/lib/logs";
 import { useRowKeys } from "@web/lib/shortcuts";
 import { count } from "@web/lib/text";
@@ -79,7 +79,7 @@ const LogsPage: FC = () => {
     const rows = lines
       .toReversed()
       .map(({ time, level, deviceId, source, name, message }) =>
-        [time, level, nameOf(deviceId), source, name, message].join("\t")
+        [time, level, nameOf(deviceId), source, name, message].map(oneLine).join("\t")
       );
     download(fileName("logs", "log"), "text/plain", `${rows.join("\n")}\n`);
   }, []);

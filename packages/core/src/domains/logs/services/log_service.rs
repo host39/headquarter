@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use crate::shared::time::utc_date;
-use headquarter_protocol::limits::MAX_PATHS;
-use headquarter_protocol::{Level, Logs, Source, logs};
+use headquarter_protocol::limits::{LOG_LINES, MAX_PATHS};
+use headquarter_protocol::{Level, Line, Logs, Source, logs};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
@@ -190,7 +190,7 @@ impl LogService {
     pub async fn ingest(
         &self,
         device: &Device,
-        message: Logs,
+        mut message: Logs,
         tags: &AppTags,
     ) -> DomainResult<LogsIngested> {
         if device.state != DeviceState::Active {
@@ -198,9 +198,19 @@ impl LogService {
                 "This device is not active, so it sends no logs.",
             ));
         }
-        message
-            .validate()
-            .map_err(|error| DomainError::validation(error.to_string()))?;
+        if message.lines.len() > LOG_LINES {
+            return Err(DomainError::validation(format!(
+                "A batch holds at most {LOG_LINES} lines."
+            ))
+            .with_field("lines"));
+        }
+        // One bad line costs that line, not the batch around it.
+        let sent = message.lines.len();
+        for line in &mut message.lines {
+            line.message = Line::clean(&line.message);
+        }
+        message.lines.retain(|line| line.validate().is_ok());
+        let rejected = sent - message.lines.len();
         for line in &message.lines {
             let allowed = match (line.source.field(), &line.path) {
                 (Some(field), _) => device.device_policy.fields.contains(&field),
@@ -217,7 +227,10 @@ impl LogService {
                 .with_field("lines"));
             }
         }
-        let mut counts = LogsIngested::default();
+        let mut counts = LogsIngested {
+            rejected,
+            ..LogsIngested::default()
+        };
         let Some(store) = &self.store else {
             counts.unshared = message.lines.len();
             return Ok(counts);
@@ -267,10 +280,22 @@ impl LogService {
                 _ => counts.out_of_range += 1,
             }
         }
+        counts.stored = lines.len();
+        // The log says itself where lines are missing, beside the ones that did arrive.
+        let missing = message.dropped.saturating_add(rejected as u64);
+        if missing > 0
+            && let Some(last) = lines.last().cloned()
+        {
+            lines.push(StoredLine {
+                name: "headquarter".to_owned(),
+                message: format!("Log lines missing from this device around here: {missing}"),
+                extra: BTreeMap::new(),
+                ..last
+            });
+        }
         if !lines.is_empty() {
             store.insert(&lines).await?;
         }
-        counts.stored = lines.len();
         Ok(counts)
     }
 
@@ -1030,6 +1055,35 @@ mod tests {
         let stored = setup.store.lines();
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].message, "loud");
+
+        // A bad line costs itself only, line breaks go, and the log says what is missing.
+        let mut unnamed = line(now, Level::Error, Source::Journal, "nameless");
+        unnamed.name = "x".repeat(300);
+        let mut broken = line(now, Level::Error, Source::Journal, "one\ntwo");
+        broken.extra.insert("app".to_owned(), "wiki".to_owned());
+        let counts = setup
+            .logs
+            .ingest(
+                &device,
+                batch(vec![unnamed, broken], now),
+                &AppTags::default(),
+            )
+            .await
+            .expect("ingest");
+        assert_eq!((counts.stored, counts.rejected), (1, 1));
+        let stored = setup.store.lines();
+        let added: Vec<_> = stored[1..]
+            .iter()
+            .map(|line| line.message.as_str())
+            .collect();
+        assert_eq!(
+            added,
+            [
+                "onetwo",
+                "Log lines missing from this device around here: 1"
+            ]
+        );
+        assert!(stored[1].extra.is_empty());
     }
 
     #[tokio::test]
