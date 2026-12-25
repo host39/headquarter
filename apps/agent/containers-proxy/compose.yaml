@@ -5,7 +5,7 @@ name: headquarter-containers-proxy
 
 services:
   proxy:
-    image: haproxy:3.4.10-alpine
+    image: haproxy:3.5.0-alpine
     restart: unless-stopped
     # HAProxy's own user with the agent's group, so the socket it creates belongs to that group.
     user: "99:${AGENT_GID:?the id of the headquarter-agent group}"
