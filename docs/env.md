@@ -42,11 +42,12 @@ With SSL on, connections use `verify-full`: the certificate must chain to a trus
 
 ## Logs
 
-Device logs (#36) are off unless `VICTORIALOGS_URL` names a VictoriaLogs server; a hub without one asks agents for no log source, so low-power hubs run without it ([ADR-011](./adr/011-metric-and-log-storage.md)). VictoriaLogs must run with `-delete.enable` and `-retentionPeriod=90d`: the server deletes what each source keeps for less, the lines of sources an owner stops sharing, and the oldest day while the store is over its cap. [deploy/compose.yaml](../deploy/compose.yaml) has the service under the `logs` profile.
+Device logs (#36) are off unless `VICTORIALOGS_URL` names a VictoriaLogs server; a hub without one asks agents for no log source, so low-power hubs run without it ([ADR-011](./adr/011-metric-and-log-storage.md)). VictoriaLogs must run with `-delete.enable` and `-retentionPeriod=90d`: the server deletes what each source keeps for less, the lines of sources an owner stops sharing, and the oldest day while the store is over its cap. [deploy/compose.yaml](../deploy/compose.yaml) has the service under the `logs` profile, on a network of its own with the server.
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `VICTORIALOGS_URL` | No | none (logs off) | VictoriaLogs base URL, `http://host:port`, on a private network: the API has no authentication |
+| `VICTORIALOGS_URL` | No | none (logs off) | VictoriaLogs base URL, `http://host:port` without credentials, on a private network |
+| `VICTORIALOGS_PASSWORD` | With the URL | none | Password the server signs in with, as the user `headquarter`. VictoriaLogs takes it from `httpAuth_username` and `httpAuth_password` with `-envflag.enable`, never from its command line. `setup.sh` makes one |
 | `LOGS_RETENTION_DAYS` | No | `14` | Days a log source keeps its lines unless its owner chooses 1 to 90 |
 | `LOGS_MAX_MB` | No | `1024` | Size cap of the log store in MiB, at least 100; checked every 10 minutes, the oldest day of the device that uses most goes first. With Docker Compose, `LOGS_STORE_MAX_MB` (default `2048`) caps VictoriaLogs itself and has to stay well above this |
 

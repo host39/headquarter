@@ -1,5 +1,5 @@
 //! The hub's log store on VictoriaLogs ([ADR-011]): the core's [`LogStore`] over VictoriaLogs'
-//! HTTP API, plain HTTP on the compose network, where the service is never exposed.
+//! HTTP API, plain HTTP with a password on a compose network of the hub and the log store.
 //!
 //! - Lines go to `/insert/jsonline` with `device` and `source` as stream fields, so every device
 //!   and source is its own stream; `name`, `level`, `path` and the extra fields are plain fields.
@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use headquarter_core::{
     APP_FIELD, DomainError, DomainResult, LogCounts, LogFilter, LogKey, LogQuery, LogSelector,
@@ -23,6 +25,7 @@ use headquarter_core::{
 };
 use headquarter_protocol::{Level, Source};
 use http_body_util::{BodyExt, Full, Limited};
+use hyper::header::HeaderValue;
 use hyper::{Method, Request, Uri};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
@@ -31,6 +34,9 @@ use jiff::Timestamp;
 use url::Url;
 use url::form_urlencoded::Serializer;
 use uuid::Uuid;
+
+/// The user the hub signs in to VictoriaLogs as (`httpAuth.username`).
+pub const USER: &str = "headquarter";
 
 /// Time one request may take: below the 30 seconds a request to the hub gets, so the caller learns
 /// that the log store failed.
@@ -61,24 +67,37 @@ pub struct AddressError(String);
 #[derive(Clone)]
 pub struct VictoriaLogs {
     base: String,
+    /// The `Authorization` header of every request, marked sensitive so it is never printed.
+    authorization: HeaderValue,
     client: Client<HttpConnector, Full<Bytes>>,
 }
 
 impl VictoriaLogs {
-    /// The store at `address`, such as `http://victorialogs:9428`. Plain HTTP only: the service
-    /// stays on the compose network.
-    pub fn new(address: &str) -> Result<Self, AddressError> {
+    /// The store at `address`, such as `http://victorialogs:9428`, signed in to as [`USER`] with
+    /// `password`. Plain HTTP only: the service stays on the compose network. The address carries
+    /// no credentials, since the server logs it.
+    pub fn new(address: &str, password: &str) -> Result<Self, AddressError> {
         let url = Url::parse(address)
-            .map_err(|error| AddressError(format!("{address} is not a URL: {error}")))?;
+            .map_err(|error| AddressError(format!("the address is not a URL: {error}")))?;
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(AddressError(
+                "the address must not hold a user or a password".to_owned(),
+            ));
+        }
         if url.scheme() != "http" || url.host_str().is_none() || url.query().is_some() {
             return Err(AddressError(format!(
                 "{address} must be http://host:port, on the compose network"
             )));
         }
+        let basic = BASE64.encode(format!("{USER}:{password}"));
+        let mut authorization = HeaderValue::from_str(&format!("Basic {basic}"))
+            .map_err(|error| AddressError(format!("the password is unusable: {error}")))?;
+        authorization.set_sensitive(true);
         let mut connector = HttpConnector::new();
         connector.set_connect_timeout(Some(Duration::from_secs(5)));
         Ok(Self {
             base: url.as_str().trim_end_matches('/').to_owned(),
+            authorization,
             client: Client::builder(TokioExecutor::new()).build(connector),
         })
     }
@@ -98,6 +117,7 @@ impl VictoriaLogs {
             .method(method)
             .uri(uri)
             .header(hyper::header::CONTENT_TYPE, content_type)
+            .header(hyper::header::AUTHORIZATION, self.authorization.clone())
             .body(Full::new(Bytes::from(body)))
             .map_err(|error| DomainError::internal(key, error))?;
         let response = tokio::time::timeout(TIMEOUT, async {
@@ -615,8 +635,9 @@ mod tests {
 
     #[test]
     fn refuses_addresses_off_the_compose_network() {
-        assert!(VictoriaLogs::new("http://victorialogs:9428").is_ok());
-        assert!(VictoriaLogs::new("https://logs.example.com").is_err());
-        assert!(VictoriaLogs::new("victorialogs:9428").is_err());
+        assert!(VictoriaLogs::new("http://victorialogs:9428", "secret").is_ok());
+        assert!(VictoriaLogs::new("https://logs.example.com", "secret").is_err());
+        assert!(VictoriaLogs::new("victorialogs:9428", "secret").is_err());
+        assert!(VictoriaLogs::new("http://user:word@victorialogs:9428", "secret").is_err());
     }
 }

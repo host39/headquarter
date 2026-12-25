@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Creates `deploy/.env` from `env.sample` (mode 0600) and `deploy/apps/apps.yaml` from
 # `apps.sample.yaml`, and fills every empty secret: the database
-# password, the RSAuth keys and the setup token of the first administrator. Builds the image first,
+# and log store passwords, the RSAuth keys and the setup token of the first administrator. Builds the image first,
 # since `server opaque-setup` generates AUTH_OPAQUE_SETUP. Running it again changes nothing that
 # is set: never rotate an installation's keys this way.
 set -euo pipefail
@@ -34,6 +34,7 @@ fill() {
 fill DB_PASSWORD "$(random)"
 fill AUTH_ENCRYPTION_KEY "$(random)"
 fill AUTH_SETUP_TOKEN "$(random)"
+fill VICTORIALOGS_PASSWORD "$(random)"
 if ! grep -qE '^AUTH_OPAQUE_SETUP=.' .env; then
   docker compose build api
   setup=$(docker run --rm --log-driver=none headquarter-api opaque-setup)

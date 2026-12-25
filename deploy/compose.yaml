@@ -56,10 +56,11 @@ services:
       - "127.0.0.1:3000:3000"
       # The device listener: agents dial it with mutual TLS, so no HTTPS proxy sits in front.
       - "${DEVICE_ADDRESS:-127.0.0.1}:3443:3443"
-    networks: [hub]
+    networks: [hub, logs]
 
-  # Device logs (ADR-011), only with `--profile logs`. Not published: only the server reaches it,
-  # on the private `hub` network. The server deletes lines past each source's retention and keeps
+  # Device logs (ADR-011), only with `--profile logs`. Not published, on the network `logs` that
+  # only the server shares, and behind a password: programs on this machine can reach a
+  # container's address. The server deletes lines past each source's retention and keeps
   # the store under LOGS_MAX_MB; VictoriaLogs' own limits below are the backstop.
   victorialogs:
     image: victoriametrics/victoria-logs:v1.56.0
@@ -75,12 +76,20 @@ services:
       - -memory.allowedPercent=20
       # The server deletes stopped-sharing sources and expired lines through delete tasks.
       - -delete.enable
+      # Reads the two flags below from the environment, so the password is not in the process list.
+      - -envflag.enable
+    environment:
+      httpAuth_username: headquarter
+      httpAuth_password: ${VICTORIALOGS_PASSWORD:-}
     volumes:
       - logs:/data
-    networks: [hub]
+    networks: [logs]
 
 networks:
   hub:
+  # The server and the log store only; nothing else belongs here.
+  logs:
+    internal: true
 
 volumes:
   postgres:

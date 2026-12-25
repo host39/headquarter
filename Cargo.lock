@@ -1083,6 +1083,7 @@ name = "headquarter-victorialogs"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "bytes",
  "headquarter-core",
  "headquarter-protocol",
