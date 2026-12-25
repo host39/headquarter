@@ -169,27 +169,63 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      # Apple's package format holds times, so only the programs inside are compared.
+      # Apple's package format holds times, so the publish job compares what the two packages hold.
       - name: Package for macOS
-        if: matrix.copy == 'first' && endsWith(matrix.target, '-apple-darwin')
+        if: endsWith(matrix.target, '-apple-darwin')
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: bash scripts/agent-pkg.sh "$VERSION" "$TARGET" "dist/$TARGET/headquarter-agent" package
 
       - name: Upload the package
-        if: matrix.copy == 'first' && endsWith(matrix.target, '-apple-darwin')
+        if: endsWith(matrix.target, '-apple-darwin')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: agent-package-${{ matrix.target }}
+          name: agent-package-${{ matrix.copy }}-${{ matrix.target }}
           path: package/
+          if-no-files-found: error
+          retention-days: 3
+
+  # One SBOM for the shipped dependency tree; the Linux targets share it. Its tool comes from a
+  # third party, so it runs in a job without secrets or write access.
+  sbom:
+    name: SBOM
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      SOURCE_DATE_EPOCH: ${{ needs.version.outputs.epoch }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-cyclonedx
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-cyclonedx@0.5.10
+
+      - name: List the dependencies
+        run: |
+          cargo cyclonedx --manifest-path apps/agent/Cargo.toml --no-build-deps --spec-version 1.6 \
+            --format json --target x86_64-unknown-linux-musl --override-filename sbom
+          mkdir sbom-out
+          cp apps/agent/sbom.json "sbom-out/headquarter-agent-$VERSION.cdx.json"
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-sbom
+          path: sbom-out/
           if-no-files-found: error
           retention-days: 3
 
   publish:
     name: Sign and publish
-    needs: [version, build, build-computer]
+    needs: [version, build, build-computer, sbom]
     # A skipped build-computer would skip this job and the feed without a condition of their own.
-    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.build-computer.result == 'success' || (needs.build-computer.result == 'skipped' && vars.ENABLE_EXE != 'true' && vars.ENABLE_DMG != 'true')) }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.sbom.result == 'success' && (needs.build-computer.result == 'success' || (needs.build-computer.result == 'skipped' && vars.ENABLE_EXE != 'true' && vars.ENABLE_DMG != 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
@@ -207,15 +243,10 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Install cargo-cyclonedx
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
-        with:
-          tool: cargo-cyclonedx@0.5.10
-
       - name: Install minisign
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends minisign
+          sudo apt-get install -y -q --no-install-recommends minisign libarchive-tools
 
       - name: Download the first builds
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -234,8 +265,15 @@ jobs:
       - name: Download the macOS packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: agent-package-*
+          pattern: agent-package-first-*
           path: release
+          merge-multiple: true
+
+      - name: Download the second macOS packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: agent-package-second-*
+          path: second-packages
           merge-multiple: true
 
       - name: Require reproducible binaries
@@ -245,6 +283,10 @@ jobs:
               echo "The two builds of ${binary#first/} differ" >&2
               exit 1
             }
+          done
+          shopt -s nullglob
+          for package in release/*.pkg; do
+            bash scripts/agent-pkg-compare.sh "$package" "second-packages/${package#release/}"
           done
 
       # The OpenWrt packages are signed with the feed key while they are built.
@@ -257,12 +299,11 @@ jobs:
           [ -n "$AGENT_APK_KEY" ] || { echo "AGENT_APK_KEY is not set" >&2; exit 1; }
           bash scripts/agent-release.sh "$VERSION" first release
 
-      # One SBOM for the shipped dependency tree; the Linux targets share it.
-      - name: SBOM
-        run: |
-          cargo cyclonedx --manifest-path apps/agent/Cargo.toml --no-build-deps --spec-version 1.6 \
-            --format json --target x86_64-unknown-linux-musl --override-filename sbom
-          cp apps/agent/sbom.json "release/headquarter-agent-$VERSION.cdx.json"
+      - name: Download the SBOM
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-sbom
+          path: release
 
       - name: Sign
         env:

@@ -195,7 +195,7 @@ Release binaries follow ADR-007 and ADR-012. `scripts/agent-build.sh <target>` b
 | `scripts/agent-size.sh <target> <binary>` | Fails when the binary is over its target's budget |
 | `scripts/agent-smoke.sh <target> <binary>` | Enrolls against a stand-in TLS hub under qemu-user: the handshake with the pinned key must work, and a wrong pin must be refused |
 | `scripts/agent-release.sh <version> <binaries> <output>` | One tarball per ISA (binary and LICENSE), the packages below, with `ENABLE_EXE=true` also the Windows programs, with `ENABLE_DMG=true` the macOS packages, `release.json` with each file's SHA-256 and size, `SHA256SUMS` |
-| `scripts/agent-sign.sh <output>` | Signs `release.json` with minisign and checks the signature against a key in `packages/protocol/release.pub` |
+| `scripts/agent-sign.sh <output>` | Signs `release.json` with minisign, checks the signature against a key in `packages/protocol/release.pub`, and writes `SHA256SUMS` over every file `release.json` names, the manifest, its signature and the SBOM |
 
 Locally they need rustup, `cargo install --locked cargo-zigbuild cargo-auditable`, Zig (`pip install ziglang` works), and for the smoke test `openssl`, `python3` and `qemu-user`.
 
@@ -203,7 +203,7 @@ Locally they need rustup, `cargo install --locked cargo-zigbuild cargo-auditable
 
 **Windows and macOS are switched off** until shortly before the first release, because their runners are slow and scarce. Their checks and release files need a GitHub repository variable set to `true`: `ENABLE_EXE` for Windows, `ENABLE_DMG` for macOS on Apple silicon and Intel. The code is kept working meanwhile: a change to it is type-checked for those targets from Linux where that is possible, and the pull request says what did not run.
 
-**Releases.** Pushing a tag `v<version>` that matches the workspace version runs `.github/workflows/agent-release.yml`: every target is built twice in separate jobs and the release fails if the two builds differ; then a job in the `release` environment assembles, adds a CycloneDX SBOM, signs, attests build provenance and the SBOM, and publishes a GitHub Release with the tarballs, `release.json`, `release.json.minisig`, the SBOM and `SHA256SUMS`. Check a download with `minisign -Vm release.json -p release.pub`, `sha256sum -c SHA256SUMS` and `gh attestation verify <file> --repo host39/headquarter`.
+**Releases.** Pushing a tag `v<version>` that matches the workspace version runs `.github/workflows/agent-release.yml`: every target is built twice in separate jobs and the release fails if the two builds differ, including what the macOS packages hold; then a job in the `release` environment assembles, adds a CycloneDX SBOM, signs, attests build provenance and the SBOM, and publishes a GitHub Release with the tarballs, `release.json`, `release.json.minisig`, the SBOM and `SHA256SUMS`. Check a download with `minisign -Vm release.json -p release.pub`, `sha256sum -c SHA256SUMS` and `gh attestation verify <file> --repo host39/headquarter`.
 
 Before the first release the owner sets up the key (ADR-012 leaves the choice between this default and signing offline open):
 
