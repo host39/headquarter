@@ -1,5 +1,5 @@
-# A proxy between the Headquarter agent and Docker or Podman (apps/agent/README.md,
-# "Containers"). It listens on a Unix socket for the agent's group and passes only the requests in
+# A proxy between the Headquarter agent and Docker (apps/agent/README.md, "Container Proxy");
+# headquarter-containers.container is the one for Podman. It listens on a Unix socket for the agent's group and passes only the requests in
 # haproxy.cfg. It has no network.
 name: headquarter-containers-proxy
 
@@ -15,9 +15,10 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     network_mode: none
+    environment:
+      ENGINE_SOCKET: /var/run/docker.sock
     volumes:
       - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
-      # For Podman, name its socket here, such as /run/podman/podman.sock.
       - ${ENGINE_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
       # Where the agent finds the socket; create it first, owned by user 99 and the agent's group.
-      - ${SOCKET_DIR:-/var/lib/headquarter-containers}:/run/headquarter
+      - ${SOCKET_DIR:-/var/lib/headquarter-containers/docker}:/run/headquarter

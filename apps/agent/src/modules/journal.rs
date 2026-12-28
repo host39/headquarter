@@ -17,7 +17,7 @@ use crate::process;
 use crate::system::{clean, now};
 
 /// The fields read of an entry; the cursor and the time always come with it.
-const FIELDS: &str = "MESSAGE,PRIORITY,SYSLOG_IDENTIFIER,_COMM,_PID,_SYSTEMD_UNIT";
+const FIELDS: &str = "MESSAGE,PRIORITY,SYSLOG_IDENTIFIER,_COMM,_PID,_SYSTEMD_UNIT,CONTAINER_ID";
 
 /// Most bytes of one entry. A longer one is skipped and counted.
 const ENTRY_BYTES: usize = 64 * 1024;
@@ -115,6 +115,11 @@ impl Journal {
         self.newest = text("__REALTIME_TIMESTAMP")
             .and_then(|micros| micros.parse::<u64>().ok())
             .map(|micros| micros / 1000);
+        // The output of a container whose engine logs to the journal, Podman's default. It is
+        // shared as `logs.docker` or `logs.podman`, never as part of the system journal.
+        if entry.contains_key("CONTAINER_ID") {
+            return;
+        }
         // `null` stands for a field too long to print.
         let unprinted = entry.get("MESSAGE").is_some_and(Value::is_null);
         self.skipped += u64::from(unprinted);
@@ -299,7 +304,6 @@ impl Tail for Journal {
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     use uuid::Uuid;
 
@@ -312,8 +316,9 @@ mod tests {
         let output_file = directory.join("output");
         fs::write(&output_file, output).expect("output");
         let program = directory.join("journalctl");
+        let text = directory.join("text");
         fs::write(
-            &program,
+            &text,
             format!(
                 "#!/bin/sh\necho \"$@\" > {}\ncat {}\n",
                 directory.join("args").display(),
@@ -321,7 +326,13 @@ mod tests {
             ),
         )
         .expect("script");
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("mode");
+        // Another process writes the program: a test that starts one at this moment would hand
+        // it our open file, and a file open for writing cannot run ("Text file busy").
+        let made = std::process::Command::new("install")
+            .args(["-m", "755"])
+            .args([&text, &program])
+            .status();
+        assert!(made.is_ok_and(|status| status.success()), "install");
         program
     }
 
@@ -340,7 +351,9 @@ mod tests {
             "\n",
             r#"{"__CURSOR":"s=2","PRIORITY":"6","_COMM":"cron","MESSAGE":[104,105,255]}"#,
             "\n",
-            r#"{"__CURSOR":"s=3","MESSAGE":"   "}"#,
+            r#"{"__CURSOR":"s=3","SYSLOG_IDENTIFIER":"wiki","_COMM":"conmon","CONTAINER_ID":"528bb9d4c426","MESSAGE":"shared as logs.podman"}"#,
+            "\n",
+            r#"{"__CURSOR":"s=4","MESSAGE":"   "}"#,
             "\nnot json\n",
         ));
         let mut journal = Journal::new(Some(program.clone()));
@@ -367,7 +380,7 @@ mod tests {
 
         journal.read(&shared(Level::Warning), &mut lines);
         let args = fs::read_to_string(program.with_file_name("args")).expect("args");
-        assert!(args.contains("--after-cursor=s=3"), "{args}");
+        assert!(args.contains("--after-cursor=s=4"), "{args}");
 
         // Turned off and on again: back to the end.
         journal.read(&Policy::default(), &mut lines);

@@ -307,7 +307,8 @@ export const ContainersTab: FC<TabProps> = ({ report }) => {
       ) : (
         <DataTable
           rows={rows}
-          rowKey={({ engine, name }) => `${engine} ${name}`}
+          // Rootful and rootless Podman may each have a container of one name.
+          rowKey={(row) => `${rows.indexOf(row)} ${row.name}`}
           columns={[
             {
               label: "Name",
