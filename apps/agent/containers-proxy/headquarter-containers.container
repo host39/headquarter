@@ -1,0 +1,36 @@
+# A proxy between the Headquarter agent and Podman, as a Quadlet unit (apps/agent/README.md,
+# "Container Proxy"). It listens on a Unix socket for the agent's group and passes only the
+# requests in haproxy.cfg. It has no network. The same file serves rootful Podman, as a system
+# unit, and a rootless user, as a unit of that user: systemd fills in the paths.
+[Unit]
+Description=Headquarter container proxy
+Wants=podman.socket
+After=podman.socket
+
+[Container]
+Image=docker.io/library/haproxy:3.4.10-alpine
+ContainerName=headquarter-containers-%U
+# The user the unit runs as, who owns the engine's socket and the folder below. In a rootless
+# container this is not the machine's root.
+User=0
+DropCapability=all
+NoNewPrivileges=true
+ReadOnly=true
+Network=none
+# Stop at once; the image's own signal waits for open connections.
+StopSignal=SIGTERM
+# SELinux, where it is on, keeps containers from the engine's socket.
+SecurityLabelDisable=true
+Environment=ENGINE_SOCKET=/run/podman/podman.sock
+Volume=./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+# The folder, not the socket: podman.socket makes a new one each time it starts.
+Volume=%t/podman:/run/podman:ro
+# Where the agent finds the socket, by user id (0 for rootful). Create it first, owned by that user,
+# with the agent's group and the setgid bit, which gives the socket that group.
+Volume=/var/lib/headquarter-containers/%U:/run/headquarter
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=multi-user.target default.target

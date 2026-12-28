@@ -24,7 +24,7 @@ trap cleanup EXIT
 
 docker run -d --name "$probe" busybox sh -c 'echo probe line; sleep 300' >/dev/null
 docker compose up -d
-socket=$SOCKET_DIR/docker.sock
+socket=$SOCKET_DIR/engine.sock
 for _ in $(seq 50); do [[ -S $socket ]] && break; sleep 0.2; done
 [[ "$(stat -c '%a %g' "$socket")" == "660 $AGENT_GID" ]] ||
   { echo "the socket is not for the agent's group alone" >&2; exit 1; }

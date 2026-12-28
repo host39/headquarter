@@ -33,7 +33,7 @@ classify() (
       apps/api/*|apps/mcp/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*|\
       packages/notify/*|packages/victorialogs/*)
         rust=true ;;
-      scripts/agent-*) agent=true ;;
+      scripts/agent-*|scripts/containers-proxy-*) agent=true ;;
       deploy/*|scripts/deploy-check.sh) rust=true image=true ;;
       rustfmt.toml) rust=true ;;
       packages/contracts/*) rust=true ts=true ;;

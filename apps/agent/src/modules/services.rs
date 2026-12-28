@@ -57,6 +57,9 @@ fn rows(output: &str) -> Vec<Record> {
                 active
             };
             let name = clean(value("Id")?.trim_end_matches(".service"))?;
+            if health_check(&name) {
+                return None;
+            }
             let row = Record::from([
                 ("name".to_owned(), name),
                 ("state".to_owned(), clean(state)?),
@@ -70,6 +73,13 @@ fn rows(output: &str) -> Vec<Record> {
     });
     rows.truncate(VALUE_ITEMS);
     rows.into_iter().map(|(_, row)| row).collect()
+}
+
+/// Whether a unit is one that Podman makes to run a container's health check, named after the
+/// container's id. It fails with the check, which `containers.list` reports as the health.
+fn health_check(name: &str) -> bool {
+    let id = name.split('-').next().unwrap_or_default();
+    id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 impl Collector for Services {
@@ -120,7 +130,9 @@ mod tests {
         let output = "Id=ssh.service\nActiveState=active\nSubState=running\nNRestarts=0\n\n\
             Id=app.service\nActiveState=activating\nSubState=auto-restart\nNRestarts=4\n\n\
             NRestarts=0\nId=nightly-backup.service\nActiveState=failed\nSubState=failed\n\n\
-            Id=back.service\nActiveState=active\nSubState=running\nNRestarts=2\n";
+            Id=back.service\nActiveState=active\nSubState=running\nNRestarts=2\n\n\
+            Id=b6fc3edbc1bac89d47df67e5027c3b9716019c5328c0336e16fb089f25d2c3d7-706afd903e71de93.service\n\
+            ActiveState=failed\nSubState=failed\nNRestarts=0\n";
         let listed = Value::Records(rows(output));
         assert!(listed.check(FieldId::Services).is_ok());
         let Value::Records(rows) = listed else {

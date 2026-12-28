@@ -106,7 +106,7 @@ A module implements `Collector` (reads catalog fields), `Tail` (reads new log li
 | `network` (default) | `modules::network`, `netlink` | `net.addresses` (one rtnetlink address dump; kind `wireguard`, `tailscale` or `local`; loopback and IPv6 link-local left out), `net.dns` (`/etc/resolv.conf`, or the upstream servers of systemd-resolved or OpenWrt's dnsmasq when it lists only local resolvers); `modules::tailnet`: `net.tailnet` (see ZTNET Network Status) |
 | `apps` (default) | `modules::apps` | `apps.host39`: installed packages in the dpkg or apk database whose homepage is under `github.com/host39/` |
 | `containers` (default) | `modules::containers` | Linux only: `containers.list`, one row per container of every engine: `engine` (`docker` or `podman`), `name`, `image`, `state` (`running`, `exited`, `restarting` and so on), `health` (`healthy`, `unhealthy` or `starting`, for one with a health check), `restarts` and `app` (see Containers) |
-| `services` (default) | `modules::services` | Linux with systemd only: `services.list`, one row per service that failed or that systemd restarted: `name`, `state`, `restarts`. A job run by a timer is a service too, and is listed as failed until it runs well. A plain cron job is not seen |
+| `services` (default) | `modules::services` | Linux with systemd only: `services.list`, one row per service that failed or that systemd restarted: `name`, `state`, `restarts`. A job run by a timer is a service too, and is listed as failed until it runs well. A plain cron job is not seen. The units Podman makes for health checks are left out: `containers.list` has the health |
 | `health` (default) | `modules::smart` | Linux only: `health.smart`, one row per disk (see Disk Health) |
 | `logs` (default) | `modules::journal`, `modules::logread`, `modules::files`, `modules::containers` | Log sources (see Logs): `logs.journal` (Linux), `logs.logread` (OpenWrt), `logs.docker` and `logs.podman` (Linux, with `containers`), and files at the paths of the policy |
 | `router` (default) | `modules::router`, `uci`, `wireguard` | OpenWrt only: `router.leases` (dnsmasq's lease file and odhcpd's, at the `leasefile` their UCI sections name; one row per address with MAC and hostname), `router.hosts` (`host` and `domain` sections of `/etc/config/dhcp` with a name and an address), `router.routes` (the main table from `/proc/net/route` and `/proc/net/ipv6_route`; rejected, local, loopback, link-local and multicast routes left out), `router.peers` (each WireGuard interface's peers over generic netlink: public key, endpoint, last handshake in Unix seconds; private and preshared keys are never parsed, and the buffer is zeroed), `router.firewall` (each zone's input, output and forward policy from `/etc/config/firewall`); the capabilities `dns.servers`, `hosts.entries` and `routes.static` (`modules::changes`, see OpenWrt Changes), and `tailnet.refresh` where ZTNET is installed (`modules::names`) |
@@ -129,9 +129,14 @@ When ZTNET installs the agent beside the official Tailscale daemon ([ADR-006](..
 
 ### Containers
 
-`modules::containers` reads Docker and Podman through the Docker Engine API, which Podman serves too, with plain HTTP/1.1 on a Unix socket or a loopback TCP port. A container's `health` comes from the list's status text, so it works through the proxy. The agent sends only `GET` requests: `/version` once per endpoint (an engine component named Podman makes it `podman`), `/containers/json?all=1`, and `/containers/{id}/json` for each container's restart count. An inspect answer also holds the container's environment; the agent parses past it and keeps only `RestartCount`. Each request times out after 5 seconds.
+`modules::containers` reads Docker and Podman with plain HTTP/1.1 on a Unix socket or a loopback TCP port. The agent sends only `GET` requests, first `/version` once per endpoint (an engine component named Podman makes it `podman`). Each request times out after 5 seconds.
 
-- **Which engines.** The `containers` config key lists the endpoints. Left out, the agent uses `/run/docker.sock` and `/run/podman/podman.sock` where they exist. A machine with neither, or with `"containers": []`, reports `containers.list` as unavailable, never as an empty list. An endpoint that does not answer leaves the whole value out of that sample (logged once as `agent.containers.unreadable` until it answers again), so a partial list never stands in for the whole one. A rootless Podman socket (`/run/user/<uid>/podman/podman.sock`) is read only when listed.
+- **Docker** answers `/containers/json?all=1`. A container's `health` comes from the list's status text, so it works through the proxy; its restart count comes from `/containers/{id}/json`. That answer also holds the container's environment; the agent parses past it and keeps only `RestartCount`.
+- **Podman** (tested with 4.9 and 5.4) answers its own list, `/v5.0.0/libpod/containers/json?all=1`, which holds health and restart counts, so nothing is inspected. Its Docker-compatible list has no health.
+
+- **Which engines.** The `containers` config key lists the endpoints. Left out, the agent uses `/run/docker.sock` and `/run/podman/podman.sock` where they exist. A machine with neither, or with `"containers": []`, reports `containers.list` as unavailable, never as an empty list. An endpoint that does not answer leaves the whole value out of that sample (logged once as `agent.containers.unreadable` until it answers again), so a partial list never stands in for the whole one. The agent's user can open neither Podman's rootful socket nor the socket of a rootless user (`/run/user/<uid>/podman/podman.sock`), whose folders are closed to it, so Podman always needs the [proxy](#container-proxy) and its sockets in this key: one for the rootful engine and one for each rootless user.
+- **Quadlet containers** are services too. systemd removes the container when its service stops and makes a new one, so a stopped one is missing from the list, not `exited`, and its `restarts` starts at 0 again. `services.list` has the failures and restarts of rootful ones; those of a rootless user's services are not reported yet.
+- **One name twice.** Give containers names that differ between the engines of a machine. Alerts, app links and logs go by engine and name, and rootful and rootless Podman are both `podman`.
 - **`app`.** The value of the container's `headquarter.app` label, which an owner sets to name the app the container serves (`labels: { headquarter.app: Wiki }` in a compose file), else the host39 repository of an image whose `org.opencontainers.image.source` label is under `github.com/host39/`. Hub app records (#35) match on it. No other label is read.
 - **Access.** The engine sockets belong to `root` and the `docker` group. Whoever can use them can start a privileged container, which is root on the machine, so the package never adds the agent's user to that group and the agent works without it. A proxy that passes every `GET` for containers is not enough either: `/containers/{id}/archive` hands out any file of a container and the inspect answer its environment, secrets included. Run the [proxy that ships here](#container-proxy) instead. Until the agent can reach an engine, `containers.list` stays without a value and the warning above names the endpoint and the error (`Permission denied` on the raw socket).
 - **Measured** on 2026-12-19 against Docker 29.9.3 on x86_64: `headquarter-agent sample` listed a running container with its `headquarter.app` label, one exited after three restarts (`restarts` 3) and one only created; with the socket moved away it reported `containers.list` as unavailable.
@@ -156,22 +161,57 @@ sudo systemctl restart headquarter-agent
 
 ### Container Proxy
 
-[containers-proxy](./containers-proxy/) is HAProxy with a configuration that passes `GET /version`, `GET /containers/json` and `GET /containers/{id}/logs`, and answers `403` to everything else. It listens on a Unix socket for the agent's group, not on a port, which every account on the machine could reach. Copy the folder to the device, then from it, as root:
+[containers-proxy](./containers-proxy/) is HAProxy with a configuration that passes `GET /version`, `GET /containers/json`, Podman's own list and `GET /containers/{id}/logs`, and answers `403` to everything else. It listens on a Unix socket for the agent's group, not on a port, which every account on the machine could reach. Copy the folder to the device, then follow the steps of each engine from it, as root.
+
+#### Docker
 
 ```bash
 export AGENT_GID=$(getent group headquarter-agent | cut -d: -f3)
 export ENGINE_GID=$(stat -c %g /var/run/docker.sock)
-install -d -o 99 -g headquarter-agent -m 750 /var/lib/headquarter-containers
+install -d -o 99 -g headquarter-agent -m 750 /var/lib/headquarter-containers/docker
 printf 'AGENT_GID=%s\nENGINE_GID=%s\n' "$AGENT_GID" "$ENGINE_GID" > .env
 docker compose up -d
 ```
 
-Set `"containers": ["/var/lib/headquarter-containers/docker.sock"]` in the agent's config and restart it. For Podman, add `ENGINE_SOCKET=/run/podman/podman.sock` to `.env` and take `ENGINE_GID` from that socket.
+Set `"containers": ["/var/lib/headquarter-containers/docker/engine.sock"]` in the agent's config and restart it. Docker's restart counts are lost: they come from the inspect request, which the proxy refuses, so `restarts` stays empty.
 
-- **Restart counts are lost.** They come from the inspect request, which the proxy refuses, so `restarts` stays empty.
+#### Podman
+
+The proxy is a [Quadlet unit](./containers-proxy/headquarter-containers.container), the same file for rootful Podman and for a rootless user. For rootful Podman:
+
+```bash
+install -D -m 644 -t /etc/containers/systemd/headquarter-containers haproxy.cfg headquarter-containers.container
+install -d -g headquarter-agent -m 2750 /var/lib/headquarter-containers/0
+systemctl daemon-reload
+systemctl enable --now podman.socket
+systemctl start headquarter-containers
+```
+
+For the containers of a rootless user, here `apps`, who needs lingering on (`loginctl enable-linger apps`) to have them run without a login:
+
+```bash
+uid=$(id -u apps)
+install -D -m 644 -t "/etc/containers/systemd/users/$uid/headquarter-containers" haproxy.cfg headquarter-containers.container
+install -d -o apps -g headquarter-agent -m 2750 "/var/lib/headquarter-containers/$uid"
+systemctl --user -M apps@ daemon-reload
+systemctl --user -M apps@ enable --now podman.socket
+systemctl --user -M apps@ start headquarter-containers
+```
+
+List every engine in the agent's config, with the user's id in place of 1500, and restart the agent:
+
+```json
+"containers": ["/var/lib/headquarter-containers/0/engine.sock", "/var/lib/headquarter-containers/1500/engine.sock"]
+```
+
+- **Quieter journal.** Podman's service writes several lines to the journal for each time it is asked. `Environment=LOGGING=--log-level=warn` under `[Service]` in a drop-in of `podman.service` (`systemctl edit podman.service`, and `systemctl --user edit podman.service` for the user) stops that.
+- **The proxy lists itself**, as `headquarter-containers-<uid>`.
+
+#### Both Engines
+
 - **Logs.** A device that shares no container logs can remove the `logs` lines of `haproxy.cfg`, since a container's output can hold secrets too.
 
-`scripts/containers-proxy-check.sh` runs the shipped configuration against a real engine.
+`scripts/containers-proxy-check.sh` runs the shipped configuration against a real Docker, and `scripts/containers-proxy-podman-check.sh` runs the unit against rootful and rootless Podman and reads both with the agent.
 
 ### Logs
 
@@ -179,9 +219,9 @@ Log sources (#36) are catalog fields of the Personal class, so they start off on
 
 - **Levels.** Each line carries `debug`, `info`, `warning` or `error`. The journal and logread filter by syslog priority on the device (0 to 3 is error, 4 warning, 5 and 6 info, 7 debug), so lines below the minimum are never read. Container and file lines take the level a line names where programs write it, `level=warn` or a word such as `ERROR`, `[debug]` or `warn:` at its start behind the time (words further in do not count), else `info` (`warning` for a container's standard error); lines below the minimum are dropped before buffering.
 - **No history.** A source starts at its end when it is shared and again whenever it is shared after being off, and positions live in memory, so a restart starts every source at its end and no line is sent twice. Lines written while the agent was stopped are not sent.
-- **`logs.journal`** runs `journalctl --output=json --priority=0..N`, after the cursor of the last entry read, at most 2048 entries and 8 MiB per read. An entry over 64 KiB is skipped, and when a full read ends more than five minutes back the agent jumps to the present; the log says how many lines are missing. Lines carry `pid` and `unit`. Reading the system journal needs the `systemd-journal` group, which the service unit adds (`SupplementaryGroups`); without it `journalctl` sees only the agent's own entries.
+- **`logs.journal`** runs `journalctl --output=json --priority=0..N`, after the cursor of the last entry read, at most 2048 entries and 8 MiB per read. An entry over 64 KiB is skipped, and when a full read ends more than five minutes back the agent jumps to the present; the log says how many lines are missing. Lines carry `pid` and `unit`. Reading the system journal needs the `systemd-journal` group, which the service unit adds (`SupplementaryGroups`); without it `journalctl` sees only the agent's own entries. The output of containers whose engine logs to the journal (Podman's default) is left out: it is shared as `logs.podman` or `logs.docker`, or not at all.
 - **`logs.logread`** runs `logread -t` (the ring buffer of `logd`) and keeps the newest time it sent and how many lines carried it, since `logread` has no cursor. Lines carry `pid`.
-- **`logs.docker`, `logs.podman`** read `GET /containers/{id}/logs?timestamps=1&since=` for each running container of each shared engine, on the endpoints of Containers (the [shipped proxy](#container-proxy) passes it). Lines carry the container's name and, as `app`, its app (the `headquarter.app` label), so the hub can show an app's logs (#99). An engine no endpoint serves is unavailable.
+- **`logs.docker`, `logs.podman`** read `GET /containers/{id}/logs?timestamps=1&since=` for each running container of each shared engine, on the endpoints of Containers (the [shipped proxy](#container-proxy) passes it). Lines carry the container's name and, as `app`, its app (the `headquarter.app` label), so the hub can show an app's logs (#99). An engine no endpoint serves is unavailable. An endpoint that does not answer does not hold the others back. Podman gives times in whole seconds. What a Quadlet container wrote after the last read goes with the container when its service stops.
 - **Files** are expanded one component at a time (at most 64 files per pattern) and resolved through links; a file whose resolved path no longer matches the pattern is skipped, so a link cannot lead outside an allowed folder. Files are followed by inode and offset like `tail -F`: a replaced or shorter file (rotation) is read from its start, a file that appears later from its start, at most 256 KiB per file per read. A last line without its newline waits for the next read. The service reads with `ProtectSystem=strict`, so it sees `/var/log` read-only; files readable only by `adm` need that group added in a drop-in (`systemctl edit headquarter-agent`, `SupplementaryGroups=systemd-journal adm`). Phones have no paths (ADR-013).
 - **Buffer (#52).** Lines wait in RAM in a ring of `log_buffer` bytes (64 KiB on OpenWrt, 1 MiB elsewhere), apart from the sample buffer, so a log burst never pushes out metrics. When it is full the oldest lines go; the next batch carries `dropped`, the count since the last batch the hub took, and the hub logs it. Nothing is written to flash. Batches hold at most 2048 lines and are gzipped like reports.
 - **Measured** only in tests and against VictoriaLogs 1.56 on x86_64 on 2026-12-19. Memory and CPU on a real router with logs on are not measured yet.
