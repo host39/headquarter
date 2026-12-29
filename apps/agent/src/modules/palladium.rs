@@ -1,4 +1,4 @@
-//! Read-only client for Palladium's proposed local v2 socket. The caller supplies an
+//! Read-only client for Palladium's local v2 socket. The caller supplies an
 //! administrator-configured socket path and a deadline. Replies are owned by the caller;
 //! this client does not collect, spool or log them.
 
@@ -15,6 +15,9 @@ use thiserror::Error;
 /// The proposal counts the terminating newline against this limit.
 const FRAME_BYTES: usize = 1024 * 1024;
 const MAX_WAIT: Duration = Duration::from_secs(3);
+const MAX_PAGE: u16 = 256;
+const MAX_SESSION_TOKEN_BYTES: usize = 256;
+const SESSION_LIFETIME: Duration = Duration::from_secs(60 * 60);
 
 /// The complete set of read operations this client can send.
 #[derive(Serialize)]
@@ -55,7 +58,7 @@ pub enum ReadError {
     ServiceStopped,
     #[error("the local firewall service denied this read")]
     PermissionDenied,
-    #[error("the local firewall reply did not use the proposed v2 contract")]
+    #[error("the local firewall reply did not use the v2 contract")]
     Incompatible,
     #[error("the local firewall request timed out")]
     TimedOut,
@@ -65,17 +68,105 @@ pub enum ReadError {
     InvalidRequest,
     #[error("reload firewall activity from the start")]
     CursorReset,
+    #[error("the local firewall service does not support this read")]
+    Unsupported,
     #[error("the local firewall service rejected this read")]
     Rejected,
     #[error("the local firewall transport failed")]
     Transport,
 }
 
+/// An Activity read session for one configured socket. Close it explicitly when finished.
+/// The daemon also expires abandoned sessions. The token stays private to this handle.
+pub struct ActivitySession<'a> {
+    socket_path: &'a Path,
+    token: String,
+    expires: Instant,
+}
+
+impl<'a> ActivitySession<'a> {
+    pub fn open(socket_path: &'a Path, deadline: Instant) -> Result<Self, ReadError> {
+        let expires = Instant::now() + SESSION_LIFETIME;
+        let result = exchange(
+            socket_path,
+            SessionOperation::OpenSession,
+            None,
+            deadline,
+            |result| session_token(result).is_some(),
+        )?;
+        let token = session_token(&result).ok_or(ReadError::Incompatible)?;
+        Ok(Self {
+            socket_path,
+            token: token.to_owned(),
+            expires,
+        })
+    }
+
+    pub fn read(&self, query: ReadQuery<'_>, deadline: Instant) -> Result<Value, ReadError> {
+        if !matches!(
+            &query,
+            ReadQuery::Activity { .. } | ReadQuery::ActivityChanges { .. }
+        ) {
+            return Err(ReadError::InvalidRequest);
+        }
+        self.check_lifetime()?;
+        read_query(
+            self.socket_path,
+            query,
+            Some(&self.token),
+            deadline.min(self.expires),
+        )
+    }
+
+    pub fn close(self, deadline: Instant) -> Result<(), ReadError> {
+        self.check_lifetime()?;
+        exchange(
+            self.socket_path,
+            SessionOperation::CloseSession,
+            Some(&self.token),
+            deadline.min(self.expires),
+            |result| {
+                result
+                    .as_object()
+                    .is_some_and(|fields| fields.len() == 1 && result["closed"] == true)
+            },
+        )
+        .map(|_| ())
+    }
+
+    fn check_lifetime(&self) -> Result<(), ReadError> {
+        if Instant::now() < self.expires {
+            Ok(())
+        } else {
+            Err(ReadError::PermissionDenied)
+        }
+    }
+}
+
+fn session_token(result: &Value) -> Option<&str> {
+    result.get("session")?.as_str().filter(|token| {
+        !token.is_empty()
+            && token.len() <= MAX_SESSION_TOKEN_BYTES
+            && !token
+                .chars()
+                .any(|ch| ch.is_control() || ch.is_whitespace())
+    })
+}
+
 #[derive(Serialize)]
-struct Request<'a> {
+#[serde(tag = "op", rename_all = "snake_case")]
+enum SessionOperation {
+    OpenSession,
+    CloseSession,
+}
+
+#[derive(Serialize)]
+struct Request<'a, Operation> {
     version: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<&'a str>,
     #[serde(flatten)]
-    query: &'a ReadQuery<'a>,
+    operation: Operation,
 }
 
 #[derive(Deserialize)]
@@ -90,7 +181,8 @@ struct Denial {
     code: String,
 }
 
-/// Reads one versioned result. The result retains every field the daemon permitted, including
+/// Reads one versioned result without opening a session. Use [`ActivitySession`] for Activity
+/// reads on daemons that require one. The result retains every field the daemon permitted, including
 /// the distinction between an omitted field and an empty collection. No unversioned fallback
 /// is made and no daemon-provided message is kept in an error.
 pub fn read(
@@ -98,13 +190,21 @@ pub fn read(
     query: ReadQuery<'_>,
     deadline: Instant,
 ) -> Result<Value, ReadError> {
-    match &query {
-        ReadQuery::Activity { limit: 0, .. } | ReadQuery::ActivityChanges { limit: 0, .. } => {
+    read_query(socket_path, query, None, deadline)
+}
+
+fn read_query(
+    socket_path: &Path,
+    query: ReadQuery<'_>,
+    session: Option<&str>,
+    deadline: Instant,
+) -> Result<Value, ReadError> {
+    let cursor = match &query {
+        ReadQuery::Activity { limit, .. } | ReadQuery::ActivityChanges { limit, .. }
+            if !(1..=MAX_PAGE).contains(limit) =>
+        {
             return Err(ReadError::InvalidRequest);
         }
-        _ => {}
-    }
-    let cursor = match &query {
         ReadQuery::Activity { before, .. } => *before,
         ReadQuery::ActivityChanges { cursor, .. } => Some(*cursor),
         _ => None,
@@ -115,10 +215,23 @@ pub fn read(
     if cursor.is_some_and(|value| value.len() >= FRAME_BYTES) {
         return Err(ReadError::Oversized);
     }
+    exchange(socket_path, &query, session, deadline, |result| {
+        valid_result(&query, result)
+    })
+}
+
+fn exchange(
+    socket_path: &Path,
+    operation: impl Serialize,
+    session: Option<&str>,
+    deadline: Instant,
+    validate: impl FnOnce(&Value) -> bool,
+) -> Result<Value, ReadError> {
     let deadline = deadline.min(Instant::now() + MAX_WAIT);
     let mut request = serde_json::to_vec(&Request {
         version: 2,
-        query: &query,
+        session,
+        operation,
     })
     .map_err(|_| ReadError::InvalidRequest)?;
     if request.len() >= FRAME_BYTES {
@@ -140,11 +253,12 @@ pub fn read(
     remaining(deadline)?;
     let reply: Reply = serde_json::from_slice(&response).map_err(|_| ReadError::Incompatible)?;
     let result = match (reply.ok, reply.result, reply.error) {
-        (true, Some(result), None) if valid_result(&query, &result) => Ok(result),
+        (true, Some(result), None) if validate(&result) => Ok(result),
         (false, None, Some(error)) => Err(match error.code.as_str() {
             "permission_denied" => ReadError::PermissionDenied,
             "cursor_reset" => ReadError::CursorReset,
             "unsupported_version" => ReadError::Incompatible,
+            "unsupported" => ReadError::Unsupported,
             _ => ReadError::Rejected,
         }),
         _ => Err(ReadError::Incompatible),
@@ -165,6 +279,13 @@ fn valid_result(query: &ReadQuery<'_>, value: &Value) -> bool {
                 && value["permissions"]
                     .as_array()
                     .is_some_and(|items| items.iter().all(Value::is_string))
+                && value.get("operations").is_none_or(|operations| {
+                    operations.as_array().is_some_and(|items| {
+                        items
+                            .iter()
+                            .all(|item| item.as_str().is_some_and(|op| !op.is_empty()))
+                    })
+                })
                 && value["revisions"].is_object()
                 && cache["enabled"].is_boolean()
                 && cache["generation"]
@@ -185,11 +306,12 @@ fn valid_result(query: &ReadQuery<'_>, value: &Value) -> bool {
         ReadQuery::Workloads => array("workloads") && text("rules_revision"),
         ReadQuery::Rules => array("rules") && text("rules_revision"),
         ReadQuery::Activity { .. } => {
-            array("entries")
-                && text("generation")
-                && text("changes_cursor")
-                && value.get("older_cursor").is_some_and(|cursor| {
-                    cursor.is_null() || cursor.as_str().is_some_and(|text| !text.is_empty())
+            text("generation")
+                && array("entries")
+                && ["older_cursor", "changes_cursor"].into_iter().all(|name| {
+                    value
+                        .get(name)
+                        .is_some_and(|cursor| cursor.is_null() || text(name))
                 })
         }
         ReadQuery::ActivityChanges { .. } => {
@@ -264,54 +386,67 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::thread;
 
+    use serde_json::json;
     use uuid::Uuid;
+
+    fn with_exchanges<T>(exchanges: Vec<(Value, Vec<u8>)>, run: impl FnOnce(&Path) -> T) -> T {
+        let path = std::env::temp_dir().join(format!("hq-firewall-{}.sock", Uuid::now_v7()));
+        let listener = UnixListener::bind(&path).expect("fixture socket");
+        listener.set_nonblocking(true).expect("bounded accept");
+        let fixture = thread::spawn(move || {
+            for (request, response) in exchanges {
+                let deadline = Instant::now() + MAX_WAIT;
+                let mut client = loop {
+                    match listener.accept() {
+                        Ok((client, _)) => break client,
+                        Err(error)
+                            if error.kind() == io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
+                        {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => panic!("fixture did not receive a connection: {error}"),
+                    }
+                };
+                client
+                    .set_read_timeout(Some(MAX_WAIT))
+                    .expect("bounded read");
+                let mut line = String::new();
+                BufReader::new(&client)
+                    .read_line(&mut line)
+                    .expect("request line");
+                assert!(line.ends_with('\n'));
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).expect("request"),
+                    request
+                );
+                // Oversized fixtures can be cut off by the client before this write finishes.
+                if let Err(error) = client.write_all(&response) {
+                    assert!(matches!(
+                        error.kind(),
+                        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                    ));
+                }
+            }
+        });
+        let result = run(&path);
+        fixture.join().expect("fixture reply");
+        fs::remove_file(path).expect("remove fixture socket");
+        result
+    }
 
     fn with_socket(
         request: Value,
         response: Vec<u8>,
         query: ReadQuery<'_>,
     ) -> Result<Value, ReadError> {
-        let path = std::env::temp_dir().join(format!("hq-firewall-{}.sock", Uuid::now_v7()));
-        let listener = UnixListener::bind(&path).expect("fixture socket");
-        listener.set_nonblocking(true).expect("bounded accept");
-        let fixture = thread::spawn(move || {
-            let deadline = Instant::now() + MAX_WAIT;
-            let mut client = loop {
-                match listener.accept() {
-                    Ok((client, _)) => break client,
-                    Err(error)
-                        if error.kind() == io::ErrorKind::WouldBlock
-                            && Instant::now() < deadline =>
-                    {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(error) => panic!("fixture did not receive a connection: {error}"),
-                }
-            };
-            client
-                .set_read_timeout(Some(MAX_WAIT))
-                .expect("bounded read");
-            let mut line = String::new();
-            BufReader::new(&client)
-                .read_line(&mut line)
-                .expect("request line");
-            assert!(line.ends_with('\n'));
-            assert_eq!(
-                serde_json::from_str::<Value>(&line).expect("request"),
-                request
-            );
-            // Oversized fixtures can be cut off by the client before this write finishes.
-            if let Err(error) = client.write_all(&response) {
-                assert!(matches!(
-                    error.kind(),
-                    io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
-                ));
-            }
-        });
-        let result = read(&path, query, Instant::now() + MAX_WAIT);
-        fixture.join().expect("fixture reply");
-        fs::remove_file(path).expect("remove fixture socket");
-        result
+        with_exchanges(vec![(request, response)], |path| {
+            read(path, query, Instant::now() + MAX_WAIT)
+        })
+    }
+
+    fn wire(request: Value, response: Value) -> (Value, Vec<u8>) {
+        (request, format!("{response}\n").into_bytes())
     }
 
     fn query(wire: &Value) -> ReadQuery<'_> {
@@ -360,6 +495,195 @@ mod tests {
             };
             assert_eq!(result, expected, "{}", example["name"]);
         }
+    }
+
+    #[test]
+    fn reads_current_activity_pages_in_one_session_and_closes_it() {
+        let capabilities = json!({
+            "version": 2, "device": "fixture-device", "grant_generation": "fixture:grants:1",
+            "permissions": ["activity.read"], "workload_kinds": ["application"],
+            "policy_versions": [1], "revisions": {},
+            "operations": ["capabilities", "open_session", "close_session", "activity"],
+            "cache": {
+                "enabled": false, "status_ttl_seconds": 0, "rules_ttl_seconds": 0,
+                "activity_ttl_seconds": 0, "max_memory_mb": 0, "generation": "fixture"
+            }
+        });
+        let page = json!({
+            "generation": "fixture:activity:1",
+            "entries": [{
+                "id": "2", "kind": "allowed", "target": {"kind": "application", "id": "fixture"},
+                "first": 1, "last": 2, "count": 1
+            }],
+            "older_cursor": "older-fixture:1",
+            "changes_cursor": null
+        });
+        let older = json!({
+            "generation": "fixture:activity:1",
+            "entries": [{
+                "id": "1", "kind": "allowed", "target": {"kind": "application", "id": "fixture"},
+                "first": 1, "last": 1, "count": 1
+            }],
+            "older_cursor": null,
+            "changes_cursor": null
+        });
+        with_exchanges(
+            vec![
+                wire(
+                    json!({"version": 2, "op": "capabilities"}),
+                    json!({"ok": true, "result": capabilities}),
+                ),
+                wire(
+                    json!({"version": 2, "op": "open_session"}),
+                    json!({"ok": true, "result": {"session": "opaque-fixture-session"}}),
+                ),
+                wire(
+                    json!({"version": 2, "session": "opaque-fixture-session", "op": "activity", "limit": 1}),
+                    json!({"ok": true, "result": page}),
+                ),
+                wire(
+                    json!({"version": 2, "session": "opaque-fixture-session", "op": "activity",
+                        "before": "older-fixture:1", "limit": 1}),
+                    json!({"ok": true, "result": older}),
+                ),
+                wire(
+                    json!({"version": 2, "session": "opaque-fixture-session", "op": "close_session"}),
+                    json!({"ok": true, "result": {"closed": true}}),
+                ),
+            ],
+            |path| {
+                let deadline = || Instant::now() + MAX_WAIT;
+                assert_eq!(
+                    read(path, ReadQuery::Capabilities, deadline()),
+                    Ok(capabilities)
+                );
+                let session = ActivitySession::open(path, deadline()).expect("open fixture");
+                assert_eq!(
+                    session.read(ReadQuery::Status, deadline()),
+                    Err(ReadError::InvalidRequest)
+                );
+                let activity = |before, limit| ReadQuery::Activity {
+                    filter: None,
+                    before,
+                    limit,
+                };
+                assert_eq!(
+                    session.read(activity(None, MAX_PAGE + 1), deadline()),
+                    Err(ReadError::InvalidRequest)
+                );
+                assert_eq!(session.read(activity(None, 1), deadline()), Ok(page));
+                assert_eq!(
+                    session.read(activity(Some("older-fixture:1"), 1), deadline()),
+                    Ok(older)
+                );
+                session.close(deadline()).expect("close fixture");
+            },
+        );
+    }
+
+    #[test]
+    fn keeps_cursor_reset_revocation_and_unsupported_incremental_reads_distinct() {
+        let denial = |code| json!({"ok":false, "error":{"code":code, "message":"fixture only"}});
+        with_exchanges(
+            vec![
+                wire(
+                    json!({"version": 2, "op": "open_session"}),
+                    json!({"ok":true, "result":{"session":"opaque-fixture-session"}}),
+                ),
+                wire(
+                    json!({"version": 2, "session": "opaque-fixture-session", "op": "activity",
+                    "limit": 1, "before":"expired-fixture:1"}),
+                    denial("cursor_reset"),
+                ),
+                wire(
+                    json!({"version": 2, "session": "opaque-fixture-session", "op": "activity_changes",
+                    "limit": 1, "cursor":"changes-fixture"}),
+                    denial("unsupported"),
+                ),
+                wire(
+                    json!({"version": 2, "session": "opaque-fixture-session", "op": "activity",
+                    "limit": 1}),
+                    denial("permission_denied"),
+                ),
+                wire(
+                    json!({"version": 2, "session": "opaque-fixture-session", "op": "close_session"}),
+                    denial("permission_denied"),
+                ),
+            ],
+            |path| {
+                let deadline = || Instant::now() + MAX_WAIT;
+                let session = ActivitySession::open(path, deadline()).expect("open fixture");
+                let page = |before| ReadQuery::Activity {
+                    filter: None,
+                    before,
+                    limit: 1,
+                };
+                assert_eq!(
+                    session.read(page(Some("expired-fixture:1")), deadline()),
+                    Err(ReadError::CursorReset)
+                );
+                assert_eq!(
+                    session.read(
+                        ReadQuery::ActivityChanges {
+                            cursor: "changes-fixture",
+                            limit: 1
+                        },
+                        deadline()
+                    ),
+                    Err(ReadError::Unsupported)
+                );
+                assert_eq!(
+                    session.read(page(None), deadline()),
+                    Err(ReadError::PermissionDenied)
+                );
+                assert_eq!(session.close(deadline()), Err(ReadError::PermissionDenied));
+            },
+        );
+    }
+
+    #[test]
+    fn requires_explicit_cursor_fields_and_rejects_expired_sessions() {
+        let query = ReadQuery::Activity {
+            filter: None,
+            before: None,
+            limit: 1,
+        };
+        assert!(valid_result(
+            &query,
+            &json!({"entries": [], "generation": "fixture", "older_cursor": null, "changes_cursor": null})
+        ));
+        assert!(!valid_result(
+            &query,
+            &json!({"entries": [], "generation": "fixture", "older_cursor": null})
+        ));
+        assert!(!valid_result(
+            &query,
+            &json!({"entries": [], "generation": "fixture", "older_cursor": null, "changes_cursor": ""})
+        ));
+        assert!(!valid_result(
+            &query,
+            &json!({"entries": [], "generation": "fixture", "older_cursor": null, "changes_cursor": false})
+        ));
+        assert!(!valid_result(
+            &ReadQuery::ActivityChanges {
+                cursor: "fixture",
+                limit: 1
+            },
+            &json!({"upserts": [], "deleted": [], "generation": "fixture", "changes_cursor": null, "has_more": false})
+        ));
+        let expired = ActivitySession {
+            socket_path: Path::new("/nonexistent-palladium-fixture.sock"),
+            token: "expired-fixture".to_owned(),
+            expires: Instant::now(),
+        };
+        assert_eq!(
+            expired.read(query, Instant::now() + MAX_WAIT),
+            Err(ReadError::PermissionDenied)
+        );
+        assert_eq!(
+            expired.close(Instant::now() + MAX_WAIT),
+            Err(ReadError::PermissionDenied)
+        );
     }
 
     #[test]
