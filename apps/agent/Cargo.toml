@@ -53,7 +53,7 @@ containers = []
 # Collectors of failed and restarted systemd services (`systemctl`) and of what disks say about
 # themselves, and `smart`, the root command that asks the disks (`smartctl`). Report nothing on
 # OpenWrt.
-services = []
+services = ["dep:rustix"]
 # Collector of OpenWrt's DHCP leases, static hosts, routes, WireGuard peers (generic netlink) and
 # firewall zones, from UCI files, lease files and /proc/net. Reports nothing on plain Linux.
 router = ["dep:rustix"]

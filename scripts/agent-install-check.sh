@@ -49,6 +49,11 @@ systemd-analyze verify "$unit" headquarter-agent-update.service headquarter-agen
   headquarter-agent-smart.service headquarter-agent-smart.timer
 # The disk health check (#167) is the owner's to turn on.
 if systemctl is-enabled --quiet headquarter-agent-smart.timer; then exit 1; fi
+# The user exporter is installed for opt-in only.
+grep -qx 'ExecStart=/usr/bin/headquarter-agent user-services' \
+  /usr/lib/systemd/user/headquarter-agent-user-services.service
+test -f /usr/lib/systemd/user/headquarter-agent-user-services.timer
+if systemctl --global is-enabled --quiet headquarter-agent-user-services.timer; then exit 1; fi
 # The updater (#31) waits for a request; without one it does not run.
 systemctl is-enabled --quiet headquarter-agent-update.path
 systemctl is-active --quiet headquarter-agent-update.path
@@ -92,6 +97,7 @@ chmod 0755 "$tarball/headquarter-agent"
 cp "$packaging/install.sh" "$packaging/headquarter-agent.service" \
   "$packaging/headquarter-agent-update.service" "$packaging/headquarter-agent-update.path" \
   "$packaging/headquarter-agent-smart.service" "$packaging/headquarter-agent-smart.timer" \
+  "$packaging/headquarter-agent-user-services.service" "$packaging/headquarter-agent-user-services.timer" \
   "$packaging/sysusers.conf" "$packaging/tmpfiles.conf" "$tarball/"
 "$tarball/install.sh"
 [[ "$(stat -c '%a %U %G' /var/lib/headquarter-agent)" == "700 headquarter-agent headquarter-agent" ]]
@@ -99,6 +105,9 @@ grep -qx 'ExecStart=/usr/local/bin/headquarter-agent run' \
   /usr/local/lib/systemd/system/headquarter-agent.service
 grep -qx 'ExecStart=/usr/local/bin/headquarter-agent update-apply' \
   /usr/local/lib/systemd/system/headquarter-agent-update.service
+grep -qx 'ExecStart=/usr/local/bin/headquarter-agent user-services' \
+  /usr/local/lib/systemd/user/headquarter-agent-user-services.service
+test -f /usr/local/lib/systemd/user/headquarter-agent-user-services.timer
 systemctl is-enabled --quiet headquarter-agent-update.path
 systemd-analyze verify "$unit" headquarter-agent-update.service headquarter-agent-update.path \
   headquarter-agent-smart.service headquarter-agent-smart.timer
@@ -106,5 +115,7 @@ systemd-analyze verify "$unit" headquarter-agent-update.service headquarter-agen
 [[ ! -e /usr/local/bin/headquarter-agent && ! -e /usr/local/lib/systemd/system/$unit ]]
 [[ ! -e /usr/local/lib/systemd/system/headquarter-agent-update.path ]]
 [[ ! -e /usr/local/lib/systemd/system/headquarter-agent-smart.timer ]]
+[[ ! -e /usr/local/lib/systemd/user/headquarter-agent-user-services.service ]]
+[[ ! -e /usr/local/lib/systemd/user/headquarter-agent-user-services.timer ]]
 rm -rf /etc/headquarter-agent /var/lib/headquarter-agent
 echo "Install check passed"

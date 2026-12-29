@@ -1,17 +1,20 @@
-//! `services.list` (#167): the systemd services that failed or that systemd restarted, from
-//! `systemctl show`, which any user may ask. A scheduled job run by a timer is a service too, so
-//! a job that fails is listed until it runs well. Healthy services are not named.
+//! `services.list`: systemd services that failed or restarted. System status comes from
+//! `systemctl show`. Opted-in users export their status from their own user manager.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use headquarter_protocol::limits::VALUE_ITEMS;
+use headquarter_protocol::limits::{TEXT_BYTES, VALUE_ITEMS};
 use headquarter_protocol::{FieldId, Platform, Value};
+use serde::{Deserialize, Serialize};
 
 use crate::modules::Collector;
 use crate::process;
-use crate::system::clean;
+
+mod snapshots;
+
+pub use crate::modules::services::snapshots::refresh_user;
 
 type Record = BTreeMap<String, String>;
 
@@ -19,6 +22,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Services {
     systemd: bool,
+    root: PathBuf,
     /// Whether the last call failed, so a lasting failure is logged once.
     failing: bool,
 }
@@ -27,15 +31,73 @@ impl Services {
     pub fn new(root: &Path) -> Self {
         Self {
             systemd: root.join("run/systemd/system").is_dir(),
+            root: root.to_owned(),
             failing: false,
         }
     }
 }
 
-/// The rows of `systemctl show` output, one block of `Key=value` lines per service: failed ones
-/// first, then restarted ones.
-fn rows(output: &str) -> Vec<Record> {
-    let mut rows: Vec<(bool, Record)> = output
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Service {
+    name: String,
+    state: String,
+    restarts: u64,
+}
+
+impl Service {
+    fn valid(&self) -> bool {
+        // systemd unit names use ASCII, including the backslash in escaped names.
+        !self.name.is_empty()
+            && self.name.len() <= TEXT_BYTES
+            && self
+                .name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b":_.@-\\".contains(&byte))
+            && matches!(
+                self.state.as_str(),
+                "active"
+                    | "inactive"
+                    | "activating"
+                    | "deactivating"
+                    | "failed"
+                    | "reloading"
+                    | "maintenance"
+                    | "refreshing"
+                    | "restarting"
+            )
+            && (self.state == "failed" || self.restarts > 0)
+    }
+
+    fn record(self, manager: &str) -> Record {
+        let mut row = Record::from([
+            ("name".to_owned(), self.name),
+            ("state".to_owned(), self.state),
+            ("restarts".to_owned(), self.restarts.to_string()),
+        ]);
+        if manager != "system" {
+            row.insert("manager".to_owned(), manager.to_owned());
+        }
+        row
+    }
+}
+
+fn query(user: bool) -> Result<Vec<Service>, String> {
+    let mut arguments = vec![
+        "show",
+        "--no-pager",
+        "--property=Id,ActiveState,SubState,NRestarts",
+        "*.service",
+    ];
+    if user {
+        arguments.insert(0, "--user");
+    }
+    process::run("systemctl", &arguments, TIMEOUT).map(|output| rows(&output))
+}
+
+/// One block of `Key=value` lines per service: failed ones first, then restarted ones.
+fn rows(output: &str) -> Vec<Service> {
+    let mut rows: Vec<Service> = output
         .split("\n\n")
         .filter_map(|block| {
             let value = |key: &str| {
@@ -56,23 +118,96 @@ fn rows(output: &str) -> Vec<Record> {
             } else {
                 active
             };
-            let name = clean(value("Id")?.trim_end_matches(".service"))?;
-            if health_check(&name) {
+            let name = value("Id")?.strip_suffix(".service")?;
+            if health_check(name) {
                 return None;
             }
-            let row = Record::from([
-                ("name".to_owned(), name),
-                ("state".to_owned(), clean(state)?),
-                ("restarts".to_owned(), restarts.to_string()),
-            ]);
-            Some((failed, row))
+            let row = Service {
+                name: name.to_owned(),
+                state: state.to_owned(),
+                restarts,
+            };
+            row.valid().then_some(row)
         })
         .collect();
-    rows.sort_by(|(a_failed, a), (b_failed, b)| {
-        (b_failed, &a["name"]).cmp(&(a_failed, &b["name"]))
-    });
-    rows.truncate(VALUE_ITEMS);
-    rows.into_iter().map(|(_, row)| row).collect()
+    rows.sort_by(|a, b| (b.state == "failed", &a.name).cmp(&(a.state == "failed", &b.name)));
+    rows
+}
+
+/// With user managers, report coverage separately from service rows. A truncated source can
+/// still report observed problems but cannot say whether an omitted service recovered.
+fn records(
+    system: Option<Vec<Service>>,
+    users: BTreeMap<String, Option<snapshots::Snapshot>>,
+) -> Option<Vec<Record>> {
+    if users.is_empty() {
+        let system = system?;
+        // A partial system-only list would mark omitted services healthy. Leave it out and let
+        // the last complete report go stale.
+        return (system.len() <= VALUE_ITEMS).then(|| {
+            system
+                .into_iter()
+                .map(|service| service.record("system"))
+                .collect()
+        });
+    }
+
+    let mut coverage = BTreeMap::new();
+    let mut rows = Vec::new();
+    coverage.insert("system".to_owned(), system.is_some());
+    if let Some(system) = system {
+        rows.extend(
+            system
+                .into_iter()
+                .map(|service| ("system".to_owned(), service)),
+        );
+    }
+    for (manager, snapshot) in users {
+        coverage.insert(
+            manager.clone(),
+            snapshot.as_ref().is_some_and(|snapshot| snapshot.complete),
+        );
+        if let Some(snapshot) = snapshot {
+            rows.extend(
+                snapshot
+                    .services
+                    .into_iter()
+                    .map(|service| (manager.clone(), service)),
+            );
+        }
+    }
+    rows.sort_by_key(|(_, service)| service.state != "failed");
+    let system_observed = coverage["system"];
+    let mut limit = VALUE_ITEMS - coverage.len() + usize::from(system_observed);
+    if system_observed
+        && rows
+            .iter()
+            .skip(limit)
+            .any(|(manager, _)| manager == "system")
+    {
+        // A system scope that loses rows also needs a marker.
+        limit -= 1;
+    }
+    for (manager, _) in rows.iter().skip(limit) {
+        coverage.insert(manager.clone(), false);
+    }
+    let mut result: Vec<_> = rows
+        .into_iter()
+        .take(limit)
+        .map(|(manager, service)| service.record(&manager))
+        .collect();
+    for (manager, observed) in coverage {
+        if !observed || manager != "system" {
+            result.push(Record::from([
+                ("manager".to_owned(), manager),
+                (
+                    "state".to_owned(),
+                    if observed { "observed" } else { "unavailable" }.to_owned(),
+                ),
+            ]));
+        }
+    }
+    Some(result)
 }
 
 /// Whether a unit is one that Podman makes to run a container's health check, named after the
@@ -99,23 +234,22 @@ impl Collector for Services {
         if !self.systemd || !wanted.contains(&FieldId::Services) {
             return;
         }
-        let arguments = [
-            "show",
-            "--no-pager",
-            "--property=Id,ActiveState,SubState,NRestarts",
-            "*.service",
-        ];
-        match process::run("systemctl", &arguments, TIMEOUT) {
-            Ok(output) => {
+        let system = match query(false) {
+            Ok(rows) => {
                 self.failing = false;
-                values.insert(FieldId::Services, Value::Records(rows(&output)));
+                Some(rows)
             }
             Err(error) => {
                 if !self.failing {
                     tracing::warn!(error = %error, "agent.services.unreadable");
                 }
                 self.failing = true;
+                None
             }
+        };
+        let users = snapshots::read_users(&self.root);
+        if let Some(records) = records(system, users) {
+            values.insert(FieldId::Services, Value::Records(records));
         }
     }
 }
@@ -133,7 +267,7 @@ mod tests {
             Id=back.service\nActiveState=active\nSubState=running\nNRestarts=2\n\n\
             Id=b6fc3edbc1bac89d47df67e5027c3b9716019c5328c0336e16fb089f25d2c3d7-706afd903e71de93.service\n\
             ActiveState=failed\nSubState=failed\nNRestarts=0\n";
-        let listed = Value::Records(rows(output));
+        let listed = Value::Records(records(Some(rows(output)), BTreeMap::new()).unwrap());
         assert!(listed.check(FieldId::Services).is_ok());
         let Value::Records(rows) = listed else {
             unreachable!()
@@ -150,6 +284,75 @@ mod tests {
                 ["back", "active", "2"],
             ]
         );
+    }
+
+    #[test]
+    fn combines_system_and_user_units_without_treating_missing_snapshots_as_healthy() {
+        let failed = "Id=web.service\nActiveState=failed\nSubState=failed\nNRestarts=0\n";
+        let list = records(
+            Some(rows(failed)),
+            BTreeMap::from([
+                (
+                    "user:1001".to_owned(),
+                    Some(snapshots::Snapshot {
+                        complete: true,
+                        services: rows(failed),
+                    }),
+                ),
+                ("user:1002".to_owned(), None),
+            ]),
+        )
+        .unwrap();
+        assert!(
+            Value::Records(list.clone())
+                .check(FieldId::Services)
+                .is_ok()
+        );
+        assert_eq!(list[0]["name"], "web");
+        assert!(!list[0].contains_key("manager"));
+        assert_eq!(list[1]["name"], "web");
+        assert_eq!(list[1]["manager"], "user:1001");
+        assert_eq!(list[2]["state"], "observed");
+        assert_eq!(list[3]["manager"], "user:1002");
+        assert_eq!(list[3]["state"], "unavailable");
+    }
+
+    #[test]
+    fn caps_the_report_without_hiding_failed_services_or_claiming_complete_coverage() {
+        let system = || {
+            (0..VALUE_ITEMS)
+                .map(|index| Service {
+                    name: format!("service-{index}"),
+                    state: "active".to_owned(),
+                    restarts: 1,
+                })
+                .collect()
+        };
+        let system_only = records(Some(system()), BTreeMap::new()).unwrap();
+        assert_eq!(system_only.len(), VALUE_ITEMS);
+        assert!(system_only.iter().all(|row| row.contains_key("name")));
+
+        let failed = rows("Id=web.service\nActiveState=failed\nSubState=failed\nNRestarts=0\n");
+        let mut oversized = system();
+        oversized.extend(rows(
+            "Id=web.service\nActiveState=failed\nSubState=failed\nNRestarts=0\n",
+        ));
+        assert!(records(Some(oversized), BTreeMap::new()).is_none());
+        let with_user = records(
+            Some(system()),
+            BTreeMap::from([(
+                "user:1001".to_owned(),
+                Some(snapshots::Snapshot {
+                    complete: true,
+                    services: failed,
+                }),
+            )]),
+        )
+        .unwrap();
+        assert_eq!(with_user.len(), VALUE_ITEMS);
+        assert_eq!(with_user[0]["name"], "web");
+        assert_eq!(with_user[VALUE_ITEMS - 2]["manager"], "system");
+        assert_eq!(with_user[VALUE_ITEMS - 2]["state"], "unavailable");
     }
 
     #[test]

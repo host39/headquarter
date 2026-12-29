@@ -125,6 +125,16 @@ export const diskHealth = ({ problem, health }: Row): string => problem || healt
 
 const PLURAL = /s$/;
 
+function serviceText({ name, manager, state, restarts }: Row): string[] {
+  const source =
+    manager === "users" ? "user managers" : (manager?.replace(/^user:/, "user UID ") ?? "system");
+  if (!name) return state === "unavailable" ? [`Service status unavailable for ${source}`] : [];
+  const service = manager ? `${name} (${source})` : name;
+  return state === "failed"
+    ? [`${service} failed`]
+    : [`${service} restarted, ${restarts} in total`];
+}
+
 function rowsText(id: string, rows: Row[]): string {
   if (id === "net.addresses") {
     return rows
@@ -139,11 +149,7 @@ function rowsText(id: string, rows: Row[]): string {
     return rows.map((row) => `${row.disk} ${diskHealth(row)}`).join(", ");
   }
   if (id === "services.list") {
-    return rows
-      .map(({ name, state, restarts }) =>
-        state === "failed" ? `${name} failed` : `${name} restarted, ${restarts} in total`
-      )
-      .join(", ");
+    return rows.flatMap(serviceText).join(", ") || "None";
   }
   const name = fieldName(id);
   return `${rows.length} ${rows.length === 1 ? name.replace(PLURAL, "") : name}`;

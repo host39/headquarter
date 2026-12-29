@@ -61,7 +61,7 @@ Each `FieldId` has a category, a class, a kind with its unit, whether the hub ma
 | `net.tailnet` | Records: state, name, version, exit, exit_state, health (one row) | Standard | No | Linux, OpenWrt |
 | `apps.host39` | Records: name, version | Standard | No | All |
 | `containers.list` | Records: engine, name, image, state, health, restarts, app | Personal | No | Linux |
-| `services.list` | Records: name, state, restarts (only services that failed or restarted) | Personal | No | Linux |
+| `services.list` | Records: name, state, restarts for failed or restarted services. User units add manager (`user:<uid>`). Coverage records have manager and state (`observed` or `unavailable`) with no name | Personal | No | Linux |
 | `router.hosts` | Records: name, address | Personal | No | OpenWrt |
 | `router.routes` | Records: target, gateway, interface | Personal | No | OpenWrt |
 | `router.leases` | Records: address, mac, hostname | Personal | No | OpenWrt |

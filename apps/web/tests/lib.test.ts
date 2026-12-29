@@ -100,6 +100,14 @@ describe("fields", () => {
         { name: "web", state: "active", restarts: "3" },
       ])
     ).toBe("backup failed, web restarted, 3 in total");
+    expect(
+      valueText("services.list", [
+        { name: "web", state: "failed", restarts: "0", manager: "user:1001" },
+        { manager: "user:1001", state: "observed" },
+        { manager: "user:1002", state: "unavailable" },
+      ])
+    ).toBe("web (user UID 1001) failed, Service status unavailable for user UID 1002");
+    expect(valueText("services.list", [{ manager: "user:1001", state: "observed" }])).toBe("None");
     expect(valueText("services.list", [])).toBe("None");
   });
 });

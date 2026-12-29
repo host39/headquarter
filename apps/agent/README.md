@@ -12,6 +12,7 @@ headquarter-agent [--config <path>] sample
 headquarter-agent [--config <path>] apply <capability> <arguments>
 headquarter-agent [--config <path>] update-apply
 headquarter-agent smart                          # Linux
+headquarter-agent user-services                  # Linux
 headquarter-agent --version
 headquarter-agent install [--hub <host:port>]    # Windows
 headquarter-agent uninstall                      # Windows
@@ -24,6 +25,7 @@ headquarter-agent uninstall                      # Windows
 - `apply` runs one change on this machine the way a command from the hub runs, within the device policy (the owner policy lives on the hub), and prints the outcome as JSON: `{"outcome":"applied"}`, `{"outcome":"failed","reason":"..."}` or `{"outcome":"refused","reason":"policy.device_off"}`. It exits with 1 unless the change was applied. The arguments are the command's JSON, for example `headquarter-agent apply hosts.entries '{"op": "put", "name": "tv.lan", "address": "192.168.1.40"}'`. It is for trying a capability on a device by hand and for the OpenWrt package check.
 - `update-apply` is the updater (see Updates). The update unit runs it as root; it prints the outcome as JSON, or that no update was requested.
 - `smart` asks the disks for their health (see Disk Health). Its timer runs it as root.
+- `user-services` exports problem services from the current user's systemd manager (see [Rootless Service Status](#rootless-service-status)).
 - `install` and `uninstall` put the program and its services in place on Windows and take the services away (see Windows). The service manager starts `service` and `update-service`.
 
 The config path defaults to `/etc/headquarter-agent/config.json`, to `/etc/config/headquarter-agent` on OpenWrt (see OpenWrt Package) and to `C:\ProgramData\headquarter-agent\config.json` on Windows. Logs go to standard error as `LEVEL key field=value` lines; systemd and procd add the time. The Windows services write to a file, and so does the agent on macOS with `--log-file <path>` before the command. Secrets (the token secret, private keys) are never logged.
@@ -135,12 +137,39 @@ When ZTNET installs the agent beside the official Tailscale daemon ([ADR-006](..
 - **Podman** (tested with 4.9 and 5.4) answers its own list, `/v5.0.0/libpod/containers/json?all=1`, which holds health and restart counts, so nothing is inspected. Its Docker-compatible list has no health.
 
 - **Which engines.** The `containers` config key lists the endpoints. Left out, the agent uses `/run/docker.sock` and `/run/podman/podman.sock` where they exist. A machine with neither, or with `"containers": []`, reports `containers.list` as unavailable, never as an empty list. An endpoint that does not answer leaves the whole value out of that sample (logged once as `agent.containers.unreadable` until it answers again), so a partial list never stands in for the whole one. The agent's user can open neither Podman's rootful socket nor the socket of a rootless user (`/run/user/<uid>/podman/podman.sock`), whose folders are closed to it, so Podman always needs the [proxy](#container-proxy) and its sockets in this key: one for the rootful engine and one for each rootless user.
-- **Quadlet containers** are services too. systemd removes the container when its service stops and makes a new one, so a stopped one is missing from the list, not `exited`, and its `restarts` starts at 0 again. `services.list` has the failures and restarts of rootful ones; those of a rootless user's services are not reported yet.
+- **Quadlet containers** are services too. systemd removes the container when its service stops and makes a new one, so a stopped one disappears from the list and its `restarts` starts at 0 again. `services.list` includes rootful failures and restarts and those of users who enable [Rootless Service Status](#rootless-service-status).
 - **One name twice.** Give containers names that differ between the engines of a machine. Alerts, app links and logs go by engine and name, and rootful and rootless Podman are both `podman`.
 - **`app`.** The value of the container's `headquarter.app` label, which an owner sets to name the app the container serves (`labels: { headquarter.app: Wiki }` in a compose file), else the host39 repository of an image whose `org.opencontainers.image.source` label is under `github.com/host39/`. Hub app records (#35) match on it. No other label is read.
 - **Access.** The engine sockets belong to `root` and the `docker` group. Whoever can use them can start a privileged container, which is root on the machine, so the package never adds the agent's user to that group and the agent works without it. A proxy that passes every `GET` for containers is not enough either: `/containers/{id}/archive` hands out any file of a container and the inspect answer its environment, secrets included. Run the [proxy that ships here](#container-proxy) instead. Until the agent can reach an engine, `containers.list` stays without a value and the warning above names the endpoint and the error (`Permission denied` on the raw socket).
 - **Measured** on 2026-12-19 against Docker 29.9.3 on x86_64: `headquarter-agent sample` listed a running container with its `headquarter.app` label, one exited after three restarts (`restarts` 3) and one only created; with the socket moved away it reported `containers.list` as unavailable.
 - Container actions (start, stop, restart, pull, remove) are a later step, each a write capability that is off by default.
+
+### Rootless Service Status
+
+The Linux agent already reads the system manager. For a rootless Podman account, a user timer can read that account's manager once a minute and leave a snapshot of failed and restarted services. The agent can read the snapshot through its existing `headquarter-agent` group. The account keeps control of its own manager and socket. It also controls what appears in its snapshot, so opt in only accounts you trust to report their own service status.
+
+Upgrade the hub before upgrading reporting agents and enabling the exporter. Older hubs reject reports with the new service manager records. On an existing tarball installation, verify the release tarball as described under [Release Builds](#release-builds), then rerun its `sudo ./install.sh` once to install the new user units. The tarball auto-updater replaces the agent binary only.
+
+On the agent host, have the administrator create the shared directory and one export directory for each opted-in user. Replace `containers` with that account. The setgid bit gives new snapshots the agent's group, while the numeric directory name identifies their source.
+
+```bash
+user=containers
+uid=$(id -u "$user")
+sudo install -d -o root -g headquarter-agent -m 0751 /var/lib/headquarter-agent-user-services
+sudo install -d -o "$user" -g headquarter-agent -m 2710 "/var/lib/headquarter-agent-user-services/$uid"
+```
+
+In that user's login session, start the exporter and enable its timer. If the rootless services should keep running after logout, also keep the user's systemd manager running with `loginctl enable-linger` as part of the host's rootless service setup.
+
+```bash
+systemctl --user daemon-reload
+systemctl --user start headquarter-agent-user-services.service
+systemctl --user enable --now headquarter-agent-user-services.timer
+```
+
+Share `services.list` in the device policy to see the user UID next to affected services and to enable the [service alerts](../../docs/alerts.md). The same unit name in two managers has a separate alert instance for each. A missing or invalid export, or one older than five minutes, shows the account's status as unavailable. An alert stays open while its status is unavailable and can recover after a fresh snapshot and the normal calm period. The export accepts up to 32 users and reports up to 64 problems per user, with failed units first. If a snapshot or a report with user managers exceeds its row limit, listed problems still count and omitted services for that manager are treated as unknown. If a system-only report exceeds the limit, the agent leaves out the field and the last complete report goes stale.
+
+To turn reporting off, run `systemctl --user disable --now headquarter-agent-user-services.timer` in the user's session and remove the UID's export directory. Remove that registration before deleting the account so a future account with the same UID does not inherit it. Disable the timer before removing the agent package. An open alert for that manager needs a fresh recovery reading or an alert rule that excludes the instance.
 
 ### Disk Health
 
@@ -302,6 +331,7 @@ Releases also carry the Linux packages and the OpenWrt packages below, built fro
 | `headquarter-agent.service` | `/usr/lib/systemd/system/` (tarball: `/usr/local/lib/systemd/system/`) | The hardened service |
 | `headquarter-agent-update.service`, `.path` | the same | The root updater (see Updates) and its trigger, which starts it when the agent leaves `/var/lib/headquarter-agent/update/request.json` |
 | `headquarter-agent-smart.service`, `.timer` | the same | The root unit that asks the disks for their health, off until you enable the timer (see Disk Health) |
+| `headquarter-agent-user-services.service`, `.timer` | `systemd/user/` | The opt-in [rootless service status](#rootless-service-status) exporter |
 | `sysusers.conf` | `sysusers.d/headquarter-agent.conf` | System user and group `headquarter-agent` |
 | `tmpfiles.conf` | `tmpfiles.d/headquarter-agent.conf` | `/etc/headquarter-agent` (`0750 root:headquarter-agent`) and `/var/lib/headquarter-agent` (`0700`, the agent's) |
 | `config.example.json` | `/usr/share/doc/headquarter-agent/` (tarball: beside `install.sh`) | A config to start from |

@@ -78,9 +78,18 @@ impl Check {
                         "name"
                     };
                     let Some(name) = row.get(key) else { continue };
-                    let finding = self.row(name, row);
+                    let name = match row.get("manager") {
+                        Some(manager)
+                            if self.field() == Some(FieldId::Services)
+                                && user_service_manager(manager) =>
+                        {
+                            format!("{manager}/{name}")
+                        }
+                        _ => name.clone(),
+                    };
+                    let finding = self.row(&name, row);
                     // Two engines may each have a container of one name: the worse one counts.
-                    let known: &mut Finding = findings.entry(name.clone()).or_insert(Finding::Fine);
+                    let known: &mut Finding = findings.entry(name).or_insert(Finding::Fine);
                     match (&known, &finding) {
                         (Finding::Wrong(_), _) => {}
                         (Finding::Count(before), Finding::Count(now)) if before >= now => {}
@@ -128,6 +137,13 @@ impl Check {
         };
         wrong.map_or(Finding::Fine, Finding::Wrong)
     }
+}
+
+pub(crate) fn user_service_manager(manager: &str) -> bool {
+    manager.strip_prefix("user:").is_some_and(|uid| {
+        uid.parse::<u32>()
+            .is_ok_and(|parsed| parsed != 0 && parsed.to_string() == uid)
+    })
 }
 
 fn limit(field: FieldId, instance: &str, number: f64, above: f64) -> Finding {

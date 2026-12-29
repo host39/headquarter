@@ -265,11 +265,11 @@ impl FieldId {
                 false,
                 LINUX,
             ),
-            // Only services that failed, or that systemd restarted since they were started.
+            // Problem services and manager coverage. User units carry their manager identity.
             Self::Services => (
                 Services,
                 Personal,
-                Records(&["name", "state", "restarts"]),
+                Records(&["name", "state", "restarts", "manager"]),
                 false,
                 LINUX,
             ),

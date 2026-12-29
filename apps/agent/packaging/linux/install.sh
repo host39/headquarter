@@ -7,6 +7,7 @@ set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 units=/usr/local/lib/systemd/system
+user_units=/usr/local/lib/systemd/user
 [ "$(id -u)" -eq 0 ] || {
   echo "Run as root" >&2
   exit 1
@@ -22,6 +23,7 @@ if [ "${1-}" = --uninstall ]; then
   rm -f /usr/local/bin/headquarter-agent "$units/headquarter-agent.service" \
     "$units/headquarter-agent-update.service" "$units/headquarter-agent-update.path" \
     "$units/headquarter-agent-smart.service" "$units/headquarter-agent-smart.timer" \
+    "$user_units/headquarter-agent-user-services.service" "$user_units/headquarter-agent-user-services.timer" \
     /usr/local/lib/sysusers.d/headquarter-agent.conf /usr/local/lib/tmpfiles.d/headquarter-agent.conf
   systemctl daemon-reload
   echo "Removed. /etc/headquarter-agent and /var/lib/headquarter-agent are kept."
@@ -38,6 +40,11 @@ for unit in headquarter-agent.service headquarter-agent-update.service \
   chmod 0644 "$units/$unit"
 done
 install -m 0644 "$here/headquarter-agent-update.path" "$here/headquarter-agent-smart.timer" "$units/"
+install -d -m 0755 "$user_units"
+sed 's|^ExecStart=/usr/bin/|ExecStart=/usr/local/bin/|' "$here/headquarter-agent-user-services.service" \
+  > "$user_units/headquarter-agent-user-services.service"
+chmod 0644 "$user_units/headquarter-agent-user-services.service"
+install -m 0644 "$here/headquarter-agent-user-services.timer" "$user_units/"
 systemd-sysusers headquarter-agent.conf
 systemd-tmpfiles --create headquarter-agent.conf
 systemctl daemon-reload

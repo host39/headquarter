@@ -41,6 +41,9 @@ for unit in headquarter-agent-update.service headquarter-agent-update.path \
   headquarter-agent-smart.service headquarter-agent-smart.timer; do
   install -D -m 0644 "$packaging/$unit" "$tree/usr/lib/systemd/system/$unit"
 done
+for unit in headquarter-agent-user-services.service headquarter-agent-user-services.timer; do
+  install -D -m 0644 "$packaging/$unit" "$tree/usr/lib/systemd/user/$unit"
+done
 install -D -m 0644 "$packaging/sysusers.conf" "$tree/usr/lib/sysusers.d/headquarter-agent.conf"
 install -D -m 0644 "$packaging/tmpfiles.conf" "$tree/usr/lib/tmpfiles.d/headquarter-agent.conf"
 install -D -m 0644 "$ROOT/LICENSE" "$tree/usr/share/doc/headquarter-agent/copyright"
