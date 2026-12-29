@@ -176,7 +176,7 @@ jobs:
         run: pnpm boundaries
 
       - name: Run unit tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --features headquarter-agent/palladium
 
       - name: Run database tests
         run: bash scripts/with-env.sh apps/api/.env.local cargo test --workspace -- --ignored

@@ -26,6 +26,8 @@ pub mod macos;
 pub mod names;
 #[cfg(all(target_os = "linux", feature = "network"))]
 pub mod network;
+#[cfg(all(target_os = "linux", feature = "palladium"))]
+pub mod palladium;
 #[cfg(all(target_os = "linux", feature = "router"))]
 pub mod router;
 #[cfg(all(target_os = "linux", feature = "services"))]
