@@ -40,7 +40,7 @@ internal class Main : Activity() {
         enroll = Enroll(this)
         // A rotated window gets the intent that opened it again, which it has already followed.
         val link = intent.data.takeIf { state == null }
-        run({ it.call("status") }) { status ->
+        run({ it.status() }) { status ->
             when {
                 status.optJSONObject("ok")?.optBoolean("enrolled") != true -> {
                     show(enroll.view)

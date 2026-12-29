@@ -67,10 +67,7 @@ internal class Enroll(private val main: Main) {
         val policy = JSONObject().put("read_only", readOnly.isChecked)
         main.run({ agent ->
             agent.enroll(if (':' in address) address else "$address:$PORT", secret, policy).also { answer ->
-                if (answer.has("ok")) {
-                    LastRun.clear(main)
-                    agent.cycle()
-                }
+                if (answer.has("ok")) agent.reportNow()
             }
         }) { answer ->
             button.isEnabled = true

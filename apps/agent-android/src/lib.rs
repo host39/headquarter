@@ -13,6 +13,7 @@
 //!   allows on this phone, every field the app reads (`supported`) and those the owner shares on
 //!   the hub (`shared`).
 //! - `policy-set`: changes those keys of the config; `null` sets a key back to its default.
+//! - `disconnect`: discards the local enrollment and buffered samples without contacting the hub.
 //!
 //! The answer is `{"ok": ...}` or `{"error": "..."}`, with a `reason` where the app tells the
 //! person what to do about it ([`Problem`]). Calls run one at a time.
@@ -29,7 +30,7 @@ use std::sync::Mutex;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use headquarter_agent::identity::Identity;
-use headquarter_agent::store::{KEY, Seal};
+use headquarter_agent::store::{KEY, Seal, Store};
 use headquarter_agent::system::platform;
 use headquarter_agent::{Agent, Config, Failure, Modules, Timing, enroll};
 use headquarter_protocol::{Background, Keys, Token};
@@ -94,6 +95,7 @@ enum Method {
     Status,
     PolicyGet,
     PolicySet,
+    Disconnect,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,7 +106,8 @@ struct Request {
     files: PathBuf,
     /// The app's `noBackupFilesDir`, the state directory of a new enrollment.
     state: PathBuf,
-    /// The state directory's seal key, base64.
+    /// The state directory's seal key, base64. Disconnect does not require it.
+    #[serde(default)]
     seal: String,
     #[serde(default)]
     snapshot: Snapshot,
@@ -145,7 +148,22 @@ impl Request {
             Method::Status => Ok(self.status()?),
             Method::PolicyGet => Ok(self.policy()?),
             Method::PolicySet => Ok(self.set_policy()?),
+            Method::Disconnect => Ok(self.disconnect()?),
         }
+    }
+
+    fn disconnect(&self) -> Result<Value, String> {
+        let path = self.path();
+        remove_file(&path)?;
+        remove_file(&path.with_extension("tmp"))?;
+        if self.state.is_dir() {
+            Store::open(&self.state, None)
+                .and_then(|store| store.forget())
+                .map_err(|error| error.to_string())?;
+            remove_file(&self.state.join("seal"))?;
+            remove_file(&self.state.join("seal.tmp"))?;
+        }
+        Ok(json!({ "enrolled": false }))
     }
 
     fn path(&self) -> PathBuf {
@@ -313,6 +331,14 @@ fn fingerprint(config: &Config) -> Result<String, String> {
     Ok(identity.key.fingerprint())
 }
 
+fn remove_file(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// Replaces a file through a temporary file and a rename, so a crash leaves the old or the new.
 fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let temporary = path.with_extension("tmp");
@@ -337,6 +363,30 @@ mod tests {
         fields["seal"] = json!(STANDARD.encode([3; 32]));
         let answer = call(&serde_json::to_vec(&fields).expect("json"));
         serde_json::from_slice(&answer).expect("answer")
+    }
+
+    #[test]
+    fn disconnect_discards_only_the_local_agent_state_without_a_seal_key() {
+        let files = directory();
+        let state = files.join("no_backup");
+        fs::create_dir_all(&state).expect("state");
+        fs::write(files.join(CONFIG), b"local config").expect("config");
+        fs::write(files.join("config.tmp"), b"partial config").expect("config temp");
+        for name in [KEY, "state.json", "seal", "seal.tmp", ".buffer.json.tmp"] {
+            fs::write(state.join(name), b"agent data").expect("agent file");
+        }
+        fs::write(state.join("other-app"), b"unrelated").expect("host file");
+        let body = json!({ "method": "disconnect", "files": files, "state": state });
+        for _ in 0..2 {
+            let bytes = serde_json::to_vec(&body).expect("request");
+            let reply: Value = serde_json::from_slice(&call(&bytes)).expect("answer");
+            assert_eq!(reply, json!({ "ok": { "enrolled": false } }));
+        }
+        assert!(!files.join(CONFIG).exists());
+        assert!(!files.join("config.tmp").exists());
+        assert_eq!(state.read_dir().expect("state files").count(), 1);
+        assert!(state.join("other-app").exists());
+        fs::remove_dir_all(files).expect("cleanup");
     }
 
     #[test]

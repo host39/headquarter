@@ -1,17 +1,19 @@
 # Headquarter for Android
 
-The Headquarter app on an Android phone: the agent that reports the phone ([ADR-013](../../docs/adr/013-android-agent-without-ui.md)), a screen for what it shares, and the web portal ([ADR-015](../../docs/adr/015-android-app-screens.md)). The agent core ([`apps/agent`](../agent/README.md)) builds as `libheadquarter.so` behind one JNI call (`src/`); a small Kotlin app on platform APIs only (`app/`) gathers the fields, keeps the seal key in the Keystore and runs one cycle per period.
+The Headquarter app on an Android phone: the agent that reports the phone ([ADR-013](../../docs/adr/013-android-agent-without-ui.md)), a screen for what it shares, and the web portal ([ADR-015](../../docs/adr/015-android-app-screens.md)). The agent core ([`apps/agent`](../agent/README.md)) builds as `libheadquarter.so` behind one JNI call (`src/`); a Kotlin Android library using platform APIs (`agent/`) gathers the fields, keeps the seal key in the Keystore and runs one cycle per period.
 
 ## Layout
 
 | Path | Role |
 | --- | --- |
-| `src/lib.rs` | The request methods (`enroll`, `cycle`, `status`, `policy-get`, `policy-set`) over the agent core |
+| `src/lib.rs` | The request methods (`enroll`, `cycle`, `status`, `policy-get`, `policy-set`, `disconnect`) over the agent core |
 | `src/jni.rs` | `Native.call(ByteArray): ByteArray`, the only unsafe code |
 | `src/snapshot.rs` | The fields the app read, as a collector for the core |
-| `app/src/main/kotlin/com/host39/headquarter/` | `ReportJob` (the periodic job), `Control` (the adb control provider), `Fields` (collectors), `Seal` (Keystore), `Agent` (requests), `Main` (the window), `Enroll`, `Phone` and `Portal` (its screens) |
+| `agent/` | The reusable Android agent, JNI library, report job, adb control provider, collectors and Keystore |
+| `sample/` | A second application ID for testing embedded enrollment alongside Headquarter |
+| `app/src/main/kotlin/com/host39/headquarter/` | `Main` (the window), `Enroll`, `Phone` and `Portal` (its screens) |
 | `app/src/main/res/` | Layouts, colors for light and dark, strings, icons and fonts |
-| `app/src/main/AndroidManifest.xml` | One activity; `INTERNET`, `ACCESS_NETWORK_STATE`, `RECEIVE_BOOT_COMPLETED` only; backups off |
+| `app/src/main/AndroidManifest.xml` | One activity, with backups off. The library adds reporting permissions and components. |
 
 ## Build
 
@@ -20,7 +22,13 @@ scripts/agent-android.sh aarch64-linux-android     # also armv7-linux-androideab
 cd apps/agent-android && ./gradlew :app:assembleRelease
 ```
 
-The script needs the Android NDK (`ANDROID_NDK_ROOT`) and leaves the library in `app/build/jniLibs/<abi>/`; Gradle needs the Android SDK (`ANDROID_HOME`) and JDK 17. Each ABI gets its own APK in `app/build/outputs/apk/release/`. CI builds all three, runs Android lint, and enrolls the x86_64 APK on an emulator, through adb and through its screens, against a stand-in hub (`scripts/agent-android-emulator.sh`, `scripts/agent-android-smoke.sh`). The run keeps pictures of the screens as the artifact `agent-android-screens`.
+The script needs the Android NDK (`ANDROID_NDK_ROOT`) and leaves the library in `agent/build/jniLibs/<abi>/`; Gradle needs the Android SDK (`ANDROID_HOME`) and JDK 17. Each ABI gets its own APK in `app/build/outputs/apk/release/`. CI builds all three, runs Android lint, and enrolls the x86_64 APK and a separate sample APK side by side on an emulator against a stand-in hub (`scripts/agent-android-emulator.sh`, `scripts/agent-android-smoke.sh`). The run keeps pictures of the screens as the artifact `agent-android-screens`.
+
+## Include the Agent in Another App
+
+Add the `:agent` library as an Android app dependency. Build the JNI library for each ABI the host supports, using the same build command as the standalone app. On a worker thread, use `com.host39.headquarter.Agent` with the host's context. Call `enroll(hub, token, policy)` after the person opts in and use `status()`, `policy()`, `setPolicy(change)`, `lastReport()`, `reportNow()` and `disconnect()` from the host's own screens. Use the app's default process for these calls. The operation replies have the same JSON shape as the adb calls below. `lastReport()` returns an `Agent.Report` snapshot.
+
+The merged manifest adds the job and the control provider at `content://<applicationId>.control`. The library reserves JobScheduler ID `0x48510001` in the host and keeps config and sealed state under `noBackupFilesDir/headquarter-agent`. See [ADR-006](../../docs/adr/006-shared-device-component-with-ztnet.md) for the ZTNET integration.
 
 ## Enroll a Phone
 
@@ -62,6 +70,7 @@ Every control call answers JSON in the bundle's `result`:
 | `policy-get` | none | The device policy: `fields`, `read_only`, `interval`, what it allows on this phone, the fields the app can read and those the hub asks for |
 | `policy-set` | `--arg "'{\"fields\": [\"device.uptime\"], \"read_only\": true}'"` (adb hands the line to the phone's shell, so quote it twice) | Narrows the device policy; `null` sets a key back to its default |
 | `report-now` | none | One cycle now |
+| `disconnect` | none | Stops reporting and discards local enrollment |
 
 The provider is exported but every call needs `android.permission.DUMP`, which only the adb shell holds.
 

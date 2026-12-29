@@ -12,7 +12,7 @@ host39/ztnet#22 asked for a way for an administrator to tell private network tra
 
 - **No traffic logs.** The agent collects no per-connection, flow, conntrack, NetFlow or traffic logs from routers, servers, desktops or phones, and the hub stores and shows none. This is a permanent exclusion like call logs and browsing history ([ADR-010](./010-consent-and-permission-model.md)), not a field waiting to be added: the field catalog (`packages/protocol/src/catalog.rs`) gets no id for it, so it cannot travel.
 - **Configuration and state stay.** Fields that describe how a device is set up remain: addresses, DNS, `net.tailnet` (which exit node, whether it is online), and on OpenWrt hosts, routes, DHCP leases, WireGuard peers (endpoint and last handshake, no byte counters) and firewall zone policies. None of them says what traffic passed.
-- **ZTNET firewall Activity is not collected.** The blocked attempts that ZTNET's per-app firewall keeps on the device stay there; the agent has no source for them.
+- **ZTNET firewall Activity is not collected.** The blocked attempts that ZTNET's per-app firewall keeps on the device stay there; the agent has no source for them. The agent never reads Palladium's log.
 
 ## Consequences
 

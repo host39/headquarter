@@ -1,6 +1,6 @@
 // The agent's Android shell (ADR-013, ADR-015): platform APIs only (no AndroidX, no Google
 // services). The Rust library comes from `scripts/agent-android.sh`, which leaves one
-// `libheadquarter.so` per ABI in `build/jniLibs`.
+// `libheadquarter.so` per ABI in `agent/build/jniLibs`.
 plugins {
     id("com.android.application")
 }
@@ -15,10 +15,6 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.0.0"
-    }
-
-    sourceSets.named("main") {
-        jniLibs.directories += "build/jniLibs"
     }
 
     // One APK per ABI, so a phone downloads one library.
@@ -55,4 +51,8 @@ android {
         // It targets the newest API level the pinned plugin knows.
         disable += setOf("OldTargetApi", "GradleDependency", "AndroidGradlePluginVersion")
     }
+}
+
+dependencies {
+    implementation(project(":agent"))
 }

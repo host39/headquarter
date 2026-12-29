@@ -1,6 +1,5 @@
 package com.host39.headquarter
 
-import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -32,8 +31,8 @@ internal object Seal {
      * over anyway.
      */
     @Synchronized
-    fun key(context: Context, fresh: Boolean): String {
-        val file = File(context.noBackupFilesDir, FILE)
+    fun key(state: File, fresh: Boolean): String {
+        val file = File(state, FILE)
         val wrapping = wrapping()
         val key =
             if (!file.exists()) {
