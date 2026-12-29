@@ -36,7 +36,9 @@ headquarter-os = { workspace = true }
 windows-service = { workspace = true }
 
 [features]
-default = ["device", "health", "network", "apps", "containers", "services", "router", "logs", "update"]
+default = ["standard", "user-services"]
+# Shared by the default builds and the MIPS router releases.
+standard = ["device", "health", "network", "apps", "containers", "services", "router", "logs", "update"]
 # Collector of the device fields: hostname, OS, kernel, model, uptime.
 device = []
 # Collector of CPU, memory, load, disk, temperature and battery from /proc and /sys (statvfs
@@ -53,7 +55,9 @@ containers = []
 # Collectors of failed and restarted systemd services (`systemctl`) and of what disks say about
 # themselves, and `smart`, the root command that asks the disks (`smartctl`). Report nothing on
 # OpenWrt.
-services = ["dep:rustix"]
+services = []
+# Exports and reads opt-in snapshots from systemd user managers on Linux.
+user-services = ["services", "dep:rustix"]
 # Collector of OpenWrt's DHCP leases, static hosts, routes, WireGuard peers (generic netlink) and
 # firewall zones, from UCI files, lease files and /proc/net. Reports nothing on plain Linux.
 router = ["dep:rustix"]

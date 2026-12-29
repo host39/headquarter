@@ -73,11 +73,21 @@ case "$target" in
   # Zig brings musl's start files; the toolchain has none for a target without a prebuilt std.
   *) flags+=(-Clink-self-contained=no) ;;
 esac
-# MIPS static PIE binaries crashed at TLS setup in the ADR-007 spike: link them as static non-PIE.
-[[ "$target" != mips* ]] || flags+=(-Crelocation-model=static)
+# Thumb-2 is part of ARMv7 and keeps the full Linux agent within this target's budget.
+if [[ "$target" == armv7-unknown-linux-musleabihf ]]; then
+  flags+=(-Ctarget-feature=+thumb-mode)
+fi
+
+build_args=(--locked -p headquarter-agent --profile agent --target "$target")
+if [[ "$target" == mips* ]]; then
+  # MIPS static PIE binaries crashed at TLS setup in the ADR-007 spike.
+  flags+=(-Crelocation-model=static)
+  # These router releases keep the standard collectors and omit the systemd user exporter.
+  build_args+=(--no-default-features --features standard)
+fi
 
 CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; echo "${flags[*]}")" rustup run "$NIGHTLY" cargo auditable "$build" \
-  --locked -p headquarter-agent --profile agent --target "$target" \
+  "${build_args[@]}" \
   -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size >&2
 
 echo "${CARGO_TARGET_DIR:-$ROOT/target}/$target/agent/headquarter-agent$suffix"

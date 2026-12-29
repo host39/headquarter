@@ -12,7 +12,7 @@ headquarter-agent [--config <path>] sample
 headquarter-agent [--config <path>] apply <capability> <arguments>
 headquarter-agent [--config <path>] update-apply
 headquarter-agent smart                          # Linux
-headquarter-agent user-services                  # Linux
+headquarter-agent user-services                  # Linux with the user-services feature
 headquarter-agent --version
 headquarter-agent install [--hub <host:port>]    # Windows
 headquarter-agent uninstall                      # Windows
@@ -146,7 +146,7 @@ When ZTNET installs the agent beside the official Tailscale daemon ([ADR-006](..
 
 ### Rootless Service Status
 
-The Linux agent already reads the system manager. For a rootless Podman account, a user timer can read that account's manager once a minute and leave a snapshot of failed and restarted services. The agent can read the snapshot through its existing `headquarter-agent` group. The account keeps control of its own manager and socket. It also controls what appears in its snapshot, so opt in only accounts you trust to report their own service status.
+The Linux agent already reads the system manager. For a rootless Podman account, a user timer can read that account's manager once a minute and leave a snapshot of failed and restarted services. The agent can read the snapshot through its existing `headquarter-agent` group. The account keeps control of its own manager and socket. It also controls what appears in its snapshot, so opt in only accounts you trust to report their own service status. The `user-services` Cargo feature is on in the default build. The MIPS router releases use the `standard` feature set and ship without the exporter or its user units.
 
 Upgrade the hub before upgrading reporting agents and enabling the exporter. Older hubs reject reports with the new service manager records. On an existing tarball installation, verify the release tarball as described under [Release Builds](#release-builds), then rerun its `sudo ./install.sh` once to install the new user units. The tarball auto-updater replaces the agent binary only.
 
@@ -296,7 +296,7 @@ Not measured here: memory of the musl builds during the TLS loop, and anything o
 
 ## Release Builds
 
-Release binaries follow ADR-007 and ADR-012. `scripts/agent-build.sh <target>` builds one static musl binary with the `agent` Cargo profile (`opt-level = "z"`, LTO, one codegen unit, stripped) on the pinned nightly, a standard library built with `optimize_for_size`, immediate abort on panic, Zig as the linker through cargo-zigbuild, and the dependency list embedded by cargo-auditable. MIPS links as static non-PIE. Source, Cargo and toolchain paths are remapped, so two checkouts build the same bytes.
+Release binaries follow ADR-007 and ADR-012. `scripts/agent-build.sh <target>` builds one static musl binary with the `agent` Cargo profile (`opt-level = "z"`, LTO, one codegen unit, stripped) on the pinned nightly, a standard library built with `optimize_for_size`, immediate abort on panic, Zig as the linker through cargo-zigbuild, and the dependency list embedded by cargo-auditable. MIPS links as static non-PIE. ARMv7 uses Thumb-2 instructions to fit its size budget. Source, Cargo and toolchain paths are remapped, so two checkouts build the same bytes.
 
 | Script | Does |
 | --- | --- |

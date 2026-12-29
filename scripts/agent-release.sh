@@ -53,10 +53,14 @@ for pair in "${pairs[@]}"; do
   install -m 0755 "$ROOT/apps/agent/packaging/linux/install.sh" "$stage/$name/install.sh"
   for file in headquarter-agent.service headquarter-agent-update.service \
     headquarter-agent-update.path headquarter-agent-smart.service \
-    headquarter-agent-smart.timer headquarter-agent-user-services.service \
-    headquarter-agent-user-services.timer sysusers.conf tmpfiles.conf config.example.json; do
+    headquarter-agent-smart.timer sysusers.conf tmpfiles.conf config.example.json; do
     install -m 0644 "$ROOT/apps/agent/packaging/linux/$file" "$stage/$name/$file"
   done
+  if [[ "$target" != mips* ]]; then
+    for file in headquarter-agent-user-services.service headquarter-agent-user-services.timer; do
+      install -m 0644 "$ROOT/apps/agent/packaging/linux/$file" "$stage/$name/$file"
+    done
+  fi
   tar --sort=name --format=gnu --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
     -C "$stage" -cf - "$name" | gzip -n -9 > "$output/$name.tar.gz"
   entries+=("$(jq -cn --arg file "$name.tar.gz" --arg isa "$isa" --arg target "$target" \

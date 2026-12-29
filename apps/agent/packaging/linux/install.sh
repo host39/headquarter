@@ -40,11 +40,13 @@ for unit in headquarter-agent.service headquarter-agent-update.service \
   chmod 0644 "$units/$unit"
 done
 install -m 0644 "$here/headquarter-agent-update.path" "$here/headquarter-agent-smart.timer" "$units/"
-install -d -m 0755 "$user_units"
-sed 's|^ExecStart=/usr/bin/|ExecStart=/usr/local/bin/|' "$here/headquarter-agent-user-services.service" \
-  > "$user_units/headquarter-agent-user-services.service"
-chmod 0644 "$user_units/headquarter-agent-user-services.service"
-install -m 0644 "$here/headquarter-agent-user-services.timer" "$user_units/"
+if [ -f "$here/headquarter-agent-user-services.service" ] || [ -f "$here/headquarter-agent-user-services.timer" ]; then
+  install -d -m 0755 "$user_units"
+  sed 's|^ExecStart=/usr/bin/|ExecStart=/usr/local/bin/|' "$here/headquarter-agent-user-services.service" \
+    > "$user_units/headquarter-agent-user-services.service"
+  chmod 0644 "$user_units/headquarter-agent-user-services.service"
+  install -m 0644 "$here/headquarter-agent-user-services.timer" "$user_units/"
+fi
 systemd-sysusers headquarter-agent.conf
 systemd-tmpfiles --create headquarter-agent.conf
 systemctl daemon-reload
