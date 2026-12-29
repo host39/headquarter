@@ -16,6 +16,7 @@ use thiserror::Error;
 const FRAME_BYTES: usize = 1024 * 1024;
 const MAX_WAIT: Duration = Duration::from_secs(3);
 const MAX_PAGE: u16 = 256;
+const MAX_ACTIVITY_SEARCH_BYTES: usize = 256;
 const MAX_SESSION_TOKEN_BYTES: usize = 256;
 const SESSION_LIFETIME: Duration = Duration::from_secs(60 * 60);
 
@@ -29,7 +30,7 @@ pub enum ReadQuery<'a> {
     Rules,
     Activity {
         #[serde(skip_serializing_if = "Option::is_none")]
-        filter: Option<ActivityFilter>,
+        filter: Option<ActivityFilter<'a>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         before: Option<&'a str>,
         limit: u16,
@@ -40,16 +41,21 @@ pub enum ReadQuery<'a> {
     },
 }
 
-#[derive(Serialize)]
-pub struct ActivityFilter {
-    pub kind: ActivityKind,
+/// Keep the same filter when requesting older pages from one Activity view.
+#[derive(Clone, Copy, Serialize)]
+pub struct ActivityFilter<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ActivityKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<&'a str>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityKind {
     Allowed,
     Blocked,
+    Change,
 }
 
 #[derive(Debug, Error, Eq, PartialEq)]
@@ -205,7 +211,15 @@ fn read_query(
         {
             return Err(ReadError::InvalidRequest);
         }
-        ReadQuery::Activity { before, .. } => *before,
+        ReadQuery::Activity { before, filter, .. } => {
+            if filter
+                .and_then(|filter| filter.search)
+                .is_some_and(|search| search.len() > MAX_ACTIVITY_SEARCH_BYTES)
+            {
+                return Err(ReadError::InvalidRequest);
+            }
+            *before
+        }
         ReadQuery::ActivityChanges { cursor, .. } => Some(*cursor),
         _ => None,
     };
@@ -458,12 +472,14 @@ mod tests {
             "workloads" => ReadQuery::Workloads,
             "rules" => ReadQuery::Rules,
             "activity" => ReadQuery::Activity {
-                filter: wire["filter"]["kind"].as_str().map(|kind| ActivityFilter {
-                    kind: match kind {
+                filter: wire.get("filter").map(|filter| ActivityFilter {
+                    kind: filter["kind"].as_str().map(|kind| match kind {
                         "allowed" => ActivityKind::Allowed,
                         "blocked" => ActivityKind::Blocked,
+                        "change" => ActivityKind::Change,
                         unexpected => panic!("unexpected filter kind {unexpected}"),
-                    },
+                    }),
+                    search: filter["search"].as_str(),
                 }),
                 before: wire["before"].as_str(),
                 limit: page_limit(),
@@ -499,6 +515,12 @@ mod tests {
 
     #[test]
     fn reads_current_activity_pages_in_one_session_and_closes_it() {
+        let boundary_search = "é".repeat(MAX_ACTIVITY_SEARCH_BYTES / 2);
+        let oversized_search = format!("{boundary_search}a");
+        let search_only = json!({
+            "generation": "fixture:activity:1", "entries": [],
+            "older_cursor": null, "changes_cursor": null
+        });
         let capabilities = json!({
             "version": 2, "device": "fixture-device", "grant_generation": "fixture:grants:1",
             "permissions": ["activity.read"], "workload_kinds": ["application"],
@@ -538,12 +560,19 @@ mod tests {
                     json!({"ok": true, "result": {"session": "opaque-fixture-session"}}),
                 ),
                 wire(
-                    json!({"version": 2, "session": "opaque-fixture-session", "op": "activity", "limit": 1}),
+                    json!({"version": 2, "session": "opaque-fixture-session", "op": "activity", "limit": 1,
+                        "filter": {"search": boundary_search}}),
+                    json!({"ok": true, "result": search_only}),
+                ),
+                wire(
+                    json!({"version": 2, "session": "opaque-fixture-session", "op": "activity", "limit": 1,
+                        "filter": {"kind": "allowed", "search": "fixture"}}),
                     json!({"ok": true, "result": page}),
                 ),
                 wire(
                     json!({"version": 2, "session": "opaque-fixture-session", "op": "activity",
-                        "before": "older-fixture:1", "limit": 1}),
+                        "before": "older-fixture:1", "limit": 1,
+                        "filter": {"kind": "allowed", "search": "fixture"}}),
                     json!({"ok": true, "result": older}),
                 ),
                 wire(
@@ -562,18 +591,39 @@ mod tests {
                     session.read(ReadQuery::Status, deadline()),
                     Err(ReadError::InvalidRequest)
                 );
-                let activity = |before, limit| ReadQuery::Activity {
-                    filter: None,
+                let activity = |before, limit, filter| ReadQuery::Activity {
+                    filter,
                     before,
                     limit,
                 };
                 assert_eq!(
-                    session.read(activity(None, MAX_PAGE + 1), deadline()),
+                    session.read(activity(None, MAX_PAGE + 1, None), deadline()),
                     Err(ReadError::InvalidRequest)
                 );
-                assert_eq!(session.read(activity(None, 1), deadline()), Ok(page));
+                let search = |text| {
+                    Some(ActivityFilter {
+                        kind: None,
+                        search: Some(text),
+                    })
+                };
                 assert_eq!(
-                    session.read(activity(Some("older-fixture:1"), 1), deadline()),
+                    session.read(activity(None, 1, search(&oversized_search)), deadline()),
+                    Err(ReadError::InvalidRequest)
+                );
+                assert_eq!(
+                    session.read(activity(None, 1, search(&boundary_search)), deadline()),
+                    Ok(search_only)
+                );
+                let combined = Some(ActivityFilter {
+                    kind: Some(ActivityKind::Allowed),
+                    search: Some("fixture"),
+                });
+                assert_eq!(
+                    session.read(activity(None, 1, combined), deadline()),
+                    Ok(page)
+                );
+                assert_eq!(
+                    session.read(activity(Some("older-fixture:1"), 1, combined), deadline()),
                     Ok(older)
                 );
                 session.close(deadline()).expect("close fixture");
