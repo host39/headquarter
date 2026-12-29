@@ -20,6 +20,7 @@ pub mod catalog;
 pub mod certificate;
 pub mod command;
 pub mod error;
+pub mod firewall_status;
 mod ids;
 pub mod limits;
 pub mod logs;
@@ -35,11 +36,14 @@ pub use crate::command::{
     Action, ArgumentError, DnsServers, HostChange, Network, Refresh, RouteChange, Update,
 };
 pub use crate::error::Invalid;
+pub use crate::firewall_status::{
+    FirewallStatus, FirewallStatusRead, FirewallStatusReply, FirewallStatusResult, LivePoll,
+    LivePollAnswer,
+};
 pub use crate::logs::{Level, Line, Logs, Source};
 pub use crate::messages::{
-    Background, Bucket, Capabilities, Command, CommandResult, Download, Enroll, Enrolled,
-    FirewallStatus, FirewallStatusRead, FirewallStatusReply, FirewallStatusResult, Outcome, Poll,
-    PollAnswer, Refusal, Report, Results, Rotate, Sample, Settings, State, VersionMismatch,
+    Background, Bucket, Capabilities, Command, CommandResult, Download, Enroll, Enrolled, Outcome,
+    Poll, PollAnswer, Refusal, Report, Results, Rotate, Sample, Settings, State, VersionMismatch,
 };
 pub use crate::policy::{DevicePolicy, Policy};
 pub use crate::release::{Artifact, Keys, Manifest, Package, ReleaseError, Version, newer};

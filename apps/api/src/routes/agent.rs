@@ -34,8 +34,9 @@ use headquarter_middleware::{
 };
 use headquarter_protocol::limits::{BODY_BYTES, INFLATED_BYTES};
 use headquarter_protocol::{
-    Capabilities, Download, Enrolled, FirewallStatusReply, KeyHash, Logs, Poll, PollAnswer, Report,
-    Results, Rotate, Settings, VERSION, VersionMismatch, paths,
+    Capabilities, Download, Enrolled, FirewallStatusRead, FirewallStatusReply, KeyHash, LivePoll,
+    LivePollAnswer, Logs, PollAnswer, Report, Results, Rotate, Settings, VERSION, VersionMismatch,
+    paths,
 };
 use tower_http::decompression::RequestDecompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
@@ -220,11 +221,11 @@ async fn enroll(
 async fn poll(
     State(state): State<AgentState>,
     Extension(peer): Extension<Peer>,
-    JsonBody(message): JsonBody<Poll>,
-) -> Answer<(
-    [(axum::http::HeaderName, &'static str); 1],
-    Json<PollAnswer>,
-)> {
+    JsonBody(LivePoll {
+        poll: message,
+        firewall_status,
+    }): JsonBody<LivePoll>,
+) -> Answer<PollReply> {
     message
         .validate()
         .map_err(|error| DomainError::validation(error.to_string()))?;
@@ -234,14 +235,14 @@ async fn poll(
     woken.as_mut().enable();
     let (answer, ready) = state.agent.answer(&device, message.settings).await?;
     if ready {
-        return Ok(([(CACHE_CONTROL, "no-store")], Json(answer)));
+        return Ok(poll_reply(answer, None));
     }
     // The agent may ask for a shorter wait when its next report is due first. A phone gets no
     // wait at all (ADR-013).
     let hub = device.wait(state.agent.wait());
     let wait = message.wait.map_or(hub, |wait| wait.min(hub));
     let wait = Duration::from_secs(u64::from(wait));
-    let mut firewall = if message.firewall_status && !wait.is_zero() {
+    let mut firewall = if firewall_status && !wait.is_zero() {
         DeviceStamp::eligible(&device).and_then(|stamp| {
             state
                 .polls
@@ -252,7 +253,7 @@ async fn poll(
     };
     let offer = tokio::select! {
         () = woken => None,
-        () = tokio::time::sleep(wait) => return Ok(([(CACHE_CONTROL, "no-store")], Json(answer))),
+        () = tokio::time::sleep(wait) => return Ok(poll_reply(answer, None)),
         offer = async {
             match firewall.as_mut() {
                 Some(held) => (&mut held.offer).await.ok(),
@@ -265,7 +266,7 @@ async fn poll(
     }
     if !state.polls.current(&hold) {
         // A newer poll took over.
-        return Ok(([(CACHE_CONTROL, "no-store")], Json(answer)));
+        return Ok(poll_reply(answer, None));
     }
     let offer = if let Some(offer) = offer {
         state
@@ -278,22 +279,38 @@ async fn poll(
         None
     };
     if !state.polls.current(&hold) {
-        return Ok(([(CACHE_CONTROL, "no-store")], Json(answer)));
+        return Ok(poll_reply(answer, None));
     }
     device = state.agent.reload(device.id, peer.key).await?;
-    let (mut answer, ready) = state.agent.answer(&device, message.settings).await?;
-    if !ready
+    let (answer, ready) = state.agent.answer(&device, message.settings).await?;
+    let offer = if !ready
         && state.polls.current(&hold)
         && let Some(offer) = offer
         && let Some(stamp) = DeviceStamp::eligible(&device)
     {
-        answer.firewall_status =
-            state
-                .polls
-                .firewall
-                .for_dispatch(device.id, &peer.connection, stamp, offer.nonce);
-    }
-    Ok(([(CACHE_CONTROL, "no-store")], Json(answer)))
+        state
+            .polls
+            .firewall
+            .for_dispatch(device.id, &peer.connection, stamp, offer.nonce)
+    } else {
+        None
+    };
+    Ok(poll_reply(answer, offer))
+}
+
+type PollReply = (
+    [(axum::http::HeaderName, &'static str); 1],
+    Json<LivePollAnswer>,
+);
+
+fn poll_reply(answer: PollAnswer, firewall_status: Option<FirewallStatusRead>) -> PollReply {
+    (
+        [(CACHE_CONTROL, "no-store")],
+        Json(LivePollAnswer {
+            answer,
+            firewall_status,
+        }),
+    )
 }
 
 async fn firewall_status_reply(
