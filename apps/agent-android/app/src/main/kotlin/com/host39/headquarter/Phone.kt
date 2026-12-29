@@ -38,17 +38,17 @@ internal class Phone(private val main: Main) {
 
     /** Reads the state again; it changes while the job runs in the background. */
     fun refresh() {
-        main.run({ agent -> agent.call("status") to agent.call("policy-get") }) { (status, policy) ->
-            show(status.optJSONObject("ok") ?: JSONObject(), policy.optJSONObject("ok") ?: JSONObject())
+        main.run({ agent -> Triple(agent.status(), agent.policy(), agent.lastReport()) }) { (status, policy, last) ->
+            show(status.optJSONObject("ok") ?: JSONObject(), policy.optJSONObject("ok") ?: JSONObject(), last)
         }
     }
 
-    private fun show(status: JSONObject, policy: JSONObject) {
+    private fun show(status: JSONObject, policy: JSONObject, last: Agent.Report) {
         val name = Settings.Global.getString(main.contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
         view.findViewById<TextView>(R.id.subtitle).text =
             if (policy.optBoolean("read_only")) "$name · ${main.getString(R.string.read_only)}" else name
         view.findViewById<TextView>(R.id.hub).text = status.optString("hub")
-        showConnection(status)
+        showConnection(status, last)
         showCadence(status.optLong("interval"), policy.optLong("interval"))
         showFields(policy)
         val exempt =
@@ -56,8 +56,7 @@ internal class Phone(private val main: Main) {
         view.findViewById<View>(R.id.battery).visibility = if (exempt) View.GONE else View.VISIBLE
     }
 
-    private fun showConnection(status: JSONObject) {
-        val last = LastRun.load(main)
+    private fun showConnection(status: JSONObject, last: Agent.Report) {
         view.findViewById<TextView>(R.id.reported).text =
             if (last.reportedAt == 0L) {
                 main.getString(R.string.no_report)
@@ -157,7 +156,7 @@ internal class Phone(private val main: Main) {
     private fun reportNow() {
         report.isEnabled = false
         report.setText(R.string.reporting)
-        main.run({ agent -> agent.cycle() }) {
+        main.run({ agent -> agent.reportNow() }) {
             report.isEnabled = true
             report.setText(R.string.report_now)
             refresh()

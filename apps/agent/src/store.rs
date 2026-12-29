@@ -167,6 +167,15 @@ impl Store {
         fs::rename(self.directory.join(from), self.directory.join(to))
     }
 
+    /// Removes the local enrollment, pending keys and buffered reports without opening them.
+    pub fn forget(&self) -> io::Result<()> {
+        for name in [STATE, KEY, NEXT_KEY, ENROLL_KEY, BUFFER] {
+            self.remove(name)?;
+            self.remove(&format!(".{name}.tmp"))?;
+        }
+        Ok(())
+    }
+
     /// Removes a file; a missing file is fine.
     pub fn remove(&self, name: &str) -> io::Result<()> {
         match fs::remove_file(self.directory.join(name)) {

@@ -51,7 +51,7 @@ CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; echo "${flags[*]}")" cargo build --locke
   -p headquarter-agent-android --lib --profile agent --target "$target" >&2
 
 library="${CARGO_TARGET_DIR:-$ROOT/target}/$target/agent/libheadquarter.so"
-destination="$ROOT/apps/agent-android/app/build/jniLibs/$abi"
+destination="$ROOT/apps/agent-android/agent/build/jniLibs/$abi"
 mkdir -p "$destination"
 cp "$library" "$destination/"
 echo "$destination/libheadquarter.so"

@@ -5,9 +5,9 @@
 # pinned TLS (it answers 418, so a working agent fails with `agent.hub.status 418`; with a wrong
 # pin rustls must refuse the hub's certificate, ApplicationVerificationFailure). Then it uses the
 # app's screens (ADR-015) against a second stand-in hub that takes the phone, and saves a picture
-# of each.
+# of each. With a sample APK, also checks that a second app can enroll and disconnect separately.
 #
-#   scripts/agent-android-smoke.sh <apk> [folder for the pictures]
+#   scripts/agent-android-smoke.sh <apk> [folder for the pictures] [sample apk]
 #
 # Needs adb with one emulator attached whose image allows `adb root`, openssl and python3.
 set -euo pipefail
@@ -18,6 +18,12 @@ apk=$(realpath "${1-}")
   echo "Usage: $0 <apk>" >&2
   exit 2
 }
+
+sample_apk=
+if [[ -n "${3-}" ]]; then
+  sample_apk=$(realpath "$3")
+  [[ -f "$sample_apk" ]] || { echo "Sample APK is missing: $sample_apk" >&2; exit 2; }
+fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work=$(mktemp -d)
@@ -31,13 +37,15 @@ cleanup() {
 trap cleanup EXIT
 cd "$work"
 
-control() {
-  local method=$1
-  shift
+control() { control_for com.host39.headquarter "$@"; }
+
+control_for() {
+  local package=$1 method=$2
+  shift 2
   # adb shell hands one command line to the device's shell: single-quote each argument for it.
   local quoted=() arg
   for arg in "$@"; do quoted+=("'${arg//\'/\'\\\'\'}'"); done
-  timeout 180 adb shell content call --uri content://com.host39.headquarter.control \
+  timeout 180 adb shell content call --uri "content://$package.control" \
     --method "$method" "${quoted[@]}" 2>&1
 }
 
@@ -240,3 +248,40 @@ output=$(adb shell cat /data/data/com.host39.headquarter/shared_prefs/portal.xml
 [[ "$output" == *'>https://10.0.2.2<'* ]] || fail "The link chose the portal:" "$output"
 
 echo "The agent APK enrolled through adb and through its screens, and refused a wrong pin"
+
+
+if [[ -n "$sample_apk" ]]; then
+  # The earlier portal check needed root. The embedded provider must work from the adb shell.
+  adb unroot > /dev/null
+  timeout 60 adb wait-for-device
+  timeout 300 adb install -r "$sample_apk"
+  sample=com.host39.headquarter.sample
+  standalone_status=$(control status)
+  fingerprint() { sed -n 's/.*"fingerprint":"\([^"]*\)".*/\1/p' <<< "$1"; }
+  standalone_key=$(fingerprint "$standalone_status")
+  [[ -n "$standalone_key" ]] || fail "No standalone fingerprint:" "$standalone_status"
+
+  output=$(control_for "$sample" status)
+  [[ "$output" == *'{"ok":{"enrolled":false}}'* ]] || fail "Sample was already enrolled:" "$output"
+  sample_id=$(head -c 9 /dev/urandom | encode)
+  sample_secret=$(head -c 16 /dev/urandom | encode)
+  output=$(control_for "$sample" enroll --arg "10.0.2.2:$accepting" \
+    --extra "token:s:hq1.$sample_id.$sample_secret.$pin")
+  sample_key=$(fingerprint "$output")
+  [[ "$output" == *'"state":"active"'* && -n "$sample_key" && "$sample_key" != "$standalone_key" ]] ||
+    fail "Sample did not enroll with its own key:" "$output"
+  output=$(control_for "$sample" policy-set --arg '{"fields":["device.uptime"],"read_only":true}')
+  [[ "$output" == *'"fields":["device.uptime"]'* ]] || fail "Sample did not accept policy:" "$output"
+  output=$(control_for "$sample" report-now)
+  [[ "$output" == *'"state":"active"'* ]] || fail "Sample did not report:" "$output"
+  for _ in 1 2; do
+    output=$(control_for "$sample" disconnect)
+    [[ "$output" == *'{"ok":{"enrolled":false}}'* ]] || fail "Sample did not disconnect:" "$output"
+  done
+  output=$(control_for "$sample" status)
+  [[ "$output" == *'{"ok":{"enrolled":false}}'* ]] || fail "Sample retained an enrollment:" "$output"
+  output=$(control status)
+  [[ "$(fingerprint "$output")" == "$standalone_key" ]] ||
+    fail "Sample disconnect changed standalone enrollment:" "$output"
+  echo "The standalone and sample APKs enrolled side by side with separate device keys"
+fi

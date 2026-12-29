@@ -21,13 +21,19 @@ Two programs, one optional bundle, one owner for each:
 
 - **Headquarter owns the device agent.** It is the only implementation of monitoring and management on a device: the agent binary, its protocol and field catalog (#25), enrollment and device identity (#20), consent (#21), and its packages (#23). A Headquarter-only install is this agent alone.
 - **ZTNET owns the network component and the bundle.** A ZTNET install is the network component, plus the Headquarter agent when the person turns it on. ZTNET ships the Headquarter agent's released package unchanged; it never forks it or copies monitoring code into the network component.
-- **Two processes, two identities.** The network component and the agent run as separate processes with separate credentials: a tailnet node key and a Headquarter device key. Neither reads the other's keys, so a fault in one does not hand over the other's trust.
+- **Two processes on Linux and OpenWrt.** The network component and the agent run as separate processes with separate credentials: a tailnet node key and a Headquarter device key. Neither reads the other's keys, so a fault in one does not hand over the other's trust.
 - **One setup step for people who want both.** ZTNET's installer and packages pull in the Headquarter agent and can take both the network token and the Headquarter enrollment token in the same step. Each enrollment still follows its own project's rules.
 - **Network status reaches Headquarter through the agent.** When both are installed, the Headquarter agent reports network status (interface, addresses, online state) through a capability module that reads the network component's local status, behind the same consent as any other field (#105). ZTNET adds no Headquarter code for this.
 - **System logs come with the bundle.** The agent ZTNET installs offers every log source a Headquarter-only install offers, not only application logs: the systemd journal on Linux, `logread` on OpenWrt, Docker and Podman logs and added file paths (#36). The network component logs to the journal or `logread`, so its own lines arrive the same way. Consent is unchanged: the device config is the ceiling and the owner shares each source on the hub.
-- **Packages per platform.** Linux and OpenWrt each get two packages, the agent and the network component, and ZTNET's package declares the agent as an optional dependency. Phones are client work for a later phase; when it starts, it applies the same split inside the ZTNET app.
+- **Packages per platform.** Linux and OpenWrt each get two packages, the agent and the network component, and ZTNET's package declares the agent as an optional dependency. Android uses the shared agent library described below.
 - **Compatibility.** Before 1.0.0 there is none: a ZTNET release names the Headquarter agent release it bundles, and the agent states its protocol version when it enrolls (#19). No shims or older-version paths.
 - **Footprint.** The router budget is measured for the agent alone (#18, #14) and for the agent beside the network component (host39/ztnet#15). If the pair does not fit the smallest router class, the bundle is not offered there; the agent alone still is.
+
+## Android
+
+ZTNET can include Headquarter's `:agent` Gradle library and offer enrollment after the person turns it on. The host app supplies its own settings and passes the hub address, token and device policy to the agent. The library stores a separate Headquarter device key in the host app's private storage and runs its own persisted reporting job. The Android sandbox separates the Headquarter and ZTNET installations. Within ZTNET, the agent shares the app's Android identity, so ZTNET must keep the tailnet and Headquarter credentials in their respective components.
+
+The standalone Headquarter app includes the same library alongside its own screens and portal. A local disconnect stops the reporting job and removes the agent's enrollment from that installation. Hub administrators revoke the corresponding device in the portal.
 
 ## Consequences
 
@@ -36,7 +42,7 @@ Two programs, one optional bundle, one owner for each:
 - A Headquarter-only install carries no VPN code, and the agent's router build stays as small as #18 makes it.
 - The network component stays close to upstream Tailscale, so security fixes and releases sync without merging monitoring code.
 - Monitoring code exists once, in Headquarter, and both products ship the same agent.
-- A compromise of the agent does not expose tailnet keys, and the reverse.
+- On Linux and OpenWrt, separating the processes keeps tailnet keys out of the agent and the agent's key out of the network component.
 
 ### Negative
 

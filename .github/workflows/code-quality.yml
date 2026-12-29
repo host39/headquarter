@@ -470,7 +470,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-android-${{ matrix.target }}
-          path: apps/agent-android/app/build/jniLibs
+          path: apps/agent-android/agent/build/jniLibs
           retention-days: 3
 
   # The Android app around the libraries (#89, ADR-013): Android lint, one APK per ABI, and the x86_64
@@ -491,13 +491,13 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: agent-android-*
-          path: apps/agent-android/app/build/jniLibs
+          path: apps/agent-android/agent/build/jniLibs
           merge-multiple: true
 
       - name: Build the APKs
         working-directory: apps/agent-android
         run: |
-          ./gradlew --no-daemon --stacktrace :app:assembleRelease
+          ./gradlew --no-daemon --stacktrace :app:assembleRelease :sample:assembleDebug
           ls -l app/build/outputs/apk/release
           {
             echo '| APK | Size |'
@@ -522,7 +522,8 @@ jobs:
         timeout-minutes: 15
         run: |
           bash scripts/agent-android-smoke.sh \
-            apps/agent-android/app/build/outputs/apk/release/app-x86_64-release.apk "$RUNNER_TEMP/screens"
+            apps/agent-android/app/build/outputs/apk/release/app-x86_64-release.apk "$RUNNER_TEMP/screens" \
+            apps/agent-android/sample/build/outputs/apk/debug/sample-debug.apk
 
       - name: Upload the pictures of the screens
         if: ${{ !cancelled() }}
@@ -545,8 +546,8 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: apps/agent-android
         run: |
-          ./gradlew --no-daemon :app:lintRelease || {
+          ./gradlew --no-daemon :app:lintRelease :agent:lintRelease :sample:lintDebug || {
             # Gradle's own output names only the first finding.
-            find app/build -name 'lint-results-release.txt' -exec cat {} +
+            find app/build agent/build sample/build -name 'lint-results-*.txt' -exec cat {} +
             exit 1
           }
