@@ -16,4 +16,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "headquarter-agent-android"
-include(":app")
+include(":app", ":agent", ":sample")

@@ -15,7 +15,7 @@ import android.content.Context
 class ReportJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Thread {
-            Agent(this).cycle()
+            Agent(this).reportNow()
             jobFinished(params, false)
         }.start()
         return true
@@ -25,15 +25,18 @@ class ReportJob : JobService() {
     override fun onStopJob(params: JobParameters): Boolean = false
 
     companion object {
-        private const val ID = 1
+        // Preserve the installed standalone app's persisted job ID.
+        private fun id(context: Context): Int =
+            if (context.packageName == Agent.STANDALONE) 1 else 0x48510001
 
         /** Schedules the job every [seconds], at least the platform's 15 minutes, unless it already is. */
-        fun schedule(context: Context, seconds: Long) {
+        internal fun schedule(context: Context, seconds: Long) {
             val scheduler = context.getSystemService(JobScheduler::class.java)
+            val id = id(context)
             val period = maxOf(seconds * 1000, JobInfo.getMinPeriodMillis())
-            if (scheduler.getPendingJob(ID)?.intervalMillis == period) return
+            if (scheduler.getPendingJob(id)?.intervalMillis == period) return
             val job =
-                JobInfo.Builder(ID, ComponentName(context, ReportJob::class.java))
+                JobInfo.Builder(id, ComponentName(context, ReportJob::class.java))
                     .setPeriodic(period)
                     .setPersisted(true)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
@@ -41,8 +44,8 @@ class ReportJob : JobService() {
             scheduler.schedule(job)
         }
 
-        fun cancel(context: Context) {
-            context.getSystemService(JobScheduler::class.java).cancel(ID)
+        internal fun cancel(context: Context) {
+            context.getSystemService(JobScheduler::class.java).cancel(id(context))
         }
     }
 }
