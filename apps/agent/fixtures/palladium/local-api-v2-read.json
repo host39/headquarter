@@ -141,6 +141,7 @@
     {
       "name": "historical_activity",
       "request": {
+        "session": "traffic-session-1",
         "version": 2,
         "op": "activity",
         "filter": {
@@ -177,6 +178,7 @@
     {
       "name": "folded_activity_and_expiry",
       "request": {
+        "session": "traffic-session-1",
         "version": 2,
         "op": "activity_changes",
         "cursor": "changes-14",
@@ -210,8 +212,29 @@
       "actor": "activity_reader"
     },
     {
+      "name": "unchanged_activity",
+      "request": {
+        "session": "traffic-session-1",
+        "version": 2,
+        "op": "activity_changes",
+        "cursor": "changes-16"
+      },
+      "response": {
+        "ok": true,
+        "result": {
+          "generation": "activity-1",
+          "upserts": [],
+          "deleted": [],
+          "changes_cursor": "changes-16",
+          "has_more": false
+        }
+      },
+      "actor": "activity_reader"
+    },
+    {
       "name": "reset_after_clear",
       "request": {
+        "session": "traffic-session-1",
         "version": 2,
         "op": "activity_changes",
         "cursor": "changes-16",
@@ -268,6 +291,7 @@
       "name": "deny_viewer_activity",
       "actor": "viewer",
       "request": {
+        "session": "viewer-session-1",
         "version": 2,
         "op": "activity",
         "limit": 1
@@ -323,6 +347,7 @@
       "name": "older_page",
       "actor": "activity_reader",
       "request": {
+        "session": "traffic-session-1",
         "version": 2,
         "op": "activity",
         "filter": {

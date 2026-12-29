@@ -464,8 +464,7 @@ mod tests {
     }
 
     fn query(wire: &Value) -> ReadQuery<'_> {
-        let page_limit =
-            || u16::try_from(wire["limit"].as_u64().expect("page limit")).expect("u16");
+        let page_limit = || u16::try_from(wire["limit"].as_u64().unwrap_or(100)).expect("u16");
         match wire["op"].as_str().expect("operation") {
             "capabilities" => ReadQuery::Capabilities,
             "status" => ReadQuery::Status,
@@ -493,23 +492,84 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_palladium_proposal_without_sending_fixture_actor_identity() {
+    fn reads_published_palladium_examples_in_their_authorized_sessions() {
         let fixtures: Value = serde_json::from_str(include_str!(
             "../../fixtures/palladium/local-api-v2-read.json"
         ))
         .expect("Palladium fixtures");
-        for example in fixtures["examples"].as_array().expect("examples") {
+        let examples = fixtures["examples"].as_array().expect("examples");
+        let expected = |response: &Value| match response["error"]["code"].as_str() {
+            Some("permission_denied") => Err(ReadError::PermissionDenied),
+            Some("cursor_reset") => Err(ReadError::CursorReset),
+            None => Ok(response["result"].clone()),
+            unexpected => panic!("unexpected error {unexpected:?}"),
+        };
+        for example in examples
+            .iter()
+            .filter(|example| example["request"].get("session").is_none())
+        {
             let request = &example["request"];
             let response = &example["response"];
-            let wire = format!("{response}\n").into_bytes();
-            let result = with_socket(request.clone(), wire, query(request));
-            let expected = match response["error"]["code"].as_str() {
-                Some("permission_denied") => Err(ReadError::PermissionDenied),
-                Some("cursor_reset") => Err(ReadError::CursorReset),
-                None => Ok(response["result"].clone()),
-                unexpected => panic!("unexpected error {unexpected:?}"),
-            };
-            assert_eq!(result, expected, "{}", example["name"]);
+            let result = with_socket(
+                request.clone(),
+                format!("{response}\n").into_bytes(),
+                query(request),
+            );
+            assert_eq!(result, expected(response), "{}", example["name"]);
+        }
+
+        for names in [
+            &[
+                "historical_activity",
+                "older_page",
+                "folded_activity_and_expiry",
+                "unchanged_activity",
+                "reset_after_clear",
+            ][..],
+            &["deny_viewer_activity"][..],
+        ] {
+            let reads: Vec<_> = names
+                .iter()
+                .map(|name| {
+                    examples
+                        .iter()
+                        .find(|example| example["name"] == *name)
+                        .expect("published example")
+                })
+                .collect();
+            let token = reads[0]["request"]["session"]
+                .as_str()
+                .expect("fixture session");
+            let mut exchanges = vec![wire(
+                json!({"version": 2, "op": "open_session"}),
+                json!({"ok": true, "result": {"session": token}}),
+            )];
+            for example in &reads {
+                let mut request = example["request"].clone();
+                // The adapter sends an explicit limit even when the example uses the default.
+                if request.get("limit").is_none() {
+                    request["limit"] = json!(100);
+                }
+                exchanges.push(wire(request, example["response"].clone()));
+            }
+            exchanges.push(wire(
+                json!({"version": 2, "op": "close_session", "session": token}),
+                json!({"ok": true, "result": {"closed": true}}),
+            ));
+            with_exchanges(exchanges, |path| {
+                let deadline = || Instant::now() + MAX_WAIT;
+                let session =
+                    ActivitySession::open(path, deadline()).expect("open fixture session");
+                for example in reads {
+                    assert_eq!(
+                        session.read(query(&example["request"]), deadline()),
+                        expected(&example["response"]),
+                        "{}",
+                        example["name"]
+                    );
+                }
+                session.close(deadline()).expect("close fixture session");
+            });
         }
     }
 
@@ -538,7 +598,7 @@ mod tests {
                 "first": 1, "last": 2, "count": 1
             }],
             "older_cursor": "older-fixture:1",
-            "changes_cursor": null
+            "changes_cursor": "initial-changes:1"
         });
         let older = json!({
             "generation": "fixture:activity:1",
