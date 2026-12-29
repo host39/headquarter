@@ -54,11 +54,20 @@ export DB_NAME="$database" PORT=3200 DEVICE_PORT=3643 DEVICE_KEY_FILE="$work/dev
 
 export MCP_BROWSER_PASSWORD="mcp-browser-$RANDOM$RANDOM$RANDOM"
 "$bin/server" migrate >"$work/migrate.log" 2>&1
-"$bin/server" admin mcp_browser <<<"$MCP_BROWSER_PASSWORD" >/dev/null
+session=$("$bin/server" admin mcp_browser <<<"$MCP_BROWSER_PASSWORD")
+
+# Rotate the key while this test database is private, then serve it with only the new key.
+export AUTH_ENCRYPTION_KEY_PREVIOUS="$AUTH_ENCRYPTION_KEY"
+AUTH_ENCRYPTION_KEY=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')
+"$bin/server" reseal
+unset AUTH_ENCRYPTION_KEY_PREVIOUS
 
 "$bin/server" >"$work/api.log" 2>&1 &
 pids+=($!)
 wait_for "$api/health"
+printf 'Authorization: Bearer %s\n' "$session" |
+  curl -fsS -H @- "$api/api/auth/me" |
+  jq -e '.data.displayName == "mcp_browser"' >/dev/null
 "$bin/headquarter-mcp" http --server "$api" --url "$mcp" --listen 127.0.0.1:3201 --allow-http \
   >"$work/mcp.log" 2>&1 &
 pids+=($!)

@@ -2,7 +2,7 @@
 
 What a Headquarter hub stores, field by field, and who can read it. This page follows the schema and the code as of December 2026. Accounts and sessions are in [RSAuth's page](https://github.com/atb00ker/rsauth/blob/main/docs/server-data.md).
 
-Nothing in Headquarter is encrypted end to end. The hub watches thresholds, draws history, shows devices to administrators and applies their commands, so it has to read what devices report. The protection is consent. The owner of a device decides for each field, and an agent never collects a field that is off ([ADR-010](./adr/010-consent-and-permission-model.md)).
+Headquarter does not store end-to-end encrypted application data or provision a client vault. RSAuth mounts its vault routes and independently seals account display names at rest. Operators can replace that server key with [the reseal command](./deployment-container.md#replace-the-rsauth-encryption-key). The hub watches thresholds, draws history, shows devices to administrators and applies their commands, so it has to read what devices report. The protection is consent. The owner of a device decides for each field, and an agent never collects a field that is off ([ADR-010](./adr/010-consent-and-permission-model.md)).
 
 ## What Devices Report
 

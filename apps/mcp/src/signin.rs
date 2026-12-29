@@ -111,5 +111,5 @@ async fn stretch<T: Send + 'static>(
 }
 
 fn wrong() -> McpError {
-    McpError::Usage("Wrong username or password.".into())
+    McpError::Usage("Wrong username or password. If this is a new device, try a device you have signed in on before or ask an administrator for help.".into())
 }

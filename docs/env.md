@@ -93,6 +93,7 @@ People sign in through [RSAuth](https://github.com/atb00ker/rsauth) ([ADR-005](.
 | `AUTH_PUBLIC_URL` | Yes | none | The origin people open the hub at, such as `https://hq.example.lan`; plain `http://` only for `localhost`. A sign-in is made for this address, so signing in at any other fails with "Invalid username or password." |
 | `AUTH_OPAQUE_SETUP` | Yes | none | The OPAQUE server setup. Generate once with `server opaque-setup` (in the container: `docker run --rm --log-driver=none <image> opaque-setup`) and keep it in the secret store; every instance shares it, and changing it locks every password out |
 | `AUTH_ENCRYPTION_KEY` | Yes | none | 32 random bytes as base64url (`openssl rand -base64 32 \| tr '+/' '-_' \| tr -d '=\n'`). Seals display names at rest; back it up apart from the database |
+| `AUTH_ENCRYPTION_KEY_PREVIOUS` | No | none | Previous server encryption key during rotation. Follow [Replace the RSAuth Encryption Key](./deployment-container.md#replace-the-rsauth-encryption-key). |
 | `AUTH_SETUP_TOKEN` | No | random, logged once | Token for the first registration, which creates the first administrator. Set it when several instances run, and for `server admin <username>`, which registers the first administrator with it |
 | `AUTH_REGISTRATION` | No | `off` | `off`, `pending` (an administrator approves each sign-up), or `open` |
 | `AUTH_TRUSTED_PROXIES` | No | none | IPs or CIDRs of the reverse proxy, so per-IP sign-in limits see the real client address |
