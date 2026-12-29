@@ -94,7 +94,7 @@ The provider is exported but every call needs `android.permission.DUMP`, which o
 
 ## Updates
 
-Android installs only signed APKs and updates an app only with an APK signed by the same key. App signing is out of scope for host39 (DotMCP app distribution: GitHub Actions builds and GitHub releases only), so release builds carry the build machine's throwaway debug key, and an APK from one build cannot update the install of another. Until that changes:
+Android installs only signed APKs and updates an app only with an APK signed by the same key. The [app distribution policy](../../.claude/skills/ship-change/PLATFORMS.md#app-distribution) uses GitHub Actions builds and GitHub releases only, with app signing out of scope. Release builds carry the build machine's throwaway debug key, so an APK from one build cannot update the install of another. Until that changes:
 
 - `agent.update` is not offered on Android, and the hub cannot update a phone.
 - A newer build installs only after `adb uninstall com.host39.headquarter`, which deletes the device key; the phone then enrolls again with a "Replaces device" token.

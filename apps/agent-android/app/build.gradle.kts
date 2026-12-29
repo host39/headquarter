@@ -36,9 +36,10 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            // Android installs only signed APKs. App signing is out of scope (DotMCP app
-            // distribution), so release builds carry the build machine's throwaway debug key: an
-            // APK from another build cannot update this one (see apps/agent-android/README.md).
+            // Android installs only signed APKs. The app distribution policy in
+            // .claude/skills/ship-change/PLATFORMS.md leaves app signing out of scope.
+            // Release builds carry the build machine's throwaway debug key, so an APK from
+            // another build cannot update this one (see apps/agent-android/README.md).
             signingConfig = signingConfigs.getByName("debug")
         }
     }
