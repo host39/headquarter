@@ -8,7 +8,7 @@ Wants=podman.socket
 After=podman.socket
 
 [Container]
-Image=docker.io/library/haproxy:3.4.10-alpine
+Image=docker.io/library/haproxy:3.5.1-alpine
 ContainerName=headquarter-containers-%U
 # The user the unit runs as, who owns the engine's socket and the folder below. In a rootless
 # container this is not the machine's root.
