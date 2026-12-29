@@ -8,7 +8,7 @@
 //! headquarter-agent [--config <path>] apply <capability> <arguments>
 //! headquarter-agent [--config <path>] update-apply
 //! headquarter-agent smart                          (Linux)
-//! headquarter-agent user-services                  (Linux)
+//! headquarter-agent user-services                  (Linux with the user-services feature)
 //! headquarter-agent --version
 //! headquarter-agent install [--hub <host:port>]    (Windows)
 //! headquarter-agent uninstall                      (Windows)
@@ -57,7 +57,7 @@ enum Command {
     UpdateApply,
     #[cfg(all(target_os = "linux", feature = "services"))]
     Smart,
-    #[cfg(all(target_os = "linux", feature = "services"))]
+    #[cfg(all(target_os = "linux", feature = "user-services"))]
     UserServices,
     Version,
     #[cfg(windows)]
@@ -111,7 +111,7 @@ fn arguments(mut words: impl Iterator<Item = String>) -> Result<(PathBuf, Comman
             "update-apply" => command = Some(Command::UpdateApply),
             #[cfg(all(target_os = "linux", feature = "services"))]
             "smart" => command = Some(Command::Smart),
-            #[cfg(all(target_os = "linux", feature = "services"))]
+            #[cfg(all(target_os = "linux", feature = "user-services"))]
             "user-services" => command = Some(Command::UserServices),
             #[cfg(windows)]
             "install" => command = Some(Command::Install { hub: None }),
@@ -156,7 +156,7 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
             let disks = headquarter_agent::modules::smart::refresh()?;
             return say(&format!("Asked {disks} disks"));
         }
-        #[cfg(all(target_os = "linux", feature = "services"))]
+        #[cfg(all(target_os = "linux", feature = "user-services"))]
         Command::UserServices => {
             let services = headquarter_agent::modules::services::refresh_user()?;
             return say(&format!("Reported {services} user services"));

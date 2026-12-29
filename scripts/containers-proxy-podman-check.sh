@@ -179,7 +179,7 @@ exists=0
 as_user podman container exists hq-export-down || exists=$?
 [[ "$exists" == 1 ]] || { echo "Checking for the removed Quadlet container returned $exists" >&2; exit 1; }
 as_user systemctl --user start headquarter-agent-user-services.timer
-snapshot=$snapshots/$uid/services.json
+snapshot=$snapshots/$uid/services.tsv
 for _ in $(seq 100); do [[ -f $snapshot ]] && break; sleep 0.2; done
 [[ "$(stat -c '%a %u %G' "$snapshot")" == "640 $uid $group" ]]
 if setpriv --reuid=65534 --regid=$group --clear-groups test -w "$snapshot"; then exit 1; fi
