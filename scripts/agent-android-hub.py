@@ -9,6 +9,7 @@ the way the web app does for a person who may open Home and Devices. Each reques
 standard error, with its user agent.
 """
 
+import gzip
 import json
 import os
 import ssl
@@ -58,7 +59,13 @@ class Handler(BaseHTTPRequestHandler):
 
 class Hub(Handler):
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        request = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/agent/v1/reports" and os.path.exists("check-consent"):
+            if self.headers.get("Content-Encoding") == "gzip":
+                request = gzip.decompress(request)
+            for sample in json.loads(request)["samples"]:
+                # Print only field IDs. The smoke check never needs the measurements.
+                print("CONSENT", ",".join(sorted(sample["values"])), file=sys.stderr, flush=True)
         removed = os.path.exists("removed")
         body = {"error": "removed"} if removed else ANSWERS.get(self.path, {})
         self.answer(403 if removed else 200, "application/json", json.dumps(body).encode())
