@@ -249,6 +249,54 @@ output=$(adb shell cat /data/data/com.host39.headquarter/shared_prefs/portal.xml
 
 echo "The agent APK enrolled through adb and through its screens, and refused a wrong pin"
 
+# Check a scheduled job's consent, continuation after Doze and restoration after a reboot.
+# JobScheduler chooses execution time on a real phone. Start the persisted job explicitly here
+# so the emulator check only waits for the report, not a 15-minute scheduling window.
+package=com.host39.headquarter
+job=1
+output=$(control policy-set --arg '{"fields":["device.uptime"],"interval":null}')
+[[ "$output" == *'"fields":["device.uptime"]'* ]] || fail "Could not limit background sharing:" "$output"
+touch check-consent
+scheduled_report() {
+  local before count
+  before=$(grep -c '^CONSENT ' screens.log || true)
+  timeout 30 adb shell cmd jobscheduler run -f "$package" "$job"
+  for _ in $(seq 30); do
+    count=$(grep -c '^CONSENT ' screens.log || true)
+    if [[ "$count" -gt "$before" ]]; then
+      if grep '^CONSENT ' screens.log | tail -n "+$((before + 1))" | grep -vFx 'CONSENT device.uptime'; then
+        fail "The background job sent fields outside consent:" "$(grep '^CONSENT ' screens.log)"
+      fi
+      return
+    fi
+    sleep 1
+  done
+  fail "The scheduled job did not report:" "$(cat screens.log)"
+}
+timeout 30 adb shell dumpsys battery unplug > /dev/null
+timeout 30 adb shell dumpsys deviceidle force-idle > /dev/null
+idle=$(timeout 30 adb shell cmd deviceidle get deep | tr -d '\r')
+[[ "$idle" == IDLE ]] || fail "The emulator did not enter deep Doze:" "$idle"
+timeout 30 adb shell cmd jobscheduler get-job-state "$package" "$job"
+timeout 30 adb shell dumpsys deviceidle unforce > /dev/null
+timeout 30 adb shell dumpsys battery reset > /dev/null
+scheduled_report
+
+timeout 30 adb reboot
+timeout 60 adb wait-for-device
+booted() { [[ "$(timeout 10 adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; }
+for _ in $(seq 90); do
+  booted && break
+  sleep 2
+done
+booted || fail "The emulator did not boot again:" ""
+timeout 30 adb shell input keyevent 82
+# Check before calling the app or its control provider. The reboot itself must restore the job.
+timeout 30 adb shell cmd jobscheduler get-job-state "$package" "$job"
+scheduled_report
+rm check-consent
+echo "The scheduled agent job reported the consented field after Doze and reboot"
+
 
 if [[ -n "$sample_apk" ]]; then
   # The earlier portal check needed root. The embedded provider must work from the adb shell.
