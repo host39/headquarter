@@ -274,8 +274,16 @@ scheduled_report() {
   fail "The scheduled job did not report:" "$(cat screens.log)"
 }
 timeout 30 adb shell dumpsys battery unplug > /dev/null
-timeout 30 adb shell dumpsys deviceidle force-idle > /dev/null
-idle=$(timeout 30 adb shell cmd deviceidle get deep | tr -d '\r')
+# The default emulator image can have deep idle disabled. Enable it and turn off the screen.
+timeout 30 adb shell cmd deviceidle enable deep
+timeout 30 adb shell input keyevent KEYCODE_SLEEP
+timeout 30 adb shell cmd deviceidle force-idle deep
+idle=
+for _ in $(seq 10); do
+  idle=$(timeout 30 adb shell cmd deviceidle get deep | tr -d '\r')
+  [[ "$idle" == IDLE ]] && break
+  sleep 1
+done
 [[ "$idle" == IDLE ]] || fail "The emulator did not enter deep Doze:" "$idle"
 timeout 30 adb shell cmd jobscheduler get-job-state "$package" "$job"
 timeout 30 adb shell dumpsys deviceidle unforce > /dev/null
