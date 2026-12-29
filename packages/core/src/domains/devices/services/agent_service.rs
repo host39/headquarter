@@ -152,7 +152,6 @@ impl AgentService {
             settings: device.settings,
             rotate: device.rotation_due(),
             commands,
-            firewall_status: None,
         };
         let ready = answer.settings != held || answer.rotate || !answer.commands.is_empty();
         Ok((answer, ready))

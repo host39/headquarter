@@ -25,8 +25,8 @@ use headquarter_protocol::limits::{
 };
 use headquarter_protocol::{
     Action, Background, Capabilities, Command, CommandResult, DevicePolicy, FieldId, Keys, Line,
-    Logs, Outcome, Platform, Poll, PollAnswer, Refusal, Report, Results, Rotate, Sample, Settings,
-    State, paths,
+    Logs, Outcome, Platform, Poll, Refusal, Report, Results, Rotate, Sample, Settings, State,
+    paths,
 };
 #[cfg(feature = "update")]
 use headquarter_protocol::{Download, limits::ARTIFACT_BYTES};
@@ -614,42 +614,53 @@ impl Agent {
         let own = until_report
             .map(|until| u32::try_from(until.as_secs() + 1).unwrap_or(u32::MAX))
             .filter(|own| *own < hub_wait);
-        #[cfg(all(target_os = "linux", feature = "palladium"))]
-        let firewall_status = hub_wait > 0
-            && self.platform == Platform::Linux
-            && self.state == Some(State::Active)
-            && self.config.palladium_socket.is_some()
-            && self.next.is_none();
-        #[cfg(not(all(target_os = "linux", feature = "palladium")))]
-        let firewall_status = false;
         let message = Poll {
             settings: self.saved.settings.version,
             wait: own,
-            firewall_status,
             sent: now(),
         };
         let timeout = Duration::from_secs(u64::from(own.unwrap_or(hub_wait))) + POLL_SLACK;
-        let answer: PollAnswer =
-            self.call(paths::POLL, encode(&message), timeout)
-                .map_err(|error| {
-                    if matches!(error, Failure::Answer(_)) {
-                        Failure::Answer("invalid poll reply".to_owned())
-                    } else {
-                        error
-                    }
-                })?;
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        let (answer, offer) = {
+            use headquarter_protocol::{LivePoll, LivePollAnswer};
+
+            let firewall_status = hub_wait > 0
+                && self.platform == Platform::Linux
+                && self.state == Some(State::Active)
+                && self.config.palladium_socket.is_some()
+                && self.next.is_none();
+            let message = LivePoll {
+                poll: message,
+                firewall_status,
+            };
+            let reply: LivePollAnswer =
+                self.call(paths::POLL, encode(&message), timeout)
+                    .map_err(|error| {
+                        if matches!(error, Failure::Answer(_)) {
+                            Failure::Answer("invalid poll reply".to_owned())
+                        } else {
+                            error
+                        }
+                    })?;
+            (
+                reply.answer,
+                reply.firewall_status.filter(|_| firewall_status),
+            )
+        };
+        #[cfg(not(all(target_os = "linux", feature = "palladium")))]
+        let answer: headquarter_protocol::PollAnswer =
+            self.call(paths::POLL, encode(&message), timeout)?;
         if self.state != Some(answer.state) {
             tracing::info!(state = ?answer.state, "agent.state.changed");
         }
         self.state = Some(answer.state);
         self.settings_due = answer.settings != self.saved.settings.version;
         #[cfg(all(target_os = "linux", feature = "palladium"))]
-        if message.firewall_status
-            && answer.state == State::Active
+        if answer.state == State::Active
             && !self.settings_due
             && !answer.rotate
             && answer.commands.is_empty()
-            && let Some(offer) = answer.firewall_status
+            && let Some(offer) = offer
         {
             self.send_firewall_status(offer);
         }

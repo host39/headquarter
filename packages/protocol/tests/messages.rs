@@ -11,7 +11,8 @@ use headquarter_protocol::{
     Update, Value, VersionMismatch,
 };
 use headquarter_protocol::{
-    FirewallStatus, FirewallStatusRead, FirewallStatusReply, FirewallStatusResult,
+    FirewallStatus, FirewallStatusRead, FirewallStatusReply, FirewallStatusResult, LivePoll,
+    LivePollAnswer,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -87,14 +88,12 @@ fn poll() {
     let json = round_trip(&Poll {
         settings: 7,
         wait: None,
-        firewall_status: false,
         sent: 5,
     });
     assert_eq!(json, json!({ "settings": 7, "sent": 5 }));
     let json = round_trip(&Poll {
         settings: 7,
         wait: Some(12),
-        firewall_status: false,
         sent: 5,
     });
     assert_eq!(json, json!({ "settings": 7, "wait": 12, "sent": 5 }));
@@ -112,7 +111,6 @@ fn poll_answer() {
             }),
         )],
         rotate: true,
-        firewall_status: None,
     });
     assert_eq!(json["rotate"], true);
     assert_eq!(json["commands"][0]["capability"], "agent.update");
@@ -128,6 +126,66 @@ fn poll_answer_without_rotate() {
         serde_json::from_value(json!({ "state": "pending", "settings": 1, "commands": [] }))
             .expect("rotate defaults to false");
     assert!(!answer.rotate);
+}
+
+#[test]
+fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
+    let poll = Poll {
+        settings: 7,
+        wait: Some(12),
+        sent: 5,
+    };
+    let old = round_trip(&poll);
+    let compatible: LivePoll = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(
+        compatible,
+        LivePoll {
+            poll,
+            firewall_status: false
+        }
+    );
+    assert_eq!(round_trip(&compatible), old);
+    let opted_in = round_trip(&LivePoll {
+        poll,
+        firewall_status: true,
+    });
+    assert_eq!(opted_in["firewall_status"], true);
+    assert_eq!(serde_json::from_value::<Poll>(opted_in).unwrap(), poll);
+
+    let answer = PollAnswer {
+        state: State::Active,
+        settings: 8,
+        rotate: false,
+        commands: vec![Command::new(
+            Uuid::from_u128(2),
+            &Action::AgentUpdate(Update {
+                version: "0.2.0".into(),
+            }),
+        )],
+    };
+    let old = round_trip(&answer);
+    let mut old_without_rotate = old.clone();
+    old_without_rotate.as_object_mut().unwrap().remove("rotate");
+    let compatible: LivePollAnswer = serde_json::from_value(old_without_rotate).unwrap();
+    assert_eq!(compatible.answer, answer);
+    assert_eq!(compatible.firewall_status, None);
+    assert_eq!(round_trip(&compatible), old);
+    let offer = FirewallStatusRead {
+        nonce: Secret([7; 16]),
+        budget_ms: 1000,
+    };
+    let extended = round_trip(&LivePollAnswer {
+        answer: answer.clone(),
+        firewall_status: Some(offer),
+    });
+    assert_eq!(
+        extended["firewall_status"],
+        json!({"nonce":offer.nonce,"budget_ms":1000})
+    );
+    assert_eq!(
+        serde_json::from_value::<PollAnswer>(extended).unwrap(),
+        answer
+    );
 }
 
 #[test]
