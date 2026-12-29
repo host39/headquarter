@@ -8,8 +8,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+use crate::helpers::firewall_reads::{ConnectionId, DeviceStamp, FirewallReads, HeldRead};
+
 #[derive(Default)]
-pub struct Polls(Mutex<HashMap<Uuid, Slot>>);
+pub struct Polls {
+    slots: Mutex<HashMap<Uuid, Slot>>,
+    pub firewall: Arc<FirewallReads>,
+}
 
 struct Slot {
     generation: u64,
@@ -26,7 +31,18 @@ pub struct Hold {
 impl Polls {
     /// Starts holding a poll for `device`, ending the one it held before.
     pub fn hold(&self, device: Uuid) -> Hold {
+        self.hold_poll(device, None)
+    }
+
+    pub fn hold_on(&self, device: Uuid, connection: &ConnectionId) -> Hold {
+        self.hold_poll(device, Some(connection))
+    }
+
+    fn hold_poll(&self, device: Uuid, connection: Option<&ConnectionId>) -> Hold {
         let mut slots = self.lock();
+        if let Some(connection) = connection {
+            self.firewall.observe_poll(device, connection);
+        }
         let slot = slots.entry(device).or_insert_with(|| Slot {
             generation: 0,
             notify: Arc::new(Notify::new()),
@@ -38,6 +54,19 @@ impl Polls {
             generation: slot.generation,
             device,
         }
+    }
+
+    pub fn hold_firewall(
+        &self,
+        hold: &Hold,
+        connection: ConnectionId,
+        stamp: DeviceStamp,
+    ) -> Option<HeldRead> {
+        let slots = self.lock();
+        let current = slots
+            .get(&hold.device)
+            .is_some_and(|slot| slot.generation == hold.generation);
+        current.then(|| self.firewall.hold(hold.device, connection, stamp))
     }
 
     /// Whether `hold` is still the device's latest poll.
@@ -62,7 +91,7 @@ impl Polls {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Slot>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

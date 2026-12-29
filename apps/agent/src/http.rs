@@ -8,6 +8,8 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(all(feature = "palladium", target_os = "linux"))]
+use std::time::Instant;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -124,22 +126,7 @@ impl Connection {
         let tcp = &self.stream.get_ref().sock;
         tcp.set_read_timeout(Some(timeout))?;
         tcp.set_write_timeout(Some(WRITE_TIMEOUT))?;
-        let encoding = if gzip {
-            "Content-Encoding: gzip\r\n"
-        } else {
-            ""
-        };
-        let head = format!(
-            "POST {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n{encoding}Content-Length: {}\r\n\r\n",
-            self.host,
-            body.len()
-        );
-        let stream = self.stream.get_mut();
-        stream
-            .write_all(head.as_bytes())
-            .and_then(|()| stream.write_all(body))
-            .and_then(|()| stream.flush())
-            .map_err(closed)?;
+        write_request(self.stream.get_mut(), &self.host, path, body, gzip).map_err(closed)?;
         match read_response(&mut self.stream, limit) {
             Ok(Some(response)) => {
                 self.answered += 1;
@@ -149,6 +136,99 @@ impl Connection {
             Err(error) => Err(closed(error)),
         }
     }
+
+    /// Makes one request on the existing TCP connection within an absolute deadline.
+    /// The caller discards the connection on error, which can interrupt a partial frame.
+    #[cfg(all(feature = "palladium", target_os = "linux"))]
+    pub fn post_before(
+        &mut self,
+        path: &str,
+        body: &[u8],
+        gzip: bool,
+        deadline: Instant,
+        limit: usize,
+    ) -> Result<Response, Failure> {
+        remaining(deadline)?;
+        if !self.stream.buffer().is_empty() {
+            return Err(invalid("unexpected bytes before a live reply").into());
+        }
+        let tls = self.stream.get_mut();
+        let mut socket = TimedSocket {
+            tcp: &mut tls.sock,
+            deadline,
+        };
+        let mut stream = rustls::Stream::new(&mut tls.conn, &mut socket);
+        write_request(&mut stream, &self.host, path, body, gzip)?;
+        let answer = read_response(&mut stream, limit)?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        remaining(deadline)?;
+        self.answered += 1;
+        Ok(answer)
+    }
+}
+
+fn write_request(
+    stream: &mut impl Write,
+    host: &str,
+    path: &str,
+    body: &[u8],
+    gzip: bool,
+) -> io::Result<()> {
+    let encoding = if gzip {
+        "Content-Encoding: gzip\r\n"
+    } else {
+        ""
+    };
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n{encoding}Content-Length: {}\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+/// Applies the deadline below rustls so fragmented TLS records cannot restart the budget.
+#[cfg(all(feature = "palladium", target_os = "linux"))]
+struct TimedSocket<'a> {
+    tcp: &'a mut TcpStream,
+    deadline: Instant,
+}
+
+#[cfg(all(feature = "palladium", target_os = "linux"))]
+impl Read for TimedSocket<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.tcp.set_read_timeout(Some(remaining(self.deadline)?))?;
+        self.tcp.read(buf)
+    }
+}
+
+#[cfg(all(feature = "palladium", target_os = "linux"))]
+impl Write for TimedSocket<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.tcp
+            .set_write_timeout(Some(remaining(self.deadline)?))?;
+        self.tcp.write(buf)
+    }
+
+    fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        self.tcp
+            .set_write_timeout(Some(remaining(self.deadline)?))?;
+        self.tcp.write_vectored(bufs)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        remaining(self.deadline)?;
+        self.tcp.flush()
+    }
+}
+
+#[cfg(all(feature = "palladium", target_os = "linux"))]
+fn remaining(deadline: Instant) -> io::Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|remaining| !remaining.is_zero())
+        .ok_or_else(|| io::ErrorKind::TimedOut.into())
 }
 
 impl Response {
@@ -325,6 +405,36 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    #[cfg(all(feature = "palladium", target_os = "linux"))]
+    #[test]
+    fn expired_live_deadline_rejects_later_socket_operations() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.write_all(b"ab").unwrap();
+        let mut socket = TimedSocket {
+            tcp: &mut client,
+            deadline: Instant::now() + Duration::from_secs(3),
+        };
+        let mut byte = [0];
+        socket.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [b'a']);
+        socket.deadline = Instant::now();
+        let errors = [
+            socket.read(&mut byte).unwrap_err(),
+            socket.write(b"x").unwrap_err(),
+            socket
+                .write_vectored(&[io::IoSlice::new(b"x")])
+                .unwrap_err(),
+            socket.flush().unwrap_err(),
+        ];
+        assert!(
+            errors
+                .iter()
+                .all(|error| error.kind() == io::ErrorKind::TimedOut)
+        );
+    }
 
     fn read(text: &str) -> io::Result<Option<Response>> {
         read_response(&mut Cursor::new(text.as_bytes().to_vec()), 64)

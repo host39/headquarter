@@ -32,8 +32,8 @@ pub use crate::apps::{
 pub use crate::commands::{CommandDto, CommandState, CreateCommandRequest};
 pub use crate::devices::{
     BackgroundDto, CreateEnrollmentTokenRequest, CreatedEnrollmentTokenDto, DeviceDetailsDto,
-    DeviceDto, DevicePlatform, DeviceState, EnrollmentTokenDto, HubKeyDto, JobDto, StandbyBucket,
-    TokenExpiry, UpdateDeviceRequest,
+    DeviceDto, DevicePlatform, DeviceState, EnrollmentTokenDto, FirewallStatusDetailsDto,
+    FirewallStatusDto, HubKeyDto, JobDto, StandbyBucket, TokenExpiry, UpdateDeviceRequest,
 };
 pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;

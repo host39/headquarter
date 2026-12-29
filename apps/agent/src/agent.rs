@@ -614,22 +614,49 @@ impl Agent {
         let own = until_report
             .map(|until| u32::try_from(until.as_secs() + 1).unwrap_or(u32::MAX))
             .filter(|own| *own < hub_wait);
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        let firewall_status = hub_wait > 0
+            && self.platform == Platform::Linux
+            && self.state == Some(State::Active)
+            && self.config.palladium_socket.is_some()
+            && self.next.is_none();
+        #[cfg(not(all(target_os = "linux", feature = "palladium")))]
+        let firewall_status = false;
         let message = Poll {
             settings: self.saved.settings.version,
             wait: own,
+            firewall_status,
             sent: now(),
         };
         let timeout = Duration::from_secs(u64::from(own.unwrap_or(hub_wait))) + POLL_SLACK;
-        let answer: PollAnswer = self.call(paths::POLL, encode(&message), timeout)?;
+        let answer: PollAnswer =
+            self.call(paths::POLL, encode(&message), timeout)
+                .map_err(|error| {
+                    if matches!(error, Failure::Answer(_)) {
+                        Failure::Answer("invalid poll reply".to_owned())
+                    } else {
+                        error
+                    }
+                })?;
         if self.state != Some(answer.state) {
             tracing::info!(state = ?answer.state, "agent.state.changed");
         }
         self.state = Some(answer.state);
+        self.settings_due = answer.settings != self.saved.settings.version;
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        if message.firewall_status
+            && answer.state == State::Active
+            && !self.settings_due
+            && !answer.rotate
+            && answer.commands.is_empty()
+            && let Some(offer) = answer.firewall_status
+        {
+            self.send_firewall_status(offer);
+        }
         #[cfg(feature = "update")]
         if answer.state == State::Active {
             self.check_update();
         }
-        self.settings_due = answer.settings != self.saved.settings.version;
         for command in answer.commands.iter().take(POLL_COMMANDS) {
             if let Some(result) = self.command(command) {
                 self.keep(result);
@@ -643,6 +670,54 @@ impl Agent {
             return Ok(until_report.unwrap_or_else(|| self.interval()));
         }
         Ok(Duration::ZERO)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    fn send_firewall_status(&mut self, offer: headquarter_protocol::FirewallStatusRead) {
+        use headquarter_protocol::{FirewallStatus, FirewallStatusReply, FirewallStatusResult};
+
+        use crate::modules::palladium::{ReadError, ReadQuery, read};
+
+        if offer.validate().is_err() {
+            return;
+        }
+        let Some(open) = self.connection.as_mut().filter(|open| !open.next) else {
+            return;
+        };
+        let Some(path) = self.config.palladium_socket.as_ref() else {
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_millis(u64::from(offer.budget_ms));
+        let status = read(path, ReadQuery::Status, deadline).and_then(|status| {
+            let boolean = |name: &str| status[name].as_bool().ok_or(ReadError::Incompatible);
+            let revision = status["status_revision"]
+                .as_str()
+                .ok_or(ReadError::Incompatible)?;
+            FirewallStatus::new(boolean("on")?, boolean("enforcing")?, revision.to_owned())
+                .ok_or(ReadError::Incompatible)
+        });
+        let result = match status {
+            Ok(status) => FirewallStatusResult::Available(status),
+            Err(ReadError::ServiceStopped) => FirewallStatusResult::Stopped,
+            Err(ReadError::PermissionDenied) => FirewallStatusResult::Denied,
+            Err(ReadError::Incompatible) => FirewallStatusResult::Incompatible,
+            Err(_) => FirewallStatusResult::Unavailable,
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return;
+        }
+        let (body, gzip) = encode(&FirewallStatusReply {
+            nonce: offer.nonce,
+            result,
+            sent: now(),
+        });
+        let response = open
+            .http
+            .post_before(paths::FIREWALL_STATUS, &body, gzip, deadline, 1024);
+        if !response.is_ok_and(|response| !response.close && response.status == 204) {
+            self.connection = None;
+        }
     }
 
     /// Generates the next key (unless one waits from an earlier attempt), tells the hub its hash

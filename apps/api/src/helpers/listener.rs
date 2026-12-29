@@ -43,6 +43,7 @@ use tokio_rustls::TlsAcceptor;
 use tower::Service;
 
 use crate::helpers::certificate::pin;
+use crate::helpers::firewall_reads::ConnectionId;
 use crate::helpers::limits::{Buckets, Network, source};
 
 /// How often an address gets one more handshake.
@@ -86,6 +87,7 @@ pub struct Peer {
     pub key: KeyHash,
     pub address: IpAddr,
     pub place: Place,
+    pub connection: ConnectionId,
 }
 
 /// The place one connection holds among the open ones.
@@ -246,14 +248,24 @@ pub async fn serve(
         let (place, close) = places.enter();
         tokio::spawn(async move {
             let mut key = None;
+            let lifetime = Arc::new(());
             // A block, so that the connection lets go of `key` before the place is left.
             {
-                let served = connection(stream, address, acceptor, router, place.clone(), &mut key);
+                let served = connection(
+                    stream,
+                    address,
+                    acceptor,
+                    router,
+                    place.clone(),
+                    ConnectionId::new(&lifetime),
+                    &mut key,
+                );
                 let served = pin!(served);
                 if let Err(error) = hold(served, &place, &close).await {
                     tracing::debug!(%address, error = %error, "api.device-listener.connection.closed");
                 }
             }
+            drop(lifetime);
             place.places.leave(place.id, key);
         });
     }
@@ -299,6 +311,7 @@ async fn connection(
     acceptor: TlsAcceptor,
     router: Router,
     place: Place,
+    connection_id: ConnectionId,
     used: &mut Option<KeyHash>,
 ) -> Result<(), BoxError> {
     let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await??;
@@ -314,6 +327,7 @@ async fn connection(
         key,
         address,
         place,
+        connection: connection_id,
     };
     let service = service_fn(move |mut request: hyper::Request<Incoming>| {
         request.extensions_mut().insert(peer.clone());

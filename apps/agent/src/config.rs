@@ -143,6 +143,10 @@ pub struct Config {
     /// Podman's sockets are used where they exist; empty reads none.
     #[serde(default)]
     pub containers: Option<Vec<Endpoint>>,
+    /// Explicit opt-in to read firewall status from this local Unix socket.
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    #[serde(default)]
+    pub palladium_socket: Option<PathBuf>,
     /// Log file patterns this device allows, such as `/var/log/nginx/*.log`: absolute, `*` and
     /// `?` within one component. None by default; an administrator adds paths on the hub, and
     /// the agent reads only files that match a pattern here too.
@@ -304,6 +308,16 @@ impl Config {
         if !self.state.is_absolute() {
             return Err(ConfigError::Value("state must be an absolute path"));
         }
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        if self
+            .palladium_socket
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
+        {
+            return Err(ConfigError::Value(
+                "palladium_socket must be an absolute path",
+            ));
+        }
         Ok(())
     }
 
@@ -396,6 +410,24 @@ mod tests {
         })?;
         config.check()?;
         Ok(config)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    #[test]
+    fn firewall_socket_requires_an_explicit_absolute_path() {
+        assert!(
+            parse(r#"{"hub":"hub:3443"}"#)
+                .unwrap()
+                .palladium_socket
+                .is_none()
+        );
+        let config =
+            parse(r#"{"hub":"hub:3443","palladium_socket":"/run/firewall.sock"}"#).unwrap();
+        assert_eq!(
+            config.palladium_socket.as_deref(),
+            Some(Path::new("/run/firewall.sock"))
+        );
+        assert!(parse(r#"{"hub":"hub:3443","palladium_socket":"firewall.sock"}"#).is_err());
     }
 
     #[test]
