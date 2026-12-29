@@ -10,6 +10,9 @@ use headquarter_protocol::{
     Refusal, Report, Results, Rotate, RouteChange, Sample, Secret, Settings, State, TokenId,
     Update, Value, VersionMismatch,
 };
+use headquarter_protocol::{
+    FirewallStatus, FirewallStatusRead, FirewallStatusReply, FirewallStatusResult,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -84,12 +87,14 @@ fn poll() {
     let json = round_trip(&Poll {
         settings: 7,
         wait: None,
+        firewall_status: false,
         sent: 5,
     });
     assert_eq!(json, json!({ "settings": 7, "sent": 5 }));
     let json = round_trip(&Poll {
         settings: 7,
         wait: Some(12),
+        firewall_status: false,
         sent: 5,
     });
     assert_eq!(json, json!({ "settings": 7, "wait": 12, "sent": 5 }));
@@ -107,6 +112,7 @@ fn poll_answer() {
             }),
         )],
         rotate: true,
+        firewall_status: None,
     });
     assert_eq!(json["rotate"], true);
     assert_eq!(json["commands"][0]["capability"], "agent.update");
@@ -122,6 +128,48 @@ fn poll_answer_without_rotate() {
         serde_json::from_value(json!({ "state": "pending", "settings": 1, "commands": [] }))
             .expect("rotate defaults to false");
     assert!(!answer.rotate);
+}
+
+#[test]
+fn accepts_only_the_typed_firewall_status_projection() {
+    let nonce = Secret([7; 16]);
+    let offer = FirewallStatusRead {
+        nonce,
+        budget_ms: 4_000,
+    };
+    assert_eq!(
+        round_trip(&offer),
+        json!({"nonce": nonce, "budget_ms": 4_000})
+    );
+    assert!(offer.validate().is_ok());
+    assert!(
+        FirewallStatusRead {
+            budget_ms: 0,
+            ..offer
+        }
+        .validate()
+        .is_err()
+    );
+    let reply = FirewallStatusReply {
+        nonce,
+        result: FirewallStatusResult::Available(
+            FirewallStatus::new(true, false, "epoch:status:2:false".into()).unwrap(),
+        ),
+        sent: 9,
+    };
+    let json = round_trip(&reply);
+    assert_eq!(
+        json["result"],
+        json!({"state":"available", "status":{
+            "on":true, "enforcing":false, "status_revision":"epoch:status:2:false"
+        }})
+    );
+    let mut malformed = json.clone();
+    malformed["result"]["status"]["status_revision"] = json!("a".repeat(129));
+    assert!(serde_json::from_value::<FirewallStatusReply>(malformed).is_err());
+    let mut extra = json;
+    extra["result"]["status"]["activity"] = json!([]);
+    assert!(serde_json::from_value::<FirewallStatusReply>(extra).is_err());
 }
 
 #[test]

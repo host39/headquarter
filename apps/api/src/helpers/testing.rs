@@ -154,6 +154,15 @@ pub fn build(config: AppConfig, auth: RsAuth) -> Router {
 }
 
 pub fn with_services(config: AppConfig, auth: RsAuth, services: Services) -> Router {
+    with_services_and_polls(config, auth, services, Arc::default())
+}
+
+pub fn with_services_and_polls(
+    config: AppConfig,
+    auth: RsAuth,
+    services: Services,
+    polls: Arc<crate::helpers::polls::Polls>,
+) -> Router {
     let db = headquarter_database::create_pool(&config.db);
     let containers = ContainerService::new(
         services.apps.clone(),
@@ -173,7 +182,7 @@ pub fn with_services(config: AppConfig, auth: RsAuth, services: Services) -> Rou
         apps: services.apps,
         containers,
         alerts: services.alerts,
-        polls: Arc::default(),
+        polls,
         jobs: Arc::default(),
     })
 }

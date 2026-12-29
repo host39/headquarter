@@ -54,6 +54,7 @@
 401 403 403 403 422  DELETE /api/v1/devices/{deviceId}
 401 403 403 403 200  POST /api/v1/devices/{deviceId}/approve
 401 404 403 200 200  GET /api/v1/devices/{deviceId}/commands
+401 403 403 403 200  POST /api/v1/devices/{deviceId}/firewall/status
 401 403 403 403 201  POST /api/v1/devices/{deviceId}/log-paths
 401 403 403 404 404  DELETE /api/v1/devices/{deviceId}/log-paths
 401 404 403 200 200  GET /api/v1/devices/{deviceId}/log-storage

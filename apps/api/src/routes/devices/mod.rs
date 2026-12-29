@@ -13,17 +13,20 @@ mod serializer;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::http::header::CACHE_CONTROL;
 use headquarter_contracts::{
     CreateEnrollmentTokenRequest, CreatedEnrollmentTokenDto, DetailsResponse, DeviceDto,
-    EnrollmentTokenDto, ErrorResponse, ListResponse, UpdateDeviceRequest,
+    EnrollmentTokenDto, ErrorResponse, FirewallStatusDetailsDto, FirewallStatusDto, ListResponse,
+    UpdateDeviceRequest,
 };
 use headquarter_core::{
     Caller, DEFAULT_PAGE_SIZE, Device, DeviceUpdate, DomainError, Level, NewToken,
     PaginationOptions,
 };
 use headquarter_middleware::{
-    HttpError, Identity, JsonBody, PathParams, QueryParams, RsAuth, guard,
+    HttpError, Identity, JsonBody, PathParams, QueryParams, RsAuth, Session, guard,
 };
+use headquarter_protocol::FirewallStatusResult;
 use serde::Deserialize;
 use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
@@ -31,6 +34,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::config::AppState;
+use crate::helpers::firewall_reads::DeviceStamp;
 use crate::routes::devices::serializer::{expiry, id, to_platform};
 
 /// The largest page a list returns.
@@ -49,6 +53,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .routes(routes!(reject_device))
         .routes(routes!(revoke_device))
         .routes(routes!(rotate_device_key))
+        .routes(routes!(firewall_status))
         .layer(guard(auth, Level::Administrator));
     signed_in.merge(administrators)
 }
@@ -207,6 +212,73 @@ pub async fn get_device(
 ) -> DeviceResponse {
     let device = state.devices.get(&caller, parse(&device_id)?).await?;
     respond(&state, device, &caller).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/devices/{deviceId}/firewall/status",
+    tag = "devices",
+    params(("deviceId" = String, Path, description = "Device id")),
+    responses(
+        (status = OK, description = "One live firewall status result or unavailability", body = DetailsResponse<FirewallStatusDto>),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "Not an administrator", body = ErrorResponse),
+        (status = NOT_FOUND, description = "No such device", body = ErrorResponse)
+    )
+)]
+async fn firewall_status(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    session: Session,
+    PathParams(device_id): PathParams<String>,
+) -> Result<
+    (
+        [(axum::http::HeaderName, &'static str); 1],
+        Json<DetailsResponse<FirewallStatusDto>>,
+    ),
+    HttpError,
+> {
+    let id = parse(&device_id)?;
+    let authorize = async || {
+        if !caller.reaches(Level::Administrator) || session.caller(&state.auth).await? != caller {
+            return Err(DomainError::forbidden("Administrator access is required."));
+        }
+        let device = state.devices.get(&caller, id).await?;
+        Ok(DeviceStamp::eligible(&device))
+    };
+    let status = if let Some(stamp) = authorize().await?
+        && let Some(read) = state.polls.firewall.start(id, stamp)
+    {
+        let delivery = read
+            .response(async || matches!(authorize().await, Ok(Some(current)) if current == stamp))
+            .await;
+        if authorize().await? == Some(stamp) {
+            delivery
+                .and_then(|delivery| delivery.into_fresh_result())
+                .unwrap_or(FirewallStatusResult::Unavailable)
+        } else {
+            FirewallStatusResult::Unavailable
+        }
+    } else {
+        FirewallStatusResult::Unavailable
+    };
+    let data = match status {
+        FirewallStatusResult::Available(status) => {
+            FirewallStatusDto::Available(FirewallStatusDetailsDto {
+                on: status.on,
+                enforcing: status.enforcing,
+                status_revision: status.status_revision().to_owned(),
+            })
+        }
+        FirewallStatusResult::Stopped => FirewallStatusDto::Stopped,
+        FirewallStatusResult::Denied => FirewallStatusDto::Denied,
+        FirewallStatusResult::Incompatible => FirewallStatusDto::Incompatible,
+        FirewallStatusResult::Unavailable => FirewallStatusDto::Unavailable,
+    };
+    Ok((
+        [(CACHE_CONTROL, "no-store")],
+        Json(DetailsResponse { data }),
+    ))
 }
 
 #[utoipa::path(

@@ -43,6 +43,7 @@ import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 import type { FieldCategory } from "@contracts/generated/FieldCategory";
 import type { FieldClass } from "@contracts/generated/FieldClass";
 import type { FieldStatus } from "@contracts/generated/FieldStatus";
+import type { FirewallStatusDto } from "@contracts/generated/FirewallStatusDto";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
 import type { HistoryChoice } from "@contracts/generated/HistoryChoice";
 import type { HistoryPointDto } from "@contracts/generated/HistoryPointDto";
@@ -119,6 +120,8 @@ export type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 export type { FieldCategory } from "@contracts/generated/FieldCategory";
 export type { FieldClass } from "@contracts/generated/FieldClass";
 export type { FieldStatus } from "@contracts/generated/FieldStatus";
+export type { FirewallStatusDetailsDto } from "@contracts/generated/FirewallStatusDetailsDto";
+export type { FirewallStatusDto } from "@contracts/generated/FirewallStatusDto";
 export type { HealthResponse } from "@contracts/generated/HealthResponse";
 export type { HistoryChoice } from "@contracts/generated/HistoryChoice";
 export type { HistoryPointDto } from "@contracts/generated/HistoryPointDto";
@@ -271,6 +274,21 @@ export const deviceSchema = z.object({
   archivedAt: z.iso.datetime({ offset: true }).nullable(),
   details: deviceDetailsSchema.nullable(),
 }) satisfies z.ZodType<DeviceDto>;
+
+export const firewallStatusSchema = z.discriminatedUnion("state", [
+  z.object({
+    state: z.literal("available"),
+    status: z.object({
+      on: z.boolean(),
+      enforcing: z.boolean(),
+      statusRevision: z.string(),
+    }),
+  }),
+  z.object({ state: z.literal("stopped") }),
+  z.object({ state: z.literal("denied") }),
+  z.object({ state: z.literal("incompatible") }),
+  z.object({ state: z.literal("unavailable") }),
+]) satisfies z.ZodType<FirewallStatusDto>;
 
 export const hubKeySchema = z.object({
   pin: z.string(),

@@ -43,6 +43,12 @@ Location, call logs, contacts, browsing history and [network traffic](./adr/014-
 
 Everything is readable for the hub. The hub's own private key is a file (`DEVICE_KEY_FILE`) and not in the database. Apps with their addresses are in the apps file.
 
+## Live Firewall Status
+
+An administrator can request the firewall switch, current enforcement state and status revision from a connected Linux agent that opts in. The hub checks the current administrator session and device before dispatch and again before delivery. Palladium independently authorizes the agent's operating-system user to read the local status.
+
+The read uses a held long poll and returns on the same mutual TLS connection. The hub keeps the outstanding request in process memory until it completes, expires or is canceled. If the held poll is on another hub process, the request is unavailable. Status values are omitted from telemetry, command records, logs, backups and caches. The response uses `Cache-Control: no-store`.
+
 ## Where End-to-End Encryption Does Not Apply
 
 | Case | Why |

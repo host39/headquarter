@@ -300,6 +300,84 @@ fn temporary() -> PathBuf {
     std::env::temp_dir().join(format!("hq-agent-e2e-{}", Uuid::now_v7()))
 }
 
+#[cfg(all(feature = "palladium", target_os = "linux"))]
+#[test]
+fn reads_local_firewall_status_on_the_held_poll_connection() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+
+    use headquarter_api::helpers::firewall_reads::DeviceStamp;
+    use headquarter_protocol::{FirewallStatus, FirewallStatusResult};
+
+    let directory = temporary();
+    fs::create_dir_all(&directory).expect("directory");
+    let hub = Hub::start(&directory);
+    let socket = directory.join("firewall.sock");
+    let listener = UnixListener::bind(&socket).expect("Palladium socket");
+    listener.set_nonblocking(true).expect("nonblocking accept");
+    let daemon = thread::spawn(move || {
+        let mut stream = None;
+        eventually("the local firewall request", || {
+            match listener.accept() {
+                Ok((connection, _)) => stream = Some(connection),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return false,
+                Err(error) => panic!("accept firewall request: {error}"),
+            }
+            true
+        });
+        let mut stream = stream.expect("socket accepted");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut request = String::new();
+        BufReader::new(&mut stream).read_line(&mut request).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&request).unwrap(),
+            serde_json::json!({"version": 2, "op": "status"}),
+        );
+        writeln!(
+            stream,
+            "{}",
+            serde_json::json!({"ok": true, "result": {
+                "on": true,
+                "enforcing": false,
+                "status_revision": "fixture:status:1",
+                "activity_generation": "local-only"
+            }}),
+        )
+        .unwrap();
+    });
+    let config = write_config(serde_json::json!({
+        "hub": hub.address.to_string(),
+        "state": directory.join("state"),
+        "palladium_socket": socket,
+    }));
+    let enrolled = enroll(&config, &mut Modules::builtin(&config), hub.token()).expect("enrolled");
+    hub.block_on(hub.devices.approve(&hub.admin, enrolled.device))
+        .expect("approved");
+    let running = run(config);
+    let mut read = None;
+    eventually("a live firewall poll", || {
+        let device = hub.device(enrolled.device);
+        read = DeviceStamp::eligible(&device)
+            .and_then(|stamp| hub.polls.firewall.start(enrolled.device, stamp));
+        read.is_some()
+    });
+    let delivered = hub.block_on(read.expect("started read").response(async || true));
+    let result = delivered.and_then(|delivery| delivery.into_fresh_result());
+    running.stop.store(true, Ordering::Relaxed);
+    running.thread.join().expect("agent stopped");
+    daemon.join().expect("daemon fixture completed");
+    drop(hub);
+    fs::remove_dir_all(directory).expect("remove test directory");
+    assert_eq!(
+        result,
+        Some(FirewallStatusResult::Available(
+            FirewallStatus::new(true, false, "fixture:status:1".to_owned()).unwrap(),
+        )),
+    );
+}
+
 #[test]
 fn enrolls_reports_survives_a_restart_rotates_and_stops_when_revoked() {
     let directory = temporary();

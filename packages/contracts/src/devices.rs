@@ -51,6 +51,28 @@ pub enum DeviceState {
     Revoked,
 }
 
+/// The local firewall's live state at the time of the read.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallStatusDetailsDto {
+    pub on: bool,
+    pub enforcing: bool,
+    pub status_revision: String,
+}
+
+/// The result of requesting live firewall status for a single device.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "state", content = "status", rename_all = "camelCase")]
+pub enum FirewallStatusDto {
+    Available(FirewallStatusDetailsDto),
+    Stopped,
+    Denied,
+    Incompatible,
+    Unavailable,
+}
+
 /// How long a new token stays valid.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]

@@ -14,6 +14,9 @@ pub const ENROLL: &str = "/agent/v1/enroll";
 /// heartbeat.
 pub const POLL: &str = "/agent/v1/poll";
 
+/// [`FirewallStatusReply`](crate::FirewallStatusReply), answered with 204.
+pub const FIREWALL_STATUS: &str = "/agent/v1/firewall/status";
+
 /// No body, answered with [`Settings`](crate::Settings).
 pub const SETTINGS: &str = "/agent/v1/settings";
 
