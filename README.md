@@ -115,7 +115,7 @@ Headquarter will have control over the Docker socket, which is effectively root 
 
 ## Development
 
-Headquarter started from [Rust Initialization](https://github.com/atb00ker/template-rust-init): a Rust (axum) API on PostgreSQL with a clean, domain-driven structure. It has the administration API, the web portal, the device agents and the Android app; other phone and desktop clients come later. Shared agent rules and skills live in [DotMCP](https://github.com/atb00ker/dotmcp/blob/main/development/CLAUDE.md).
+Headquarter started from [Rust Initialization](https://github.com/atb00ker/template-rust-init): a Rust (axum) API on PostgreSQL with a clean, domain-driven structure. It has the administration API, the web portal, the device agents and the Android app; other phone and desktop clients come later. Shared agent rules and skills live in [DotMCP](.claude/DEVELOPMENT.md).
 
 ### Prerequisites
 
@@ -183,6 +183,7 @@ See [docs/env.md](./docs/env.md) for the full reference. `make setup` creates `a
 
 ### Documentation
 
+- **Idea and architecture**: [docs/IDEA.md](./docs/IDEA.md) and [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)
 - **Architecture**: [docs/adr/001-domain-driven-design.md](./docs/adr/001-domain-driven-design.md) (layering, dependency rules, adding a domain end to end)
 - **Rust backend stack**: [docs/adr/003-rust-backend-stack.md](./docs/adr/003-rust-backend-stack.md)
 - **Contracts and TypeScript bindings**: [docs/adr/004-contracts-and-type-sharing.md](./docs/adr/004-contracts-and-type-sharing.md)
