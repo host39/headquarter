@@ -2,7 +2,8 @@
 # Runs the container proxy the agent ships for Podman (the Quadlet unit in
 # apps/agent/containers-proxy) as README.md says, once for rootful Podman and once for a rootless
 # user: the agent lists the containers of both with their health, and the requests that hand out
-# files or environment answer 403.
+# files or environment answer 403. The user timer also exports a failed Quadlet after its
+# container exits.
 #
 #   sudo scripts/containers-proxy-podman-check.sh <headquarter-agent binary>
 #
@@ -17,8 +18,10 @@ group=headquarter-agent
 unit=headquarter-containers
 quadlets=/etc/containers/systemd
 sockets=/var/lib/headquarter-containers
+snapshots=/var/lib/headquarter-agent-user-services
 busybox=docker.io/library/busybox:1.37
-[[ ! -e $quadlets/$unit && ! -e $sockets ]] || { echo "The proxy is installed here" >&2; exit 2; }
+[[ ! -e $quadlets/$unit && ! -e $sockets && ! -e $snapshots ]] ||
+  { echo "The proxy or user service exporter is configured here" >&2; exit 2; }
 
 # Dependabot updates the image in the compose file only.
 image=$(sed -n 's/^ *image: *//p' compose.yaml)
@@ -33,11 +36,14 @@ as_user() {
 as_root() { "$@"; }
 work=$(mktemp -d)
 made_group=
+made_snapshots=
 cleanup() {
   local result=$?
   if ((result)); then
     journalctl --no-pager -n 60 -o short-precise _SYSTEMD_UNIT=$unit.service + UNIT=$unit.service \
       + _SYSTEMD_USER_UNIT=$unit.service + USER_UNIT=$unit.service >&2 || true
+    journalctl --no-pager -n 40 -o short-precise _SYSTEMD_USER_UNIT=headquarter-agent-user-services.service \
+      + _SYSTEMD_USER_UNIT=hq-export-down.service >&2 || true
   fi
   systemctl stop $unit >/dev/null 2>&1 || true
   podman rm -f -t 0 hq-probe-0 >/dev/null 2>&1 || true
@@ -49,6 +55,7 @@ cleanup() {
     systemctl stop "user@$uid" || true
     userdel -r $user >/dev/null 2>&1 || true
   fi
+  if [[ -n "$made_snapshots" ]]; then rm -rf -- "$snapshots"; fi
   if [[ -n "$made_group" ]]; then groupdel $group || true; fi
 }
 trap cleanup EXIT
@@ -128,4 +135,60 @@ for id in 0 "$uid"; do
     .state == "running" and .health == "healthy" and .restarts == "0" and .app == "probe")' \
     "$work/list.json" >/dev/null || { echo "hq-probe-$id is not reported" >&2; exit 1; }
 done
-echo "Podman container proxy check passed"
+
+# Exercise the user timer against a real failed Quadlet and a successful user service.
+install -d -o root -g $group -m 0751 "$snapshots"
+made_snapshots=1
+install -d -o "$uid" -g $group -m 2710 "$snapshots/$uid"
+user_units=/home/$user/.config/systemd/user
+as_user install -d "$user_units"
+probe=/home/$user/hq-export-probe
+as_user install -d -m 0700 "$probe"
+sed "s|^ExecStart=.*|ExecStart=$work/agent user-services|" \
+  ../packaging/linux/headquarter-agent-user-services.service |
+  as_user tee "$user_units/headquarter-agent-user-services.service" >/dev/null
+as_user tee "$user_units/headquarter-agent-user-services.timer" \
+  < ../packaging/linux/headquarter-agent-user-services.timer >/dev/null
+cat <<UNIT | as_user tee "$user_units/hq-export-ok.service" >/dev/null
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/true
+RemainAfterExit=yes
+UNIT
+cat >"$quadlets/users/$uid/hq-export-down.container" <<UNIT
+[Container]
+Image=$busybox
+ContainerName=hq-export-down
+Network=none
+Volume=$probe:/probe
+Exec=/bin/sh -c "echo started > /probe/ran; exit 42"
+
+[Service]
+TimeoutStartSec=10s
+UNIT
+as_user systemctl --user daemon-reload
+as_user systemctl --user start hq-export-ok.service
+as_user systemctl --user start hq-export-down.service || true
+for _ in $(seq 50); do
+  as_user systemctl --user is-failed --quiet hq-export-down.service && break
+  sleep 0.2
+done
+as_user systemctl --user is-failed --quiet hq-export-down.service
+as_user grep -qx started "$probe/ran"
+exists=0
+as_user podman container exists hq-export-down || exists=$?
+[[ "$exists" == 1 ]] || { echo "Checking for the removed Quadlet container returned $exists" >&2; exit 1; }
+as_user systemctl --user start headquarter-agent-user-services.timer
+snapshot=$snapshots/$uid/services.json
+for _ in $(seq 100); do [[ -f $snapshot ]] && break; sleep 0.2; done
+[[ "$(stat -c '%a %u %G' "$snapshot")" == "640 $uid $group" ]]
+if setpriv --reuid=65534 --regid=$group --clear-groups test -w "$snapshot"; then exit 1; fi
+if setpriv --reuid=65534 --regid=$group --clear-groups test -x "/run/user/$uid"; then exit 1; fi
+setpriv --reuid=65534 --regid=$group --clear-groups "$work/agent" --config "$work/config.json" sample |
+  jq -e --arg manager "user:$uid" '
+    .values["services.list"] |
+    any(.[]; .name == "hq-export-down" and .state == "failed" and .manager == $manager) and
+    any(.[]; .state == "observed" and .manager == $manager) and
+    all(.[]; .name != "hq-export-ok")
+  '
+echo "Podman container proxy and user service export checks passed"

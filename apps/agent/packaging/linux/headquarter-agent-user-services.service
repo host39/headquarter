@@ -1,0 +1,10 @@
+[Unit]
+Description=Export Headquarter status from this user's systemd manager
+ConditionPathIsDirectory=/var/lib/headquarter-agent-user-services/%U
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/headquarter-agent user-services
+TimeoutStartSec=20s
+UMask=0027
+NoNewPrivileges=yes

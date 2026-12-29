@@ -4,14 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use headquarter_protocol::FieldId;
+use headquarter_protocol::{FieldId, Value};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::domains::alerts::entities::{
     Alert, Check, Finding, Notice, Outcome, Progress, Resolution, Rule, RulesFile, Silence,
-    defaults, parse,
+    defaults, parse, user_service_manager,
 };
 use crate::domains::alerts::repositories::{AlertQuery, AlertRepository};
 use crate::domains::alerts::services::digest::{News, digest};
@@ -41,6 +41,39 @@ const MAX_RETRY: i64 = 30;
 const MAX_SILENCE: u32 = 365 * 24 * 60;
 
 const PAGE: u32 = 100;
+
+fn service_manager(instance: &str) -> &str {
+    instance
+        .split_once('/')
+        .map_or("system", |(manager, _)| manager)
+}
+
+/// Legacy readings always cover the system manager. For user managers, absence means unknown
+/// unless the publisher says that it read a complete snapshot.
+fn covered_service_managers(value: &Value) -> BTreeSet<String> {
+    let mut covered = BTreeSet::from(["system".to_owned()]);
+    let Value::Records(rows) = value else {
+        return covered;
+    };
+    for row in rows.iter().filter(|row| !row.contains_key("name")) {
+        let Some(manager) = row.get("manager") else {
+            continue;
+        };
+        if row.get("state").is_some_and(|state| state == "observed")
+            && user_service_manager(manager)
+        {
+            covered.insert(manager.clone());
+        }
+    }
+    for row in rows.iter().filter(|row| !row.contains_key("name")) {
+        if let Some(manager) = row.get("manager")
+            && row.get("state").is_some_and(|state| state == "unavailable")
+        {
+            covered.remove(manager);
+        }
+    }
+    covered
+}
 
 /// An alert as one caller sees it.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,8 +108,8 @@ struct State {
     rules: Vec<Rule>,
     file: RulesFile,
     progress: HashMap<Key, Progress>,
-    /// The last reading each rule saw of each device.
-    seen: HashMap<(String, Uuid), Timestamp>,
+    /// The last complete reading each rule saw of each device and source.
+    seen: HashMap<Key, Timestamp>,
     /// Channels that fail: how often, and when to try again.
     retries: HashMap<&'static str, (u32, Timestamp)>,
 }
@@ -177,7 +210,7 @@ impl AlertService {
             for rule in rules.iter().filter(|rule| rule.watches(device.id)) {
                 let reading = match rule.check {
                     Check::Offline { portable } if portable != runs_on_battery(device) => continue,
-                    Check::Offline { .. } => Some((self.contact(device, rule, now), now)),
+                    Check::Offline { .. } => Some((self.contact(device, rule, now), now, None)),
                     _ => {
                         let Some(field) = rule.check.field() else {
                             continue;
@@ -190,13 +223,20 @@ impl AlertService {
                             .get(&(device.id, field))
                             .filter(|reading| !device.stale(reading.sampled_at, now))
                             .map(|reading| {
-                                (rule.check.findings(&reading.value), reading.sampled_at)
+                                let managers = (field == FieldId::Services)
+                                    .then(|| covered_service_managers(&reading.value));
+                                (
+                                    rule.check.findings(&reading.value),
+                                    reading.sampled_at,
+                                    managers,
+                                )
                             })
                     }
                 };
                 watched.insert((rule.key.clone(), device.id));
-                if let Some((findings, at)) = reading {
-                    self.judge(rule, device, findings, at, &mut open).await?;
+                if let Some((findings, at, managers)) = reading {
+                    self.judge(rule, device, findings, at, managers.as_ref(), &mut open)
+                        .await?;
                 }
             }
         }
@@ -216,7 +256,9 @@ impl AlertService {
             state
                 .progress
                 .retain(|(rule, device, _), _| watched.contains(&(rule.clone(), *device)));
-            state.seen.retain(|key, _| watched.contains(key));
+            state
+                .seen
+                .retain(|(rule, device, _), _| watched.contains(&(rule.clone(), *device)));
         }
         self.repository.expire_alerts(now - HISTORY).await?;
         Ok(())
@@ -247,6 +289,7 @@ impl AlertService {
         device: &Device,
         mut findings: BTreeMap<String, Finding>,
         at: Timestamp,
+        managers: Option<&BTreeSet<String>>,
         open: &mut HashMap<Key, Uuid>,
     ) -> DomainResult<()> {
         let offline = matches!(rule.check, Check::Offline { .. });
@@ -262,6 +305,9 @@ impl AlertService {
             })
             .map(|(_, _, instance)| instance.clone())
             .filter(|instance| !findings.contains_key(instance))
+            .filter(|instance| {
+                managers.is_none_or(|managers| managers.contains(service_manager(instance)))
+            })
             .collect();
         for instance in &missing {
             let finding = match rule.check {
@@ -270,7 +316,7 @@ impl AlertService {
             };
             findings.insert(instance.clone(), finding);
         }
-        let outcomes = self.weigh(rule, device, findings, at, open);
+        let outcomes = self.weigh(rule, device, findings, at, managers, open);
         for (instance, outcome) in outcomes {
             let key = (rule.key.clone(), device.id, instance);
             match outcome {
@@ -318,6 +364,7 @@ impl AlertService {
         device: &Device,
         findings: BTreeMap<String, Finding>,
         at: Timestamp,
+        managers: Option<&BTreeSet<String>>,
         open: &HashMap<Key, Uuid>,
     ) -> Vec<(String, Outcome)> {
         // Offline is measured from the last contact, not from readings.
@@ -330,7 +377,19 @@ impl AlertService {
         };
         let mut state = self.state();
         let State { progress, seen, .. } = &mut *state;
-        let before = seen.insert((rule.key.clone(), device.id), at);
+        let mut before = BTreeMap::new();
+        if let Some(managers) = managers {
+            seen.retain(|(key, id, manager), _| {
+                *key != rule.key || *id != device.id || managers.contains(manager)
+            });
+            for manager in managers {
+                if let Some(at) = seen.insert((rule.key.clone(), device.id, manager.clone()), at) {
+                    before.insert(manager.as_str(), at);
+                }
+            }
+        } else if let Some(at) = seen.insert((rule.key.clone(), device.id, String::new()), at) {
+            before.insert("", at);
+        }
         progress.retain(|(key, id, instance), _| {
             *key != rule.key || *id != device.id || findings.contains_key(instance)
         });
@@ -342,12 +401,19 @@ impl AlertService {
                 progress.remove(&key);
                 continue;
             }
-            let entry = progress.entry(key).or_insert_with(|| match before {
-                Some(before) if before < at && at.duration_since(before) <= gap => {
-                    Progress::unlisted(before)
-                }
-                _ => Progress::default(),
-            });
+            let source = if managers.is_some() {
+                service_manager(&instance)
+            } else {
+                ""
+            };
+            let entry = progress
+                .entry(key)
+                .or_insert_with(|| match before.get(source).copied() {
+                    Some(before) if before < at && at.duration_since(before) <= gap => {
+                        Progress::unlisted(before)
+                    }
+                    _ => Progress::default(),
+                });
             let outcome = entry.read(&rule.check, minutes, &instance, finding, at, gap);
             outcomes.push((instance, outcome));
         }
@@ -892,6 +958,79 @@ mod tests {
         assert!(setup.open().await.is_empty());
         setup.minute(&web("5")).await;
         assert_eq!(setup.open().await, ["service-restarts"]);
+    }
+
+    #[tokio::test]
+    async fn a_missing_user_snapshot_does_not_recover_a_failed_service() {
+        let setup = setup().await;
+        let field = FieldId::Services;
+        let failed = row(&[("name", "web"), ("state", "failed"), ("restarts", "0")]);
+        let mut user_failed = failed.clone();
+        user_failed.insert("manager".to_owned(), "user:1001".to_owned());
+        let coverage = |state: &str| row(&[("manager", "user:1001"), ("state", state)]);
+        setup
+            .minute(&[(
+                field,
+                Value::Records(vec![failed, user_failed, coverage("observed")]),
+            )])
+            .await;
+        assert_eq!(setup.open().await, ["service-failed", "service-failed"]);
+
+        for _ in 0..6 {
+            setup
+                .minute(&[(field, Value::Records(vec![coverage("unavailable")]))])
+                .await;
+        }
+        let alerts = setup.alerts.all();
+        let user = alerts
+            .iter()
+            .find(|alert| alert.instance == "user:1001/web")
+            .unwrap();
+        let system = alerts.iter().find(|alert| alert.instance == "web").unwrap();
+        assert_eq!(system.resolution, Some(Resolution::Recovered));
+        assert_eq!(user.resolution, None);
+
+        for _ in 0..6 {
+            setup
+                .minute(&[(field, Value::Records(vec![coverage("observed")]))])
+                .await;
+        }
+        assert!(setup.open().await.is_empty());
+        assert!(
+            setup
+                .alerts
+                .all()
+                .iter()
+                .all(|alert| alert.resolution == Some(Resolution::Recovered))
+        );
+    }
+
+    #[tokio::test]
+    async fn user_service_restart_rule_uses_the_users_own_baseline() {
+        let setup = setup().await;
+        let field = FieldId::Services;
+        let readings = |state: &str, count: Option<&str>| {
+            let mut rows = vec![row(&[("manager", "user:1001"), ("state", state)])];
+            if let Some(count) = count {
+                rows.push(row(&[
+                    ("name", "web"),
+                    ("manager", "user:1001"),
+                    ("state", "active"),
+                    ("restarts", count),
+                ]));
+            }
+            [(field, Value::Records(rows))]
+        };
+        setup.minute(&readings("observed", None)).await;
+        setup.minute(&readings("unavailable", None)).await;
+        setup.minute(&readings("observed", Some("9"))).await;
+        assert!(
+            setup.open().await.is_empty(),
+            "the coverage gap gives no baseline"
+        );
+        setup.minute(&readings("observed", Some("14"))).await;
+        assert_eq!(setup.open().await, ["service-restarts"]);
+        assert_eq!(setup.alerts.all()[0].instance, "user:1001/web");
     }
 
     #[tokio::test]

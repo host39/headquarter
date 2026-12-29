@@ -7,6 +7,7 @@ The hub watches what devices report and tells you when something is wrong (#167,
 - **Report every minute.** A new device reports every 15 minutes, and no alert can come sooner than the report it needs. As the owner of a server, set Report Every to 1 Min on its Permissions tab. A rule that needs several readings waits for them whatever the interval.
 - **Share the fields.** A rule sees only what the owner shares ([ADR-010](./adr/010-consent-and-permission-model.md)). Containers and Services are Personal, so they start off on a device that someone else enrolled.
 - **Turn on disk health.** Reading SMART needs root, so it is a separate unit that starts off ([Disk Health](../apps/agent/README.md#disk-health)).
+- **Report rootless systemd services.** An opted-in user's timer supplies read-only status for `service-failed` and `service-restarts`. Use `user:<uid>/<service-name>` to match a specific user service in a rule. See [Rootless Service Status](../apps/agent/README.md#rootless-service-status).
 - **Run scheduled jobs from systemd timers.** The agent sees a job only as a systemd service. A failure of a plain cron job stays invisible.
 
 ## Built-In Rules
