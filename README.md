@@ -115,7 +115,7 @@ Headquarter will have control over the Docker socket, which is effectively root 
 
 ## Development
 
-Headquarter started from [Rust Initialization](https://github.com/atb00ker/template-rust-init): a Rust (axum) API on PostgreSQL with a clean, domain-driven structure. It has the administration API, the web portal, the device agents and the Android app; other phone and desktop clients come later. Shared agent rules and skills live in [DotMCP](.claude/DEVELOPMENT.md).
+Headquarter started from [Rust Initialization](https://github.com/atb00ker/template-rust-init), a Rust (axum) API on PostgreSQL with a clean, domain-driven structure. It has the administration API, the web portal, the device agents and the Android app. Other phone and desktop clients come later. The [development working agreement](.claude/DEVELOPMENT.md) links to the shared agent rules and skills.
 
 ### Prerequisites
 
@@ -198,7 +198,7 @@ See [docs/env.md](./docs/env.md) for the full reference. `make setup` creates `a
 - [Deploy the hub](./docs/deployment-container.md) with `deploy/compose.yaml`: the server, PostgreSQL, a reverse proxy for TLS, backups and the hub's own agent
 - **Shared conventions** (what flows from this template to other repos, and how): [docs/template/README.md](https://github.com/atb00ker/template-rust-init/blob/main/docs/template/README.md)
 - **Dependency updates**: [docs/dependency-updates.md](./docs/dependency-updates.md) (no release wait before `1.0.0`)
-- [Agent instructions](./CLAUDE.md) for local commands, hooks, path rules and the shared DotMCP working agreement
+- [Agent instructions](./CLAUDE.md) for local commands, hooks and path rules
 
 ## Contributing
 

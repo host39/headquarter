@@ -1,8 +1,6 @@
 # Headquarter Development
 
-Before starting a substantial task, read the [development working agreement](.claude/DEVELOPMENT.md) and follow the guidance relevant to the task alongside the user's latest instructions and this repository's instructions.
-
-Start with the [development working agreement](.claude/DEVELOPMENT.md). Follow its links for the current task, including planning, review and shipping. This file maps those steps to the workspace.
+Start with the [development working agreement](.claude/DEVELOPMENT.md). This file maps its guidance to the workspace.
 
 What Headquarter should be is in [docs/IDEA.md](docs/IDEA.md) and how it is built in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
