@@ -161,6 +161,14 @@ docker compose exec -T postgres sh -c 'dropdb -U headquarter headquarter && crea
 docker compose up -d
 ```
 
+### Replace the RSAuth Encryption Key
+
+This key seals account data at rest. The device listener uses a separate key.
+
+1. Back up the database and keep its corresponding encryption key in the secret store. On every API instance, set `AUTH_ENCRYPTION_KEY_PREVIOUS` to the current key and set `AUTH_ENCRYPTION_KEY` to a new independent key in the same format. Recreate each API container with `docker compose up -d --force-recreate api` so every instance uses the new configuration before resealing.
+2. Run `docker compose run --rm --no-deps api reseal` from `deploy/`. The command prints resealed, unreadable and remaining counts. It exits unsuccessfully while values still need attention. Retry if concurrent writes caused rows to be skipped, and investigate unreadable values before removing the old key.
+3. When zero values remain, remove `AUTH_ENCRYPTION_KEY_PREVIOUS` from all instances and recreate the API containers again. Keep the old key in the secret store for as long as any database backup still requires it.
+
 ## Backups
 
 A hub has three things to back up, each on its own: the database, the device listener key and `deploy/.env`. Keep the copies off the hub.

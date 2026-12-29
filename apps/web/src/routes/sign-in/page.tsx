@@ -44,6 +44,10 @@ const SignInForm: FC<{ onChallenge: (challenge: string) => void }> = ({ onChalle
       />
       <Submit busy={busy}>Sign In</Submit>
       <Problem text={problem} />
+      <p className="text-sm text-muted">
+        Trouble signing in on a new device? Try a device you have signed in on before or ask an
+        administrator for help.
+      </p>
     </form>
   );
 };

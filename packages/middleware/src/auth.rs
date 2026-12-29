@@ -133,7 +133,7 @@ pub async fn sign_in(auth: &RsAuth, username: &str, password: &str) -> Result<St
     let logged = login
         .finish(password, &step.response)
         .map_err(|error| match error {
-            ClientError::Rejected => "The username or password is wrong.".into(),
+            ClientError::Rejected => "The username or password is wrong. If this is a new device, try a device you have signed in on before or ask an administrator for help.".into(),
             error => BoxError::from(error),
         })?;
     let server = auth.config().public_url();

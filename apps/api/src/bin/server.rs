@@ -46,6 +46,7 @@ async fn main() -> Result<ExitCode, BoxError> {
             restored().await?;
             Ok(ExitCode::SUCCESS)
         }
+        (Some(command), None) if command == "reseal" => reseal().await,
         // Imports a downloaded agent release so agents can update through the hub (ADR-012).
         (Some(command), Some(directory)) if command == "release" => {
             let (version, files) = bootstrap::import_release(directory.as_ref()).await?;
@@ -71,7 +72,7 @@ async fn main() -> Result<ExitCode, BoxError> {
             }
         }
         _ => Err(
-            "usage: server [health | migrate | opaque-setup | release <directory> | restored | \
+            "usage: server [health | migrate | opaque-setup | release <directory> | restored | reseal | \
              admin <username> | session <username>]"
                 .into(),
         ),
@@ -98,6 +99,31 @@ async fn health() -> ExitCode {
         Ok(Ok(true)) => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,
     }
+}
+
+/// Re-encrypts the account data after a server encryption key change.
+async fn reseal() -> Result<ExitCode, BoxError> {
+    let Accounts { db, auth, .. } = Accounts::open(Output::Stderr).await?;
+    let encryption = auth
+        .config()
+        .encryption()
+        .ok_or("AUTH_ENCRYPTION_KEY is required to reseal account data")?;
+    let sealer = rsauth::sealer(encryption, "headquarter");
+    let report = rsauth::reseal(&db, &sealer, &[]).await;
+    db.close().await;
+    let report = report?;
+    writeln!(
+        io::stdout(),
+        "Resealed {} values. {} unreadable, {} remaining.",
+        report.resealed,
+        report.unreadable,
+        report.remaining
+    )?;
+    Ok(if report.finished() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 /// Runs [`restored::end`] and tells the operator what is left to check.
