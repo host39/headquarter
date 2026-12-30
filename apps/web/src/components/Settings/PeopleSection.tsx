@@ -37,7 +37,7 @@ export const PeopleSection: FC = () => {
   const [inviting, setInviting] = useState(false);
   const [asking, setAsking] = useState<Asking>();
   /** The token of a link that sets a password. It is shown once. */
-  const [enrollment, setEnrollment] = useState<string>();
+  const [enrollment, setEnrollment] = useState<{ enrollment: string; signInEmail?: string }>();
   const change = useChange(
     ({ id, ...changes }: { id: string; role?: UserRole; disabled?: boolean }) =>
       changePerson(id, changes),
@@ -138,7 +138,7 @@ export const PeopleSection: FC = () => {
           onClose={() => setInviting(false)}
           onInvited={(token) => {
             setInviting(false);
-            setEnrollment(token);
+            setEnrollment({ enrollment: token });
           }}
         />
       )}
@@ -154,11 +154,16 @@ export const PeopleSection: FC = () => {
         >
           <CopyText
             label="Link (Shown Once)"
-            text={`${window.location.origin}${path.enroll}#${enrollment}`}
+            text={`${window.location.origin}${path.enroll}#${enrollment.enrollment}`}
           />
           <p className="mt-3 text-[13px] text-muted">
             Give it only to this person. It works once and sets the password.
           </p>
+          {enrollment.signInEmail && (
+            <p className="mt-3 text-[13px] text-muted">
+              {enrollment.signInEmail} can still sign in by email after this reset.
+            </p>
+          )}
         </Dialog>
       )}
       {asking?.what === "reset" && (

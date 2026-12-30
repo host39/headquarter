@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApiError } from "@web/api/client";
+import { captureMailLink } from "@web/auth/mail-link";
 import { subscribeToken } from "@web/auth/token";
 import { ErrorBoundary } from "@web/components/Error/ErrorBoundary";
 import { Notices } from "@web/components/Shell/Notices";
@@ -24,6 +25,7 @@ subscribeToken(() => queryClient.clear());
 
 const container = document.getElementById("root");
 if (container) {
+  captureMailLink();
   createRoot(container).render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>

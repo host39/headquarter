@@ -158,7 +158,17 @@ docker compose stop api
 # As on a fresh machine, into an empty database.
 docker compose exec -T postgres sh -c 'dropdb -U headquarter headquarter && createdb -U headquarter headquarter'
 docker compose exec -T postgres pg_restore -U headquarter -d headquarter --clean --if-exists <"$work/restore.dump"
-docker compose run --rm --no-deps -T api restored >"$work/restored"
+# Restore must work even when the configured SMTP startup check cannot connect.
+docker compose run --rm --no-deps -T \
+  -e AUTH_METHODS=password,email \
+  -e AUTH_PUBLIC_URL=https://restore.example.invalid \
+  -e AUTH_EMAIL_LINK_URL=https://restore.example.invalid/sign-in/email \
+  -e AUTH_PASSWORD_RECOVERY_URL=https://restore.example.invalid/recover-password \
+  -e AUTH_EMAIL_SECRET="$(openssl rand -base64 32)" \
+  -e 'AUTH_SMTP_URL=smtp://127.0.0.1:1?tls=required' \
+  -e AUTH_SMTP_FROM=accounts@example.invalid \
+  -e AUTH_SMTP_CHECK=true \
+  api restored >"$work/restored"
 grep -Eq 'Ended [1-9][0-9]* sessions and 1 access tokens, cancelled 1 waiting changes and 1 unused enrollment tokens, and removed 1 invitation' "$work/restored" || {
   echo "unexpected report: $(cat "$work/restored")" >&2
   exit 1

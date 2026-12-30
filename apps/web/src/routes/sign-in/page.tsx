@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { describe } from "@web/api/client";
 import { fetchSetup, register, signIn, verifyCode } from "@web/auth/account";
 import { useToken } from "@web/auth/session";
-import { Button } from "@web/components/Button/Button";
+import { Button, ButtonLink } from "@web/components/Button/Button";
 import { Field } from "@web/components/Form/Controls";
 import { Problem } from "@web/components/Form/Problem";
 import { formValues } from "@web/components/Form/values";
@@ -23,7 +23,10 @@ const Username: FC = () => (
   <Field label="Username" name="username" autoComplete="username" autoCapitalize="none" required />
 );
 
-const SignInForm: FC<{ onChallenge: (challenge: string) => void }> = ({ onChallenge }) => {
+const SignInForm: FC<{
+  onChallenge: (challenge: string) => void;
+  administratorPasswordEnrollment: boolean;
+}> = ({ onChallenge, administratorPasswordEnrollment }) => {
   const { busy, problem, run } = useAsync();
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     const value = formValues(event);
@@ -45,14 +48,14 @@ const SignInForm: FC<{ onChallenge: (challenge: string) => void }> = ({ onChalle
       <Submit busy={busy}>Sign In</Submit>
       <Problem text={problem} />
       <p className="text-sm text-muted">
-        Trouble signing in on a new device? Try a device you have signed in on before or ask an
-        administrator for help.
+        Trouble signing in on a new device? Try a device you have signed in on before.
+        {administratorPasswordEnrollment && " You can also ask an administrator for help."}
       </p>
     </form>
   );
 };
 
-const CodeForm: FC<{ challenge: string }> = ({ challenge }) => {
+export const CodeForm: FC<{ challenge: string }> = ({ challenge }) => {
   const { busy, problem, run } = useAsync();
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     const value = formValues(event);
@@ -147,7 +150,20 @@ const SignInPage: FC = () => {
       {joining ? (
         <RegisterForm first={false} passwordMinLength={setup.data.passwordMinLength} />
       ) : (
-        <SignInForm onChallenge={setChallenge} />
+        <SignInForm
+          onChallenge={setChallenge}
+          administratorPasswordEnrollment={setup.data.administratorPasswordEnrollment}
+        />
+      )}
+      {!joining && (
+        <div className="mt-4 flex flex-wrap gap-2">
+          {setup.data.passwordRecovery && (
+            <ButtonLink to={path.recoverPassword}>Forgot Password?</ButtonLink>
+          )}
+          {setup.data.methods.includes("email") && (
+            <ButtonLink to={path.emailSignIn}>Sign In With Email</ButtonLink>
+          )}
+        </div>
       )}
       {setup.data.registration !== "off" && (
         <button
