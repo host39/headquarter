@@ -4,6 +4,7 @@ import {
   authRoutes,
   bindToServer,
   enrollmentBodySchema,
+  enrollPassword,
   mfaChallengeBodySchema,
   newPasswordSchema,
   opaqueEnrollStartBodySchema,
@@ -48,8 +49,8 @@ function proveHere(sessionKey: string): Promise<string> {
 }
 
 /** Only this side can check a new password: the server never sees it. */
-function checkPassword(password: string): void {
-  const checked = newPasswordSchema.safeParse(password);
+function checkPassword(password: string, minLength: number): void {
+  const checked = newPasswordSchema(minLength).safeParse(password);
   if (!checked.success) throw new Error(checked.error.issues[0]?.message ?? "Choose another one.");
 }
 
@@ -121,6 +122,7 @@ export type NewAccount = {
   username: string;
   displayName: string;
   password: string;
+  passwordMinLength: number;
   /** For the first account, which becomes the administrator. */
   setupToken?: string;
 };
@@ -129,9 +131,10 @@ export async function register({
   username,
   displayName,
   password,
+  passwordMinLength,
   setupToken,
 }: NewAccount): Promise<void> {
-  checkPassword(password);
+  checkPassword(password, passwordMinLength);
   const opaque = await loadOpaque();
   const { clientRegistrationState, registrationRequest } = opaque.client.startRegistration({
     password,
@@ -161,33 +164,33 @@ export async function register({
 }
 
 /** Sets the password of an invited account, or of one that was reset. Answers its name. */
-export async function enroll(enrollment: string, password: string): Promise<string> {
-  checkPassword(password);
+export async function enroll(enrollment: string, password: string, minLength: number) {
+  checkPassword(password, minLength);
   const opaque = await loadOpaque();
-  const { clientRegistrationState, registrationRequest } = opaque.client.startRegistration({
+  let username = "";
+  const result = await enrollPassword(
+    async (path, body) => {
+      const response: unknown = await (await send(route(path), post(body))).json();
+      if (path === authRoutes.opaqueEnrollStart) {
+        username = opaqueEnrollStartBodySchema.parse(response).data.username;
+      }
+      return response;
+    },
+    opaque.client,
+    enrollment,
     password,
-  });
-  const { data } = await apiFetch(
-    route(authRoutes.opaqueEnrollStart),
-    opaqueEnrollStartBodySchema,
-    post({ enrollment, registrationRequest })
+    minLength
   );
-  const { registrationRecord } = opaque.client.finishRegistration({
-    clientRegistrationState,
-    registrationResponse: data.registrationResponse,
-    password,
-  });
-  const { registration } = data;
-  await send(route(authRoutes.opaqueEnrollFinish), post({ registration, registrationRecord }));
-  return data.username;
+  return { username, ...result };
 }
 
 export async function changePassword(
   username: string,
   password: string,
-  newPassword: string
+  newPassword: string,
+  minLength: number
 ): Promise<void> {
-  checkPassword(newPassword);
+  checkPassword(newPassword, minLength);
   const opaque = await loadOpaque();
   const { clientLoginState, startLoginRequest } = opaque.client.startLogin({ password });
   const { clientRegistrationState, registrationRequest } = opaque.client.startRegistration({

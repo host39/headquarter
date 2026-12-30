@@ -73,7 +73,10 @@ const CodeForm: FC<{ challenge: string }> = ({ challenge }) => {
 };
 
 /** `first` creates the administrator, who needs the token from the server's log. */
-const RegisterForm: FC<{ first: boolean }> = ({ first }) => {
+const RegisterForm: FC<{ first: boolean; passwordMinLength: number }> = ({
+  first,
+  passwordMinLength,
+}) => {
   const { busy, problem, run } = useAsync();
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     const value = formValues(event);
@@ -82,6 +85,7 @@ const RegisterForm: FC<{ first: boolean }> = ({ first }) => {
         username: value("username"),
         displayName: value("displayName"),
         password: value("password"),
+        passwordMinLength,
         setupToken: first ? value("setupToken") : undefined,
       })
     );
@@ -91,11 +95,11 @@ const RegisterForm: FC<{ first: boolean }> = ({ first }) => {
       <Field label="Name" name="displayName" autoComplete="name" required />
       <Username />
       <Field
-        label="Password (12 Characters Or More)"
+        label={`Password (${passwordMinLength} Characters Or More)`}
         name="password"
         type="password"
         autoComplete="new-password"
-        minLength={12}
+        minLength={passwordMinLength}
         required
       />
       {first && <Field label="Setup Token" name="setupToken" autoComplete="off" required />}
@@ -127,7 +131,7 @@ const SignInPage: FC = () => {
   if (setup.data.needsSetup) {
     return (
       <AuthCard title="Create The Administrator">
-        <RegisterForm first />
+        <RegisterForm first passwordMinLength={setup.data.passwordMinLength} />
       </AuthCard>
     );
   }
@@ -140,7 +144,11 @@ const SignInPage: FC = () => {
   }
   return (
     <AuthCard title={joining ? "Create Account" : "Sign In"}>
-      {joining ? <RegisterForm first={false} /> : <SignInForm onChallenge={setChallenge} />}
+      {joining ? (
+        <RegisterForm first={false} passwordMinLength={setup.data.passwordMinLength} />
+      ) : (
+        <SignInForm onChallenge={setChallenge} />
+      )}
       {setup.data.registration !== "off" && (
         <button
           type="button"

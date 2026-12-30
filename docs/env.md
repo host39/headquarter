@@ -40,6 +40,8 @@ Invalid or missing variables stop the process with a dotted key and every offend
 
 With SSL on, connections use `verify-full`: the certificate must chain to a trusted root and match `DB_HOST`.
 
+Headquarter uses separate pools for RSAuth and application queries, with up to four connections each. RSAuth waits at most five seconds for a connection and gives each statement ten seconds. Schema preparation uses the application pool.
+
 ## Logs
 
 Device logs (#36) are off unless `VICTORIALOGS_URL` names a VictoriaLogs server; a hub without one asks agents for no log source, so low-power hubs run without it ([ADR-011](./adr/011-metric-and-log-storage.md)). VictoriaLogs must run with `-delete.enable` and `-retentionPeriod=90d`: the server deletes what each source keeps for less, the lines of sources an owner stops sharing, and the oldest day while the store is over its cap. [deploy/compose.yaml](../deploy/compose.yaml) has the service under the `logs` profile, on a network of its own with the server.
@@ -91,7 +93,9 @@ People sign in through [RSAuth](https://github.com/atb00ker/rsauth) ([ADR-005](.
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `AUTH_PUBLIC_URL` | Yes | none | The origin people open the hub at, such as `https://hq.example.lan`; plain `http://` only for `localhost`. A sign-in is made for this address, so signing in at any other fails with "Invalid username or password." |
-| `AUTH_OPAQUE_SETUP` | Yes | none | The OPAQUE server setup. Generate once with `server opaque-setup` (in the container: `docker run --rm --log-driver=none <image> opaque-setup`) and keep it in the secret store; every instance shares it, and changing it locks every password out |
+| `AUTH_OPAQUE_KEY` | Yes | none | The OPAQUE server setup. Generate once with `server opaque-setup` (in the container: `docker run --rm --log-driver=none <image> opaque-setup`) and keep it in the secret store; every instance shares it, and changing it without keeping the previous setup makes existing passwords fail |
+| `AUTH_OPAQUE_KEY_PREVIOUS` | No | none | The earlier OPAQUE setup during a planned key rotation |
+| `AUTH_PASSWORD_MIN_LENGTH` | No | `15` | Minimum length of new passwords in characters, from 8 to 64. Existing passwords can still sign in |
 | `AUTH_ENCRYPTION_KEY` | Yes | none | 32 random bytes as base64url (`openssl rand -base64 32 \| tr '+/' '-_' \| tr -d '=\n'`). Seals display names at rest; back it up apart from the database |
 | `AUTH_ENCRYPTION_KEY_PREVIOUS` | No | none | Previous server encryption key during rotation. Follow [Replace the RSAuth Encryption Key](./deployment-container.md#replace-the-rsauth-encryption-key). |
 | `AUTH_SETUP_TOKEN` | No | random, logged once | Token for the first registration, which creates the first administrator. Set it when several instances run, and for `server admin <username>`, which registers the first administrator with it |
