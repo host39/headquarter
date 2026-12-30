@@ -21,9 +21,10 @@ use headquarter_protocol::Keys;
 use headquarter_protocol::limits::DEFAULT_WAIT;
 use headquarter_protocol::release::{MANIFEST, SIGNATURE};
 use headquarter_victorialogs::VictoriaLogs;
+use rsauth::smtp::SmtpMailer;
 use rustls::ServerConfig;
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, account_mail};
 use crate::helpers::accounts::AuthAccounts;
 use crate::helpers::alerts;
 use crate::helpers::apps::{self, Seen};
@@ -67,6 +68,7 @@ impl Accounts {
         let env = Env::load();
         let config = AppConfig::parse(&env)?;
         let auth_config = AuthConfig::parse(env.as_ref())?;
+        let smtp = account_mail(&env, config.environment, &auth_config)?;
         headquarter_logger::init(LoggerOptions {
             environment: config.environment,
             level: config.log_level,
@@ -77,11 +79,13 @@ impl Accounts {
         migrate::prepare(&db, config.auto_migrate).await?;
         // Checks the `auth` schema; logs a one-time setup token while no administrator exists
         // and `AUTH_SETUP_TOKEN` is unset.
-        let auth = RsAuth::builder()
+        let mut auth = RsAuth::builder()
             .pool(headquarter_database::create_auth_pool(&config.db))
-            .config(auth_config)
-            .build()
-            .await?;
+            .config(auth_config);
+        if let Some(smtp) = smtp {
+            auth = auth.mailer(Arc::new(SmtpMailer::start(&smtp).await?));
+        }
+        let auth = auth.build().await?;
         Ok(Self { config, db, auth })
     }
 }

@@ -14,6 +14,7 @@ import { Dialog } from "@web/components/Dialog/Dialog";
 import { Field } from "@web/components/Form/Controls";
 import { Problem } from "@web/components/Form/Problem";
 import { Pill } from "@web/components/Pill";
+import { VerifiedEmail } from "@web/components/Settings/VerifiedEmail";
 import { notify } from "@web/components/Shell/Notices";
 import { Loaded } from "@web/components/Suspense/Loaded";
 import { useChange } from "@web/hooks/useChange";
@@ -47,6 +48,7 @@ export const AccountSection: FC = () => {
         <Fact name="Username">{user.username}</Fact>
         <Fact name="Role">{ROLES[user.role]}</Fact>
       </Card>
+      <VerifiedEmail />
       <Card title="Signed In On" padded className="max-w-2xl">
         <Loaded of={sessions}>
           <ul>
@@ -143,8 +145,12 @@ const PasswordDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
       onSubmit={() => {
         if (minLength === undefined) return;
         save.mutate(minLength, {
-          onSuccess: () => {
-            notify("Password Changed");
+          onSuccess: ({ signInEmail }) => {
+            notify(
+              signInEmail
+                ? `Password changed. ${signInEmail} can still sign in. Remove it under Verified Email if you don’t recognize it.`
+                : "Password Changed"
+            );
             onClose();
           },
         });

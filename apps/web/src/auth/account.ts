@@ -11,6 +11,7 @@ import {
   opaqueLoginStartBodySchema,
   opaquePasswordStartBodySchema,
   opaqueRegisterStartBodySchema,
+  passwordSetBodySchema,
   sessionListBodySchema,
   setupStatusBodySchema,
   signInBodySchema,
@@ -19,7 +20,7 @@ import {
   userListBodySchema,
 } from "@rsauth/contracts";
 import { apiFetch, send } from "@web/api/client";
-import { deviceToken, keepDeviceToken, setToken } from "@web/auth/token";
+import { deviceToken, getToken, keepDeviceToken, setToken } from "@web/auth/token";
 import { log } from "@web/logging";
 
 const post = (json: unknown) => ({ method: "POST" as const, json });
@@ -55,7 +56,7 @@ function checkPassword(password: string, minLength: number): void {
 }
 
 /** Signs in, or answers with the challenge of the second step. */
-export async function signIn(username: string, password: string): Promise<Challenge | null> {
+async function passwordProof(username: string, password: string) {
   const opaque = await loadOpaque();
   const { clientLoginState, startLoginRequest } = opaque.client.startLogin({ password });
   const started = await apiFetch(
@@ -66,13 +67,25 @@ export async function signIn(username: string, password: string): Promise<Challe
   const loginResponse = started.data.credentialResponse;
   const login = opaque.client.finishLogin({ clientLoginState, loginResponse, password });
   if (!login) throw new Error("The username or the password is wrong.");
+  return {
+    login: started.data.login,
+    credentialFinalization: login.finishLoginRequest,
+    serverProof: await proveHere(login.sessionKey),
+  };
+}
+
+export async function confirmPassword(username: string, password: string): Promise<void> {
+  const session = getToken();
+  const proof = await passwordProof(username, password);
+  if (!session || getToken() !== session)
+    throw new Error("Your sign-in changed. Please try again.");
+  await send(route(authRoutes.opaqueConfirm), post(proof));
+}
+
+export async function signIn(username: string, password: string): Promise<Challenge | null> {
   const response = await send(
     route(authRoutes.opaqueLoginFinish),
-    post({
-      login: started.data.login,
-      credentialFinalization: login.finishLoginRequest,
-      serverProof: await proveHere(login.sessionKey),
-    })
+    post(await passwordProof(username, password))
   );
   const body: unknown = await response.json();
   if (response.status === 202) {
@@ -170,7 +183,9 @@ export async function enroll(enrollment: string, password: string, minLength: nu
   let username = "";
   const result = await enrollPassword(
     async (path, body) => {
-      const response: unknown = await (await send(route(path), post(body))).json();
+      const response: unknown = await (
+        await send(route(path), { ...post(body), anonymous: true })
+      ).json();
       if (path === authRoutes.opaqueEnrollStart) {
         username = opaqueEnrollStartBodySchema.parse(response).data.username;
       }
@@ -189,7 +204,7 @@ export async function changePassword(
   password: string,
   newPassword: string,
   minLength: number
-): Promise<void> {
+) {
   checkPassword(newPassword, minLength);
   const opaque = await loadOpaque();
   const { clientLoginState, startLoginRequest } = opaque.client.startLogin({ password });
@@ -219,7 +234,9 @@ export async function changePassword(
     serverProof: await proveHere(login.sessionKey),
     registrationRecord,
   };
-  await send(route(authRoutes.opaquePasswordFinish), post(finish));
+  return (
+    await apiFetch(route(authRoutes.opaquePasswordFinish), passwordSetBodySchema, post(finish))
+  ).data;
 }
 
 export async function signOut(): Promise<void> {
@@ -259,11 +276,11 @@ export async function invite(
   return data.enrollment;
 }
 
-/** Ends the account's password and sessions, and answers the token of a link for a new one. */
-export async function resetPassword(id: string): Promise<string> {
+/** Ends the account's password and sessions and returns its enrollment details. */
+export async function resetPassword(id: string) {
   const options = { method: "POST" as const };
   const path = route(authRoutes.enrollUser(id));
-  return (await apiFetch(path, enrollmentBodySchema, options)).data.enrollment;
+  return (await apiFetch(path, enrollmentBodySchema, options)).data;
 }
 
 export async function approve(id: string): Promise<void> {

@@ -25,7 +25,7 @@ hyper-rustls = { workspace = true, features = ["http1", "tls12"] }
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "server-graceful", "service", "tokio"] }
 jiff = { workspace = true }
 ring = { workspace = true }
-rsauth = { workspace = true, features = ["axum", "password", "postgres"] }
+rsauth = { workspace = true, features = ["axum", "email", "password", "postgres", "smtp"] }
 rustls = { workspace = true, features = ["tls12"] }
 rustls-webpki = { workspace = true }
 serde = { workspace = true }
@@ -36,6 +36,7 @@ tokio-rustls = { workspace = true, features = ["tls12"] }
 tower = { workspace = true, features = ["util"] }
 tower-http = { workspace = true, features = ["decompression-gzip", "fs", "limit"] }
 tracing = { workspace = true }
+url = { workspace = true }
 utoipa = { workspace = true }
 utoipa-axum = { workspace = true }
 uuid = { workspace = true }

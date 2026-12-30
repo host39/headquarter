@@ -60,6 +60,7 @@ Between a device and the hub, both sides prove their key with mutual TLS.
 - Administrators see the hostname the agent gave when it enrolled and the address it connects from on every device, also while its owner does not share Hostname or Addresses: the hub needs both to tell devices apart.
 - Turning a field off, in the portal or in the device's own config, deletes its values, samples, history, alerts and log lines. A field the device reports as unavailable, such as a sensor missing at one start, keeps its history. Backups keep them until they are deleted.
 - Alerts leave the hub as push messages and email when an administrator sets them up ([alerts.md](./alerts.md)). They carry the device name and what is wrong. The hub cannot take back what it sent.
+- When [account mail](./env.md#account-mail) is on, RSAuth stores an account's confirmed email address and records short-lived mail challenges. It stores hashes of challenge codes and link tokens. The configured SMTP service receives the recipient address and message. Sign-in and recovery mail may remain in mailbox or SMTP backups after a challenge expires. See the [pinned RSAuth data inventory](https://github.com/atb00ker/rsauth/blob/6c0ee40/docs/server-data.md).
 - The hub does not search log lines for secrets.
 - The request log has the method, path, status and duration of each request, never a body or query.
 

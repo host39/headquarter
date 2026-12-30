@@ -88,7 +88,7 @@ The manual commands and `seed` use the database connection settings above. Only 
 
 ## Accounts (RSAuth)
 
-People sign in through [RSAuth](https://github.com/atb00ker/rsauth) ([ADR-005](./adr/005-authentication-with-rsauth.md)); devices use their own credentials and never these settings ([ADR-009](./adr/009-device-enrollment-identity-and-trust.md)). This build has password sign-in only (OPAQUE: the server never sees a password). RSAuth reads every `AUTH_*` variable of its [configuration table](https://github.com/atb00ker/rsauth/blob/main/docs/integration.md#4-configure); these are the ones a Headquarter install sets:
+People sign in through [RSAuth](https://github.com/atb00ker/rsauth) ([ADR-005](./adr/005-authentication-with-rsauth.md)). Devices use their own credentials ([ADR-009](./adr/009-device-enrollment-identity-and-trust.md)). Hubs use password sign-in by default and can enable account mail. The server never sees the password during web sign-in. These settings follow the [pinned RSAuth configuration](https://github.com/atb00ker/rsauth/blob/6c0ee40/docs/integration.md#4-configure).
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
@@ -101,7 +101,30 @@ People sign in through [RSAuth](https://github.com/atb00ker/rsauth) ([ADR-005](.
 | `AUTH_SETUP_TOKEN` | No | random, logged once | Token for the first registration, which creates the first administrator. Set it when several instances run, and for `server admin <username>`, which registers the first administrator with it |
 | `AUTH_REGISTRATION` | No | `off` | `off`, `pending` (an administrator approves each sign-up), or `open` |
 | `AUTH_TRUSTED_PROXIES` | No | none | IPs or CIDRs of the reverse proxy, so per-IP sign-in limits see the real client address |
-| `AUTH_METHODS` | No | `password` | Only `password` is built in |
+| `AUTH_METHODS` | No | `password` | Use `password,email` to turn on email sign-in and password recovery together with the following settings |
+
+### Account Mail
+
+Enable these settings together. A person with a confirmed address can sign in with a mailed code or link and can recover a forgotten password. Account mail uses `AUTH_SMTP_*`. Device alerts have separate `ALERTS_SMTP_*` settings.
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `AUTH_EMAIL_LINK_URL` | With email | none | `AUTH_PUBLIC_URL` plus `/sign-in/email`. Use HTTPS, or HTTP on loopback for local testing. RSAuth adds a token fragment |
+| `AUTH_PASSWORD_RECOVERY_URL` | With email | none | `AUTH_PUBLIC_URL` plus `/recover-password`, with the same scheme rules |
+| `AUTH_EMAIL_SECRET` | With email | none | A random secret of at least 32 bytes. Generate it with `openssl rand -base64 32` and keep it outside the database |
+| `AUTH_EMAIL_SECRET_PREVIOUS` | No | none | Previous email secret during rotation. Keep it through the lifetime of pending challenges, or for 90 days to keep known devices |
+| `AUTH_EMAIL_NEW_ACCOUNTS` | No | `off` | Leave this `off`. Account mail is for existing accounts |
+| `AUTH_EMAIL_CAPTCHA` | No | `true` | Require the bundled ALTCHA check when requesting sign-in or recovery mail |
+| `AUTH_EMAIL_TTL_MINUTES` | No | `15` | Lifetime of a sign-in or recovery code and its link |
+| `AUTH_EMAIL_PER_HOUR` | No | `5` | Mail allowance per address for unknown devices and a separate allowance for each known device |
+| `AUTH_EMAIL_IP_PER_HOUR` | No | `30` | Mail requests per client IP per hour on each hub instance |
+| `AUTH_SMTP_URL` | With email | none | `smtps://user:password@host:465` or `smtp://user:password@host:587?tls=required`. Percent-encode reserved characters in credentials |
+| `AUTH_SMTP_FROM` | With SMTP | none | Sender address or display name and address, for example `Headquarter <accounts@example.com>` |
+| `AUTH_SMTP_REPLY_TO` | No | none | Reply address |
+| `AUTH_SMTP_CHECK` | No | `false` | Check the SMTP connection at startup |
+| `AUTH_SMTP_TIMEOUT_SECONDS` | No | `10` | Timeout for delivery or the startup check, from 1 to 120 seconds |
+| `AUTH_SMTP_ALLOW_PLAIN` | No | `false` | Allow cleartext SMTP for a mail catcher in `ENVIRONMENT=local` |
+| `AUTH_SMTP_LOG` | No | `false` | A local logging substitute for SMTP that does not deliver messages or expose codes or links |
 
 ### Access Levels
 
