@@ -12,6 +12,9 @@ use serde_json::Value;
 use socket2::{Domain, SockAddr, Socket, Type};
 use thiserror::Error;
 
+pub mod policy;
+pub use policy::{PolicySnapshot, PolicySnapshotError, read_policy_snapshot};
+
 /// The proposal counts the terminating newline against this limit.
 const FRAME_BYTES: usize = 1024 * 1024;
 const MAX_WAIT: Duration = Duration::from_secs(3);
@@ -126,18 +129,7 @@ impl<'a> ActivitySession<'a> {
 
     pub fn close(self, deadline: Instant) -> Result<(), ReadError> {
         self.check_lifetime()?;
-        exchange(
-            self.socket_path,
-            SessionOperation::CloseSession,
-            Some(&self.token),
-            deadline.min(self.expires),
-            |result| {
-                result
-                    .as_object()
-                    .is_some_and(|fields| fields.len() == 1 && result["closed"] == true)
-            },
-        )
-        .map(|_| ())
+        close_session(self.socket_path, &self.token, deadline.min(self.expires))
     }
 
     fn check_lifetime(&self) -> Result<(), ReadError> {
@@ -147,6 +139,21 @@ impl<'a> ActivitySession<'a> {
             Err(ReadError::PermissionDenied)
         }
     }
+}
+
+fn close_session(socket_path: &Path, token: &str, deadline: Instant) -> Result<(), ReadError> {
+    exchange(
+        socket_path,
+        SessionOperation::CloseSession,
+        Some(token),
+        deadline,
+        |result| {
+            result
+                .as_object()
+                .is_some_and(|fields| fields.len() == 1 && result["closed"] == true)
+        },
+    )
+    .map(|_| ())
 }
 
 fn session_token(result: &Value) -> Option<&str> {
@@ -403,7 +410,10 @@ mod tests {
     use serde_json::json;
     use uuid::Uuid;
 
-    fn with_exchanges<T>(exchanges: Vec<(Value, Vec<u8>)>, run: impl FnOnce(&Path) -> T) -> T {
+    pub(super) fn with_exchanges<T>(
+        exchanges: Vec<(Value, Vec<u8>)>,
+        run: impl FnOnce(&Path) -> T,
+    ) -> T {
         let path = std::env::temp_dir().join(format!("hq-firewall-{}.sock", Uuid::now_v7()));
         let listener = UnixListener::bind(&path).expect("fixture socket");
         listener.set_nonblocking(true).expect("bounded accept");
@@ -459,7 +469,7 @@ mod tests {
         })
     }
 
-    fn wire(request: Value, response: Value) -> (Value, Vec<u8>) {
+    pub(super) fn wire(request: Value, response: Value) -> (Value, Vec<u8>) {
         (request, format!("{response}\n").into_bytes())
     }
 
