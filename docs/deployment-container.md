@@ -204,11 +204,11 @@ docker compose run --rm --no-deps -T api restored
 DEVICE_ADDRESS=127.0.0.1 docker compose up -d
 ```
 
-A dump brings back everything that was ended after it was made: a revoked device, a signed-out session, sharing that its owner switched off. Run `restored` before the server starts. It ends all sessions and access tokens, cancels waiting changes and unused enrollment tokens, removes invitation and password reset links (send new ones), has every agent fetch its settings anew, and lists the devices with the time of their last Activity entry. The last command keeps the device port on the hub itself while you go through that list: revoke what should not be there and ask owners to check what they share. Check accounts, roles and passwords changed since the dump too. Then run `docker compose up -d` to open the port on `DEVICE_ADDRESS` again.
+A dump brings back everything that was ended after it was made: a revoked device, a signed-out session, sharing that its owner switched off. Run `restored` before the server starts. It ends all sessions and access tokens, cancels waiting changes and unused enrollment tokens, removes invitation and password reset links (send new ones), and ends unfinished sign-ins and approval challenges. RSAuth retains existing passwords and registered second factors. Every agent fetches its settings anew. The command lists the devices with the time of their last Activity entry. The last command keeps the device port on the hub itself while you go through that list: revoke what should not be there and ask owners to check what they share. Check accounts, roles and passwords changed since the dump too. Then run `docker compose up -d` to open the port on `DEVICE_ADDRESS` again.
 
 ## Low-Power Hardware
 
-Idle on x86_64, the server used about 6 MiB of memory and PostgreSQL about 17 MiB (measured 2026-12-19 with the settings below; not yet measured on a Raspberry Pi). The server keeps at most 4 database connections. Leave the `logs` profile off on a small board; nothing else depends on it. On a board with 1 GB of memory, give PostgreSQL smaller buffers in a `deploy/compose.override.yaml`, which Compose reads next to the compose file:
+Idle on x86_64, the server used about 6 MiB of memory and PostgreSQL about 17 MiB (measured 2026-12-19 with the settings below; not yet measured on a Raspberry Pi). With the default pool sizes, the server keeps at most 8 database connections for requests, 4 for Headquarter and 4 for RSAuth. Leave the `logs` profile off on a small board; nothing else depends on it. On a board with 1 GB of memory, give PostgreSQL smaller buffers in a `deploy/compose.override.yaml`, which Compose reads next to the compose file:
 
 ```yaml
 services:

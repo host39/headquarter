@@ -137,14 +137,15 @@ async fn restored() -> Result<(), BoxError> {
         out,
         "Ended {} sessions and {} access tokens, cancelled {} waiting changes and {} unused \
          enrollment tokens, and removed {} invitation and password reset links: send new ones \
-         where they are still needed.\n\n\
+         where they are still needed. Ended {} unfinished authentication requests.\n\n\
          The dump knows nothing of what happened after it was made. Before you open the device \
          port, check these devices, and revoke any that was revoked, replaced or lost since:\n",
         report.sessions,
         report.access_tokens,
         report.changes,
         report.enrollment_tokens,
-        report.account_links
+        report.account_links,
+        report.unfinished_authentication
     )?;
     for device in &report.devices {
         let last = device
