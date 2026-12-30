@@ -17,6 +17,9 @@ pub const POLL: &str = "/agent/v1/poll";
 /// [`FirewallStatusReply`](crate::FirewallStatusReply), answered with 204.
 pub const FIREWALL_STATUS: &str = "/agent/v1/firewall/status";
 
+/// [`FirewallPolicyReply`](crate::firewall_policy::FirewallPolicyReply), answered with 204.
+pub const FIREWALL_POLICY: &str = "/agent/v1/firewall/policy";
+
 /// No body, answered with [`Settings`](crate::Settings).
 pub const SETTINGS: &str = "/agent/v1/settings";
 

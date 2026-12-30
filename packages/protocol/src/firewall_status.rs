@@ -11,6 +11,8 @@ pub struct LivePoll {
     pub poll: Poll,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub firewall_status: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub firewall_policy: bool,
 }
 
 /// A v1 answer carrying an offer only for a poll that opted in.
@@ -19,18 +21,20 @@ pub struct LivePollAnswer {
     #[serde(flatten)]
     pub answer: PollAnswer,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub firewall_status: Option<FirewallStatusRead>,
+    pub firewall_status: Option<FirewallRead>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firewall_policy: Option<FirewallRead>,
 }
 
 /// The device returns this nonce on the connection that received the read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FirewallStatusRead {
+pub struct FirewallRead {
     pub nonce: Secret,
     pub budget_ms: u16,
 }
 
-impl FirewallStatusRead {
+impl FirewallRead {
     pub const MAX_BUDGET_MS: u16 = 5_000;
 
     pub fn validate(&self) -> Result<(), Invalid> {

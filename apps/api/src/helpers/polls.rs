@@ -61,12 +61,17 @@ impl Polls {
         hold: &Hold,
         connection: ConnectionId,
         stamp: DeviceStamp,
+        status: bool,
+        policy: bool,
     ) -> Option<HeldRead> {
         let slots = self.lock();
         let current = slots
             .get(&hold.device)
             .is_some_and(|slot| slot.generation == hold.generation);
-        current.then(|| self.firewall.hold(hold.device, connection, stamp))
+        current.then(|| {
+            self.firewall
+                .hold_reads(hold.device, connection, stamp, status, policy)
+        })
     }
 
     /// Whether `hold` is still the device's latest poll.

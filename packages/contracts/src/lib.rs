@@ -14,6 +14,7 @@ pub mod commands;
 pub mod devices;
 pub mod envelopes;
 pub mod error;
+pub mod firewall;
 pub mod health;
 pub mod logs;
 pub mod releases;
@@ -37,6 +38,12 @@ pub use crate::devices::{
 };
 pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;
+pub use crate::firewall::{
+    FirewallPolicyCoverageDto, FirewallPolicyCoverageReasonDto, FirewallPolicyDto,
+    FirewallPolicyModeDto, FirewallPolicyRevisionsDto, FirewallPolicyRuleDto,
+    FirewallPolicyRuntimeDto, FirewallPolicySnapshotDto, FirewallPolicyTargetDto,
+    FirewallPolicyTargetKindDto, FirewallPolicyWorkloadDto,
+};
 pub use crate::health::{HealthResponse, ReadyResponse};
 pub use crate::logs::{
     AddLogPathRequest, AppLogsResponseDto, DeviceLogStorageDto, DeviceLogsDto, HubLogsDto,

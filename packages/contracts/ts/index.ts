@@ -43,6 +43,7 @@ import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 import type { FieldCategory } from "@contracts/generated/FieldCategory";
 import type { FieldClass } from "@contracts/generated/FieldClass";
 import type { FieldStatus } from "@contracts/generated/FieldStatus";
+import type { FirewallPolicyDto } from "@contracts/generated/FirewallPolicyDto";
 import type { FirewallStatusDto } from "@contracts/generated/FirewallStatusDto";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
 import type { HistoryChoice } from "@contracts/generated/HistoryChoice";
@@ -120,6 +121,7 @@ export type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 export type { FieldCategory } from "@contracts/generated/FieldCategory";
 export type { FieldClass } from "@contracts/generated/FieldClass";
 export type { FieldStatus } from "@contracts/generated/FieldStatus";
+export type { FirewallPolicyDto } from "@contracts/generated/FirewallPolicyDto";
 export type { FirewallStatusDetailsDto } from "@contracts/generated/FirewallStatusDetailsDto";
 export type { FirewallStatusDto } from "@contracts/generated/FirewallStatusDto";
 export type { HealthResponse } from "@contracts/generated/HealthResponse";
@@ -289,6 +291,64 @@ export const firewallStatusSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("incompatible") }),
   z.object({ state: z.literal("unavailable") }),
 ]) satisfies z.ZodType<FirewallStatusDto>;
+
+const firewallTargetSchema = z.object({
+  kind: z.enum(["application", "container"]),
+  id: z.string(),
+});
+const firewallModeSchema = z.enum(["allow", "block", "limit", "except"]);
+const firewallCoverageSchema = z.enum(["active", "inactive", "unsupported", "offline"]);
+
+export const firewallPolicySchema = z.discriminatedUnion("state", [
+  z.object({
+    state: z.literal("available"),
+    policy: z.object({
+      revisions: z.object({
+        rulesRevision: z.string(),
+        statusRevision: z.string(),
+        inventoryRevision: z.string().nullable(),
+      }),
+      policyVersion: z.number().int(),
+      savedPolicyVersion: z.number().int(),
+      rules: z.array(
+        z.object({
+          target: firewallTargetSchema,
+          savedMode: firewallModeSchema.nullable(),
+          effectiveMode: firewallModeSchema.nullable(),
+          coverage: firewallCoverageSchema,
+          pending: z.boolean(),
+        })
+      ),
+      workloads: z.array(
+        z.object({
+          target: firewallTargetSchema,
+          displayName: z.string(),
+          runtime: z.enum(["docker", "podman"]).nullable(),
+          instance: z.string().nullable(),
+          ownerUid: z.number().int().nonnegative().nullable(),
+          incarnation: z.string().nullable(),
+          coverage: firewallCoverageSchema.nullable(),
+          reason: z
+            .enum([
+              "firstPacketUnverified",
+              "containerStopped",
+              "runtimeOffline",
+              "missingContainer",
+              "repairBinding",
+              "unbound",
+            ])
+            .nullable(),
+        })
+      ),
+    }),
+  }),
+  z.object({ state: z.literal("changed") }),
+  z.object({ state: z.literal("stopped") }),
+  z.object({ state: z.literal("denied") }),
+  z.object({ state: z.literal("incompatible") }),
+  z.object({ state: z.literal("oversized") }),
+  z.object({ state: z.literal("unavailable") }),
+]) satisfies z.ZodType<FirewallPolicyDto>;
 
 export const hubKeySchema = z.object({
   pin: z.string(),

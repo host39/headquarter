@@ -621,17 +621,19 @@ impl Agent {
         };
         let timeout = Duration::from_secs(u64::from(own.unwrap_or(hub_wait))) + POLL_SLACK;
         #[cfg(all(target_os = "linux", feature = "palladium"))]
-        let (answer, offer) = {
+        let (answer, status_offer, policy_offer) = {
             use headquarter_protocol::{LivePoll, LivePollAnswer};
 
-            let firewall_status = hub_wait > 0
+            let eligible = hub_wait > 0
                 && self.platform == Platform::Linux
                 && self.state == Some(State::Active)
-                && self.config.palladium_socket.is_some()
                 && self.next.is_none();
+            let firewall_status = eligible && self.config.palladium_socket.is_some();
+            let firewall_policy = eligible && self.config.palladium_policy_socket.is_some();
             let message = LivePoll {
                 poll: message,
                 firewall_status,
+                firewall_policy,
             };
             let reply: LivePollAnswer =
                 self.call(paths::POLL, encode(&message), timeout)
@@ -644,7 +646,12 @@ impl Agent {
                     })?;
             (
                 reply.answer,
-                reply.firewall_status.filter(|_| firewall_status),
+                reply
+                    .firewall_status
+                    .filter(|_| firewall_status && reply.firewall_policy.is_none()),
+                reply
+                    .firewall_policy
+                    .filter(|_| firewall_policy && reply.firewall_status.is_none()),
             )
         };
         #[cfg(not(all(target_os = "linux", feature = "palladium")))]
@@ -660,9 +667,13 @@ impl Agent {
             && !self.settings_due
             && !answer.rotate
             && answer.commands.is_empty()
-            && let Some(offer) = offer
         {
-            self.send_firewall_status(offer);
+            if let Some(offer) = status_offer {
+                self.send_firewall_status(offer);
+            }
+            if let Some(offer) = policy_offer {
+                self.send_firewall_policy(offer);
+            }
         }
         #[cfg(feature = "update")]
         if answer.state == State::Active {
@@ -684,7 +695,7 @@ impl Agent {
     }
 
     #[cfg(all(target_os = "linux", feature = "palladium"))]
-    fn send_firewall_status(&mut self, offer: headquarter_protocol::FirewallStatusRead) {
+    fn send_firewall_status(&mut self, offer: headquarter_protocol::FirewallRead) {
         use headquarter_protocol::{FirewallStatus, FirewallStatusReply, FirewallStatusResult};
 
         use crate::modules::palladium::{ReadError, ReadQuery, read};
@@ -726,6 +737,54 @@ impl Agent {
         let response = open
             .http
             .post_before(paths::FIREWALL_STATUS, &body, gzip, deadline, 1024);
+        if !response.is_ok_and(|response| !response.close && response.status == 204) {
+            self.connection = None;
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    fn send_firewall_policy(&mut self, offer: headquarter_protocol::FirewallRead) {
+        use headquarter_protocol::firewall_policy::{
+            FirewallPolicyReply, FirewallPolicyResult as ResultCode, MAX_POLICY_REPLY_BYTES,
+        };
+
+        use crate::modules::palladium::{PolicySnapshotError, ReadError, read_policy_snapshot};
+
+        if offer.validate().is_err() {
+            return;
+        }
+        let Some(open) = self.connection.as_mut().filter(|open| !open.next) else {
+            return;
+        };
+        let Some(path) = self.config.palladium_policy_socket.as_ref() else {
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_millis(u64::from(offer.budget_ms));
+        let result = match read_policy_snapshot(path, deadline) {
+            Ok(snapshot) => ResultCode::Available(snapshot),
+            Err(PolicySnapshotError::Changed) => ResultCode::Changed,
+            Err(PolicySnapshotError::Read(ReadError::ServiceStopped)) => ResultCode::Stopped,
+            Err(PolicySnapshotError::Read(ReadError::PermissionDenied)) => ResultCode::Denied,
+            Err(PolicySnapshotError::Read(ReadError::Incompatible)) => ResultCode::Incompatible,
+            Err(PolicySnapshotError::Read(ReadError::Oversized)) => ResultCode::Oversized,
+            Err(_) => ResultCode::Unavailable,
+        };
+        let mut reply = FirewallPolicyReply {
+            nonce: offer.nonce,
+            result,
+            sent: now(),
+        };
+        let mut body = serde_json::to_vec(&reply).expect("typed policy reply");
+        if body.len() > MAX_POLICY_REPLY_BYTES {
+            reply.result = ResultCode::Oversized;
+            body = serde_json::to_vec(&reply).expect("typed policy reply");
+        }
+        if Instant::now() >= deadline {
+            return;
+        }
+        let response = open
+            .http
+            .post_before(paths::FIREWALL_POLICY, &body, false, deadline, 1024);
         if !response.is_ok_and(|response| !response.close && response.status == 204) {
             self.connection = None;
         }

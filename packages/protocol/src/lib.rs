@@ -20,6 +20,7 @@ pub mod catalog;
 pub mod certificate;
 pub mod command;
 pub mod error;
+pub mod firewall_policy;
 pub mod firewall_status;
 mod ids;
 pub mod limits;
@@ -37,7 +38,7 @@ pub use crate::command::{
 };
 pub use crate::error::Invalid;
 pub use crate::firewall_status::{
-    FirewallStatus, FirewallStatusRead, FirewallStatusReply, FirewallStatusResult, LivePoll,
+    FirewallRead, FirewallStatus, FirewallStatusReply, FirewallStatusResult, LivePoll,
     LivePollAnswer,
 };
 pub use crate::logs::{Level, Line, Logs, Source};

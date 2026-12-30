@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use headquarter_core::{Device, DeviceState};
+use headquarter_protocol::firewall_policy::{FirewallPolicyReply, FirewallPolicyResult};
 use headquarter_protocol::{
-    FirewallStatusRead, FirewallStatusReply, FirewallStatusResult, KeyHash, Platform, Secret,
+    FirewallRead, FirewallStatusReply, FirewallStatusResult, KeyHash, Platform, Secret,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::sync::oneshot;
@@ -32,10 +33,10 @@ impl ConnectionId {
 }
 
 const MAX_PENDING: usize = 64;
-const MAX_WAIT: Duration = Duration::from_millis(FirewallStatusRead::MAX_BUDGET_MS as u64);
+const MAX_WAIT: Duration = Duration::from_millis(FirewallRead::MAX_BUDGET_MS as u64);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub struct DeviceStamp(Option<(KeyHash, u64)>);
+pub struct DeviceStamp(Option<(KeyHash, u64, Option<Uuid>)>);
 
 impl DeviceStamp {
     pub fn eligible(device: &Device) -> Option<Self> {
@@ -44,7 +45,7 @@ impl DeviceStamp {
             && device.settings == device.settings_seen
             && device.next_key.is_none()
             && device.rotation_requested_at.is_none())
-        .then_some(Self(Some((device.key, device.settings))))
+        .then_some(Self(Some((device.key, device.settings, device.owner))))
     }
 }
 
@@ -76,14 +77,34 @@ impl Slots {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadKind {
+    Status,
+    Policy,
+}
+
+#[derive(Clone, Copy)]
+pub struct ReadOffer {
+    pub kind: ReadKind,
+    pub read: FirewallRead,
+}
+
+enum ReadResult {
+    Status(FirewallStatusResult),
+    Policy(FirewallPolicyResult),
+}
+
 struct Held {
+    status: bool,
+    policy: bool,
     connection: ConnectionId,
     stamp: DeviceStamp,
     lease: Arc<()>,
-    send: oneshot::Sender<FirewallStatusRead>,
+    send: oneshot::Sender<ReadOffer>,
 }
 
 struct Pending {
+    kind: ReadKind,
     connection: ConnectionId,
     stamp: DeviceStamp,
     lease: Arc<()>,
@@ -92,38 +113,52 @@ struct Pending {
     approved: bool,
     dispatched: bool,
     approval: Option<oneshot::Sender<oneshot::Sender<bool>>>,
-    send: Option<oneshot::Sender<FirewallStatusResult>>,
+    send: Option<oneshot::Sender<ReadResult>>,
 }
 
 pub struct HeldRead {
     broker: Arc<FirewallReads>,
     device: Uuid,
     lease: Arc<()>,
-    pub offer: oneshot::Receiver<FirewallStatusRead>,
+    pub offer: oneshot::Receiver<ReadOffer>,
 }
 
-pub struct StatusRead {
+pub struct LiveRead {
     broker: Arc<FirewallReads>,
     device: Uuid,
     nonce: Secret,
     deadline: Instant,
-    answer: oneshot::Receiver<FirewallStatusResult>,
+    answer: oneshot::Receiver<ReadResult>,
     approval: oneshot::Receiver<oneshot::Sender<bool>>,
     connection: ConnectionId,
 }
 
-pub struct StatusDelivery {
-    read: StatusRead,
-    result: FirewallStatusResult,
+pub struct LiveDelivery {
+    read: LiveRead,
+    result: ReadResult,
 }
 
-impl StatusDelivery {
+impl LiveDelivery {
     pub fn connection(&self) -> &ConnectionId {
         &self.read.connection
     }
 
     /// Check after the final session and device authorization, just before returning the result.
     pub fn into_fresh_result(self) -> Option<FirewallStatusResult> {
+        match self.into_result()? {
+            ReadResult::Status(result) => Some(result),
+            _ => None,
+        }
+    }
+
+    pub fn into_policy_result(self) -> Option<FirewallPolicyResult> {
+        match self.into_result()? {
+            ReadResult::Policy(result) => Some(result),
+            _ => None,
+        }
+    }
+
+    fn into_result(self) -> Option<ReadResult> {
         let current = self
             .read
             .broker
@@ -153,6 +188,17 @@ impl FirewallReads {
         connection: ConnectionId,
         stamp: DeviceStamp,
     ) -> HeldRead {
+        self.hold_reads(device, connection, stamp, true, false)
+    }
+
+    pub fn hold_reads(
+        self: &Arc<Self>,
+        device: Uuid,
+        connection: ConnectionId,
+        stamp: DeviceStamp,
+        status: bool,
+        policy: bool,
+    ) -> HeldRead {
         let lease = Arc::new(());
         let (send, offer) = oneshot::channel();
         let mut slots = self.lock();
@@ -160,6 +206,8 @@ impl FirewallReads {
         slots.held.insert(
             device,
             Held {
+                status,
+                policy,
                 connection,
                 stamp,
                 lease: lease.clone(),
@@ -174,14 +222,33 @@ impl FirewallReads {
         }
     }
 
-    pub fn start(self: &Arc<Self>, device: Uuid, stamp: DeviceStamp) -> Option<StatusRead> {
+    pub fn start(self: &Arc<Self>, device: Uuid, stamp: DeviceStamp) -> Option<LiveRead> {
+        self.start_read(device, stamp, ReadKind::Status)
+    }
+
+    pub fn start_policy(self: &Arc<Self>, device: Uuid, stamp: DeviceStamp) -> Option<LiveRead> {
+        self.start_read(device, stamp, ReadKind::Policy)
+    }
+
+    fn start_read(
+        self: &Arc<Self>,
+        device: Uuid,
+        stamp: DeviceStamp,
+        kind: ReadKind,
+    ) -> Option<LiveRead> {
         let mut nonce = Secret([0; 16]);
         SystemRandom::new().fill(&mut nonce.0).ok()?;
         let mut slots = self.lock();
         if slots.pending.len() >= MAX_PENDING || slots.pending.contains_key(&device) {
             return None;
         }
-        if slots.held.get(&device)?.stamp != stamp {
+        let held = slots.held.get(&device)?;
+        if held.stamp != stamp
+            || !match kind {
+                ReadKind::Status => held.status,
+                ReadKind::Policy => held.policy,
+            }
+        {
             return None;
         }
         let held = slots.held.remove(&device)?;
@@ -193,14 +260,18 @@ impl FirewallReads {
         let (send, answer) = oneshot::channel();
         let (approve, approval) = oneshot::channel();
         held.send
-            .send(FirewallStatusRead {
-                nonce,
-                budget_ms: FirewallStatusRead::MAX_BUDGET_MS,
+            .send(ReadOffer {
+                kind,
+                read: FirewallRead {
+                    nonce,
+                    budget_ms: FirewallRead::MAX_BUDGET_MS,
+                },
             })
             .ok()?;
         slots.pending.insert(
             device,
             Pending {
+                kind,
                 connection: held.connection,
                 stamp,
                 lease: held.lease,
@@ -212,7 +283,7 @@ impl FirewallReads {
                 send: Some(send),
             },
         );
-        Some(StatusRead {
+        Some(LiveRead {
             broker: self.clone(),
             device,
             nonce,
@@ -274,7 +345,7 @@ impl FirewallReads {
         connection: &ConnectionId,
         stamp: DeviceStamp,
         nonce: Secret,
-    ) -> Option<FirewallStatusRead> {
+    ) -> Option<ReadOffer> {
         let mut slots = self.lock();
         let pending = slots.pending.get_mut(&device)?;
         if !pending.approved
@@ -293,17 +364,26 @@ impl FirewallReads {
                 .as_millis(),
         )
         .ok()?;
-        let read = FirewallStatusRead { nonce, budget_ms };
+        let read = FirewallRead { nonce, budget_ms };
         read.validate().ok()?;
         pending.dispatched = true;
-        Some(read)
+        Some(ReadOffer {
+            kind: pending.kind,
+            read,
+        })
     }
 
     /// The caller must reload and authorize the enrolled device on this connection first.
-    pub fn callback_device(&self, connection: &ConnectionId, nonce: Secret) -> Option<Uuid> {
+    pub fn callback_device(
+        &self,
+        connection: &ConnectionId,
+        nonce: Secret,
+        kind: ReadKind,
+    ) -> Option<Uuid> {
         let now = Instant::now();
         self.lock().pending.iter().find_map(|(device, pending)| {
             (pending.dispatched
+                && pending.kind == kind
                 && pending.send.is_some()
                 && pending.nonce == nonce
                 && pending.connection.same(connection)
@@ -321,6 +401,42 @@ impl FirewallReads {
         stamp: DeviceStamp,
         reply: FirewallStatusReply,
     ) -> bool {
+        self.complete_read(
+            device,
+            connection,
+            stamp,
+            reply.nonce,
+            ReadKind::Status,
+            ReadResult::Status(reply.result),
+        )
+    }
+
+    pub fn complete_policy(
+        &self,
+        device: Uuid,
+        connection: &ConnectionId,
+        stamp: DeviceStamp,
+        reply: FirewallPolicyReply,
+    ) -> bool {
+        self.complete_read(
+            device,
+            connection,
+            stamp,
+            reply.nonce,
+            ReadKind::Policy,
+            ReadResult::Policy(reply.result),
+        )
+    }
+
+    fn complete_read(
+        &self,
+        device: Uuid,
+        connection: &ConnectionId,
+        stamp: DeviceStamp,
+        nonce: Secret,
+        kind: ReadKind,
+        result: ReadResult,
+    ) -> bool {
         let mut slots = self.lock();
         let Some(pending) = slots.pending.get_mut(&device) else {
             return false;
@@ -329,7 +445,8 @@ impl FirewallReads {
             || !pending.connection.same(connection)
             || !connection.live()
             || pending.stamp != stamp
-            || pending.nonce != reply.nonce
+            || pending.kind != kind
+            || pending.nonce != nonce
             || Instant::now() >= pending.deadline
         {
             return false;
@@ -337,7 +454,7 @@ impl FirewallReads {
         pending
             .send
             .take()
-            .is_some_and(|send| send.send(reply.result).is_ok())
+            .is_some_and(|send| send.send(result).is_ok())
     }
 
     fn lock(&self) -> MutexGuard<'_, Slots> {
@@ -345,11 +462,8 @@ impl FirewallReads {
     }
 }
 
-impl StatusRead {
-    pub async fn response(
-        mut self,
-        authorize: impl AsyncFnOnce() -> bool,
-    ) -> Option<StatusDelivery> {
+impl LiveRead {
+    pub async fn response(mut self, authorize: impl AsyncFnOnce() -> bool) -> Option<LiveDelivery> {
         let result = tokio::time::timeout_at(self.deadline, async {
             tokio::select! {
                 request = &mut self.approval => {
@@ -362,7 +476,7 @@ impl StatusRead {
         })
         .await
         .ok()??;
-        Some(StatusDelivery { read: self, result })
+        Some(LiveDelivery { read: self, result })
     }
 }
 
@@ -386,7 +500,7 @@ impl Drop for HeldRead {
     }
 }
 
-impl Drop for StatusRead {
+impl Drop for LiveRead {
     fn drop(&mut self) {
         let mut slots = self.broker.lock();
         if slots
@@ -417,7 +531,7 @@ mod tests {
             .start(device, DeviceStamp::default())
             .expect("held poll");
         assert!(broker.start(device, DeviceStamp::default()).is_none());
-        let nonce = (&mut held.offer).await.expect("one offer").nonce;
+        let nonce = (&mut held.offer).await.expect("one offer").read.nonce;
         let result = FirewallStatusResult::Available(
             FirewallStatus::new(true, false, "epoch:status:1:false".into()).unwrap(),
         );
@@ -459,7 +573,7 @@ mod tests {
             result_task
                 .await
                 .unwrap()
-                .and_then(StatusDelivery::into_fresh_result),
+                .and_then(LiveDelivery::into_fresh_result),
             Some(result)
         );
     }
@@ -472,7 +586,7 @@ mod tests {
         let device = Uuid::now_v7();
         let mut held = broker.hold(device, id.clone(), DeviceStamp::default());
         let read = broker.start(device, DeviceStamp::default()).unwrap();
-        let nonce = (&mut held.offer).await.unwrap().nonce;
+        let nonce = (&mut held.offer).await.unwrap().read.nonce;
         let result_task = tokio::spawn(read.response(async || true));
         assert!(broker.approve_dispatch(device, &id, nonce).await);
         broker
@@ -507,7 +621,7 @@ mod tests {
         let read = broker
             .start(device, DeviceStamp::default())
             .expect("new hold survived");
-        let nonce = (&mut current.offer).await.expect("offer").nonce;
+        let nonce = (&mut current.offer).await.expect("offer").read.nonce;
         drop(current);
         let reply = FirewallStatusReply {
             nonce,
@@ -528,7 +642,7 @@ mod tests {
         let stamp = DeviceStamp::default();
         let mut held = broker.hold(device, connection.clone(), stamp);
         let read = broker.start(device, stamp).unwrap();
-        let nonce = (&mut held.offer).await.unwrap().nonce;
+        let nonce = (&mut held.offer).await.unwrap().read.nonce;
         let result = tokio::spawn(read.response(async || false));
         assert!(!broker.approve_dispatch(device, &connection, nonce).await);
         assert!(
@@ -547,7 +661,7 @@ mod tests {
         let id = ConnectionId::new(&original);
         let mut held = broker.hold(device, id.clone(), DeviceStamp::default());
         let read = broker.start(device, DeviceStamp::default()).unwrap();
-        let nonce = (&mut held.offer).await.unwrap().nonce;
+        let nonce = (&mut held.offer).await.unwrap().read.nonce;
         let result_task = tokio::spawn(read.response(async || true));
         assert!(broker.approve_dispatch(device, &id, nonce).await);
         broker

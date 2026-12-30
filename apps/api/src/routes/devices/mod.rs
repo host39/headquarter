@@ -8,6 +8,7 @@
 //! The agent's calls arrive on the device listener ([`crate::routes::agent`]), never here. A
 //! change an agent must learn about wakes its held poll.
 
+mod firewall;
 mod serializer;
 
 use axum::Json;
@@ -54,6 +55,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .routes(routes!(revoke_device))
         .routes(routes!(rotate_device_key))
         .routes(routes!(firewall_status))
+        .routes(routes!(firewall::policy))
         .layer(guard(auth, Level::Administrator));
     signed_in.merge(administrators)
 }

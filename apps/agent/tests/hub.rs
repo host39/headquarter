@@ -301,52 +301,64 @@ fn temporary() -> PathBuf {
 }
 
 #[cfg(all(feature = "palladium", target_os = "linux"))]
-#[test]
-fn reads_local_firewall_status_on_the_held_poll_connection() {
+fn fake_firewall(
+    socket: &Path,
+    exchanges: Vec<(serde_json::Value, serde_json::Value)>,
+) -> thread::JoinHandle<()> {
     use std::io::{BufRead, BufReader};
     use std::os::unix::net::UnixListener;
 
+    let listener = UnixListener::bind(socket).expect("Palladium socket");
+    listener.set_nonblocking(true).expect("nonblocking accept");
+    thread::spawn(move || {
+        for (expected, result) in exchanges {
+            let mut stream = None;
+            eventually("the local firewall request", || {
+                match listener.accept() {
+                    Ok((connection, _)) => stream = Some(connection),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return false,
+                    Err(error) => panic!("accept firewall request: {error}"),
+                }
+                true
+            });
+            let mut stream = stream.expect("socket accepted");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = String::new();
+            BufReader::new(&mut stream).read_line(&mut request).unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&request).unwrap(),
+                expected
+            );
+            writeln!(
+                stream,
+                "{}",
+                serde_json::json!({"ok": true, "result": result})
+            )
+            .unwrap();
+        }
+    })
+}
+
+#[cfg(all(feature = "palladium", target_os = "linux"))]
+#[test]
+fn reads_local_firewall_status_on_the_held_poll_connection() {
     use headquarter_api::helpers::firewall_reads::DeviceStamp;
     use headquarter_protocol::{FirewallStatus, FirewallStatusResult};
+    use serde_json::json;
 
     let directory = temporary();
     fs::create_dir_all(&directory).expect("directory");
     let hub = Hub::start(&directory);
     let socket = directory.join("firewall.sock");
-    let listener = UnixListener::bind(&socket).expect("Palladium socket");
-    listener.set_nonblocking(true).expect("nonblocking accept");
-    let daemon = thread::spawn(move || {
-        let mut stream = None;
-        eventually("the local firewall request", || {
-            match listener.accept() {
-                Ok((connection, _)) => stream = Some(connection),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return false,
-                Err(error) => panic!("accept firewall request: {error}"),
-            }
-            true
-        });
-        let mut stream = stream.expect("socket accepted");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        let mut request = String::new();
-        BufReader::new(&mut stream).read_line(&mut request).unwrap();
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&request).unwrap(),
-            serde_json::json!({"version": 2, "op": "status"}),
-        );
-        writeln!(
-            stream,
-            "{}",
-            serde_json::json!({"ok": true, "result": {
-                "on": true,
-                "enforcing": false,
-                "status_revision": "fixture:status:1",
-                "activity_generation": "local-only"
-            }}),
-        )
-        .unwrap();
-    });
+    let daemon = fake_firewall(
+        &socket,
+        vec![(
+            json!({"version": 2, "op": "status"}),
+            json!({"on":true,"enforcing":false,"status_revision":"fixture:status:1","activity_generation":"local-only"}),
+        )],
+    );
     let config = write_config(serde_json::json!({
         "hub": hub.address.to_string(),
         "state": directory.join("state"),
@@ -376,6 +388,85 @@ fn reads_local_firewall_status_on_the_held_poll_connection() {
             FirewallStatus::new(true, false, "fixture:status:1".to_owned()).unwrap(),
         )),
     );
+}
+
+#[cfg(all(feature = "palladium", target_os = "linux"))]
+#[test]
+fn reads_local_firewall_policy_with_its_own_opt_in() {
+    use headquarter_api::helpers::firewall_reads::DeviceStamp;
+    use headquarter_protocol::firewall_policy::FirewallPolicyResult;
+    use serde_json::json;
+
+    let directory = temporary();
+    fs::create_dir_all(&directory).expect("directory");
+    let hub = Hub::start(&directory);
+    let socket = directory.join("firewall.sock");
+    let capabilities = json!({
+        "version":2,"device":"firewall-device","grant_generation":"grant:1",
+        "permissions":["policy.read"],"operations":["capabilities","rules","workloads"],
+        "revisions":{"rules_revision":"rules:1","status_revision":"status:1"},
+        "cache":{"enabled":false,"status_ttl_seconds":0,"rules_ttl_seconds":0,
+            "activity_ttl_seconds":0,"max_memory_mb":0,"generation":"cache:1"}
+    });
+    let request = |op| json!({"version":2,"op":op,"session":"policy-test"});
+    let target = json!({"kind":"application","id":"mail-worker"});
+    let daemon = fake_firewall(
+        &socket,
+        vec![
+            (
+                json!({"version":2,"op":"open_scoped_session","grants":["policy.read"]}),
+                json!({"session":"policy-test"}),
+            ),
+            (request("capabilities"), capabilities.clone()),
+            (
+                request("rules"),
+                json!({"rules_revision":"rules:1","status_revision":"status:1",
+            "policy_version":1,"saved_policy_version":1,"inventory_revision":null,
+            "rules":[{"target":target,"saved_mode":"block","effective_mode":null,
+                "coverage":"inactive","pending":false,"sites":["local-only.test"]}]}),
+            ),
+            (
+                request("workloads"),
+                json!({"rules_revision":"rules:1","status_revision":"status:1",
+            "workloads":[{"target":target,"display_name":"Mail worker"}]}),
+            ),
+            (request("capabilities"), capabilities),
+            (request("close_session"), json!({"closed":true})),
+        ],
+    );
+    let config = write_config(json!({
+        "hub":hub.address.to_string(),"state":directory.join("state"),"palladium_policy_socket":socket
+    }));
+    let enrolled = enroll(&config, &mut Modules::builtin(&config), hub.token()).expect("enrolled");
+    hub.block_on(hub.devices.approve(&hub.admin, enrolled.device))
+        .expect("approved");
+    let running = run(config);
+    let mut read = None;
+    eventually("an opted-in policy poll", || {
+        let device = hub.device(enrolled.device);
+        let Some(stamp) = DeviceStamp::eligible(&device) else {
+            return false;
+        };
+        assert!(hub.polls.firewall.start(enrolled.device, stamp).is_none());
+        read = hub.polls.firewall.start_policy(enrolled.device, stamp);
+        read.is_some()
+    });
+    let delivered = hub.block_on(read.expect("started policy read").response(async || true));
+    let result = delivered.and_then(|delivery| delivery.into_policy_result());
+    running.stop.store(true, Ordering::Relaxed);
+    running.thread.join().expect("agent stopped");
+    daemon.join().expect("daemon fixture completed");
+    drop(hub);
+    fs::remove_dir_all(directory).expect("remove test directory");
+    assert!(matches!(result, Some(FirewallPolicyResult::Available(_))));
+    let data = serde_json::to_value(result).unwrap();
+    assert_eq!(data["snapshot"]["rules"][0]["saved_mode"], "block");
+    assert!(data["snapshot"]["rules"][0]["effective_mode"].is_null());
+    assert_eq!(
+        data["snapshot"]["workloads"][0]["display_name"],
+        "Mail worker"
+    );
+    assert!(!data.to_string().contains("local-only.test"));
 }
 
 #[test]

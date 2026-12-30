@@ -147,6 +147,10 @@ pub struct Config {
     #[cfg(all(target_os = "linux", feature = "palladium"))]
     #[serde(default)]
     pub palladium_socket: Option<PathBuf>,
+    /// Separate opt-in for a locally scoped policy snapshot.
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    #[serde(default)]
+    pub palladium_policy_socket: Option<PathBuf>,
     /// Log file patterns this device allows, such as `/var/log/nginx/*.log`: absolute, `*` and
     /// `?` within one component. None by default; an administrator adds paths on the hub, and
     /// the agent reads only files that match a pattern here too.
@@ -316,6 +320,16 @@ impl Config {
         {
             return Err(ConfigError::Value(
                 "palladium_socket must be an absolute path",
+            ));
+        }
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        if self
+            .palladium_policy_socket
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
+        {
+            return Err(ConfigError::Value(
+                "palladium_policy_socket must be an absolute path",
             ));
         }
         Ok(())
