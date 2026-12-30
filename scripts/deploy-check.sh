@@ -36,6 +36,7 @@ before=$(sha256sum .env)
 [[ "$(stat -c %a .env)" == 600 ]] || { echo ".env is not mode 0600" >&2; exit 1; }
 
 sed -i 's|^# \(VICTORIALOGS_URL=\)|\1|' .env
+printf '\nAUTH_ACCESS_TOKENS=true\n' >> .env
 docker compose --profile logs up -d --wait
 curl --fail -sS --retry 15 --retry-all-errors --retry-delay 2 "$api/health/ready" >/dev/null
 # To a file: `grep -q` on a pipe would close it early.
@@ -129,6 +130,24 @@ if [[ -n "$(find "$work/home/headquarter-private" -type f ! -perm 600)" ]]; then
 fi
 
 # A restore: what the dump holds that was temporary is ended by `server restored`.
+# Use a fresh sign-in to create a personal access token and an unused invitation.
+token=$(printf '%s\n' "$password" | docker compose run --rm --no-deps -T api session admin)
+signed --fail -H 'Content-Type: application/json' \
+  -d '{"name":"Restore test","scopes":["read"],"expiresInDays":1}' \
+  "$api/api/auth/tokens" | jq -e '.data.token | startswith("rsauth_pat_")' >/dev/null
+signed --fail "$api/api/auth/tokens" | jq -e '.total == 1' >/dev/null
+enrollment=$(signed --fail -H 'Content-Type: application/json' \
+  -d '{"username":"restore_invitee","displayName":"Restore Invitee","role":"user"}' \
+  "$api/api/admin/users/invite" | jq -er .data.enrollment)
+enrollment_field() {
+  local problem=$1
+  # The server looks up the invitation first, then validates this malformed registration request.
+  # The failing field distinguishes a usable invitation from one ended by restore.
+  printf '{"enrollment":"%s","registrationRequest":"AA"}' "$enrollment" |
+    curl -sS -H 'Content-Type: application/json' --data-binary @- "$api/api/auth/opaque/enroll/start" |
+    jq -e --arg field "$problem" '.code == "VALIDATION_ERROR" and .field == $field' >/dev/null
+}
+enrollment_field registrationRequest
 enrollment_token >/dev/null
 docker compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -U headquarter -d headquarter -c \
   "INSERT INTO commands (created_at, expires_at, id, device_id, requested_by, state, capability, arguments)
@@ -140,7 +159,7 @@ docker compose stop api
 docker compose exec -T postgres sh -c 'dropdb -U headquarter headquarter && createdb -U headquarter headquarter'
 docker compose exec -T postgres pg_restore -U headquarter -d headquarter --clean --if-exists <"$work/restore.dump"
 docker compose run --rm --no-deps -T api restored >"$work/restored"
-grep -q 'cancelled 1 waiting changes and 1 unused' "$work/restored" || {
+grep -Eq 'Ended [1-9][0-9]* sessions and 1 access tokens, cancelled 1 waiting changes and 1 unused enrollment tokens, and removed 1 invitation' "$work/restored" || {
   echo "unexpected report: $(cat "$work/restored")" >&2
   exit 1
 }
@@ -148,6 +167,9 @@ DEVICE_ADDRESS=127.0.0.1 docker compose up -d --wait
 curl --fail -sS --retry 15 --retry-all-errors --retry-delay 2 "$api/health/ready" >/dev/null
 [[ "$(signed -o /dev/null -w '%{http_code}' "$api/api/v1/devices")" == 401 ]] ||
   { echo "a session from the dump still works" >&2; exit 1; }
+enrollment_field enrollment
+token=$(printf '%s\n' "$password" | docker compose run --rm --no-deps -T api session admin)
+signed --fail "$api/api/auth/tokens" | jq -e '.total == 0' >/dev/null
 left=$(docker compose exec -T postgres psql -tA -U headquarter -d headquarter -c \
   "SELECT count(*) FROM commands WHERE state IN ('awaiting_owner', 'queued', 'sent')")
 [[ "$left" == 0 ]] || { echo "a waiting change is left" >&2; exit 1; }

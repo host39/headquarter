@@ -28,25 +28,19 @@ pub struct Restored {
     pub enrollment_tokens: u64,
     /// Invitation and password reset links, which a dump makes unused again.
     pub account_links: u64,
+    pub unfinished_authentication: u64,
     pub devices: Vec<RestoredDevice>,
 }
 
 /// Ends all sessions and access tokens, cancels waiting changes (with an entry in Activity for
-/// each), unused enrollment tokens and invitation and password reset links, and has every agent
+/// each), unused enrollment tokens, account links and unfinished authentication, and has every agent
 /// fetch its settings anew, all in one transaction.
 pub async fn end(pool: &DbPool, now: Timestamp) -> DomainResult<Restored> {
     let failed = |error: sqlx::Error| DomainError::internal("database.restored.failed", error);
     let mut tx = pool.begin().await.map_err(failed)?;
-    let sessions = sqlx::query("DELETE FROM auth.sessions")
-        .execute(&mut *tx)
+    let access = rsauth::end_restored_access(&mut tx)
         .await
-        .map_err(failed)?
-        .rows_affected();
-    let access_tokens = sqlx::query("DELETE FROM auth.access_tokens")
-        .execute(&mut *tx)
-        .await
-        .map_err(failed)?
-        .rows_affected();
+        .map_err(|error| DomainError::internal("database.restored.auth.failed", error))?;
     let changes = sqlx::query(
         "WITH cancelled AS (UPDATE commands SET state = 'cancelled', reason = 'restored', \
            finished_at = $1, expires_at = NULL \
@@ -68,15 +62,6 @@ pub async fn end(pool: &DbPool, now: Timestamp) -> DomainResult<Restored> {
         .await
         .map_err(failed)?
         .rows_affected();
-    let account_links = sqlx::query("DELETE FROM auth.opaque_enrollments")
-        .execute(&mut *tx)
-        .await
-        .map_err(failed)?
-        .rows_affected();
-    sqlx::query("DELETE FROM auth.opaque_states")
-        .execute(&mut *tx)
-        .await
-        .map_err(failed)?;
     // An agent may hold settings newer than the dump's under a number the hub would hand out
     // again. A number far past any handed out makes every agent fetch what the hub now holds.
     sqlx::query(
@@ -97,11 +82,12 @@ pub async fn end(pool: &DbPool, now: Timestamp) -> DomainResult<Restored> {
     .map_err(failed)?;
     tx.commit().await.map_err(failed)?;
     Ok(Restored {
-        sessions,
-        access_tokens,
+        sessions: access.sessions,
+        access_tokens: access.access_tokens,
         changes,
         enrollment_tokens,
-        account_links,
+        account_links: access.account_links,
+        unfinished_authentication: access.unfinished,
         devices,
     })
 }
