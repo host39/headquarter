@@ -13,6 +13,8 @@ const path = {
   settings: "/settings",
   settingsSection: "/settings/:section",
   signIn: "/sign-in",
+  emailSignIn: "/sign-in/email",
+  recoverPassword: "/recover-password",
   enroll: "/enroll",
   enrollPhone: "/enroll-phone",
   notFound: "*",

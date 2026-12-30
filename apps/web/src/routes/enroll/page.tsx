@@ -25,6 +25,12 @@ const EnrollPage: FC = () => {
         <p className="mb-4">
           Username <strong>{saved.username}</strong>
         </p>
+        {saved.signInEmail && (
+          <p className="mb-4">
+            {saved.signInEmail} can still sign in by email. Remove it in Account Settings if you
+            don’t recognize it.
+          </p>
+        )}
         {saved.contentNeedsKey && (
           <p className="mb-4">
             Your encrypted data still needs an existing device or recovery key.

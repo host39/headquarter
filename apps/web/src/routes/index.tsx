@@ -10,6 +10,7 @@ import AppsPage from "@web/routes/apps/page";
 import ArchivedPage from "@web/routes/archived/page";
 import DevicePage from "@web/routes/device/page";
 import DevicesPage from "@web/routes/devices/page";
+import MailSignInPage from "@web/routes/email/page";
 import EnrollPage from "@web/routes/enroll/page";
 import EnrollPhonePage from "@web/routes/enroll-phone/page";
 import HomePage from "@web/routes/home/page";
@@ -29,6 +30,11 @@ export function AppRouter() {
   return (
     <Routes>
       <Route path={path.signIn} element={<SignInPage />} />
+      <Route path={path.emailSignIn} element={<MailSignInPage key="email" kind="signIn" />} />
+      <Route
+        path={path.recoverPassword}
+        element={<MailSignInPage key="recovery" kind="recovery" />}
+      />
       <Route path={path.enroll} element={<EnrollPage />} />
       <Route path={path.enrollPhone} element={<EnrollPhonePage />} />
       <Route element={<RequireSession guest={<SignedOutPage />} />}>

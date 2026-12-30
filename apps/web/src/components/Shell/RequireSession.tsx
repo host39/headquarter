@@ -1,12 +1,14 @@
 import { hasRole, type UserRole } from "@rsauth/contracts";
-import { signOut } from "@web/auth/account";
-import { useSession, useUser } from "@web/auth/session";
+import { useQuery } from "@tanstack/react-query";
+import { fetchSetup, signOut } from "@web/auth/account";
+import { keepEmailDevice } from "@web/auth/email";
+import { useSession, useToken, useUser } from "@web/auth/session";
 import { Button } from "@web/components/Button/Button";
 import { CenteredPage } from "@web/components/Layout/CenteredPage";
 import { AppLoading } from "@web/components/Suspense/AppLoading";
 import NotFoundPage from "@web/routes/not-found/page";
 import path from "@web/routes/path";
-import type { FC, ReactNode } from "react";
+import { type FC, type ReactNode, useEffect } from "react";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 
 type RequireSessionProps = {
@@ -17,6 +19,14 @@ type RequireSessionProps = {
 /** The screens behind it are for signed-in people. */
 export const RequireSession: FC<RequireSessionProps> = ({ guest }) => {
   const session = useSession();
+  const token = useToken();
+  const email =
+    session.status === "signed-in" && !session.user.pending ? session.user.email : undefined;
+  const setup = useQuery({ queryKey: ["setup"], queryFn: fetchSetup, enabled: Boolean(email) });
+  const emailEnabled = setup.data?.methods.includes("email");
+  useEffect(() => {
+    if (email && emailEnabled && token) void keepEmailDevice(email, token);
+  }, [email, emailEnabled, token]);
   const { pathname, search } = useLocation();
   if (session.status === "loading") return <AppLoading />;
   if (session.status === "signed-out") {

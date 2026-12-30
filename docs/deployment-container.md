@@ -50,6 +50,14 @@ unset password
 
 Later, swap `admin admin` for `session <username>` to get a new token. Every API call below sends it as `Authorization: Bearer $TOKEN`, read by `curl` from standard input (`-H @-`): an argument of a command shows in the list of processes, which every account on the machine can read. `printf` is part of the shell, so it starts no process of its own.
 
+### Email Sign-In and Password Recovery
+
+To enable account mail, set `AUTH_METHODS=password,email` in `deploy/.env` and fill the [account mail settings](./env.md#account-mail). Generate a separate `AUTH_EMAIL_SECRET` with `openssl rand -base64 32`, configure SMTP with TLS or required STARTTLS, and set `AUTH_EMAIL_LINK_URL` and `AUTH_PASSWORD_RECOVERY_URL` under the hub's public HTTPS origin. Keep `AUTH_EMAIL_NEW_ACCOUNTS=off`. Set `AUTH_SMTP_CHECK=true` to catch SMTP configuration errors at startup, then recreate the API container with `docker compose up -d api`.
+
+People confirm a sign-in address in Settings under Account. The portal uses the bundled ALTCHA check for sign-in and recovery mail requests by default. The check talks only to the hub. A mailed link opens a confirmation page, where the person chooses whether to proceed.
+
+In **Account**, add an email address and confirm it with the mailed code. Confirmed addresses can use a mailed code or link to sign in and can recover a forgotten password. Recovery keeps the account's existing second factor. Account mail and alert email use separate SMTP settings. See the [RSAuth recovery contract](https://github.com/atb00ker/rsauth/blob/12f1797cb9300590af40ed2509aa66a38b1f2b4a/docs/account-recovery.md).
+
 ### The Hub's Own Agent
 
 The hub machine runs an agent too ([multi-node architecture](./multi-node-architecture.md)), managed like every other device. Create an enrollment token for it. Approval can be off here, since you install the agent yourself right away:

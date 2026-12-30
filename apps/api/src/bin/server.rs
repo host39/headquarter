@@ -15,6 +15,7 @@ use headquarter_api::helpers::listener::{self, DeviceLimits};
 use headquarter_api::helpers::serve::{Limits, serve as serve_app};
 use headquarter_api::helpers::{alerts, apps};
 use headquarter_core::BoxError;
+use headquarter_database::Env;
 use headquarter_database::operations::{migrate, restored};
 use headquarter_logger::Output;
 use rustls::ServerConfig;
@@ -128,7 +129,8 @@ async fn reseal() -> Result<ExitCode, BoxError> {
 
 /// Runs [`restored::end`] and tells the operator what is left to check.
 async fn restored() -> Result<(), BoxError> {
-    let Accounts { db, .. } = Accounts::open(Output::Stderr).await?;
+    let config = AppConfig::parse(&Env::load())?;
+    let db = bootstrap::open_database(&config, Output::Stderr).await?;
     let report = restored::end(&db, jiff::Timestamp::now()).await;
     db.close().await;
     let report = report?;

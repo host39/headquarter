@@ -41,6 +41,8 @@ The step-by-step wiring lives in rsauth's [integration guide](https://github.com
 
 Headquarter adopted RSAuth in #24: password sign-in only, the router under `/api`, and the template's `auth` middleware, `TokenVerifier` port, its two adapters, and `AUTH_DISABLED` removed. RSAuth's three roles plus signed-out guests are the four access levels of [ADR-010](./010-consent-and-permission-model.md) (`headquarter_core::Level`); `headquarter_middleware::guard` picks the RSAuth guard for a level and the `Identity` extractor gives handlers a `Caller`. Devices never use RSAuth sessions ([ADR-009](./009-device-enrollment-identity-and-trust.md)).
 
+Password sign-in remains the default. Operators can enable [account mail](../env.md#account-mail) for email sign-in and password recovery. Headquarter installs RSAuth's SMTP mailer and serves the two portal landing pages. RSAuth owns address confirmation, mail challenges, credential enrollment, session revocation and the second sign-in step. New accounts still follow the hub's registration policy.
+
 RSAuth mounts its vault routes. Headquarter stores no device-encrypted application data and supplies no vault UI. RSAuth uses a server key for account display names. [The operator guide](../deployment-container.md#replace-the-rsauth-encryption-key) covers changing this key and resealing existing data.
 
 ## Consequences

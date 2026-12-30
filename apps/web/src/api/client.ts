@@ -12,6 +12,7 @@ type RequestOptions = {
   /** Sent as JSON. */
   json?: unknown;
   signal?: AbortSignal;
+  anonymous?: boolean;
 };
 
 export class ApiError extends Error {
@@ -19,7 +20,8 @@ export class ApiError extends Error {
     message: string,
     readonly status: number,
     readonly code?: string,
-    readonly requestId?: string
+    readonly requestId?: string,
+    readonly retryAfter?: number
   ) {
     super(message);
     this.name = "ApiError";
@@ -28,7 +30,11 @@ export class ApiError extends Error {
 
 /** What to tell the person about a failure. */
 export function describe(error: unknown): string {
-  if (error instanceof ApiError) return error.message;
+  if (error instanceof ApiError) {
+    return error.status === 429 && error.retryAfter !== undefined
+      ? `${error.message} Try again in ${error.retryAfter} seconds.`
+      : error.message;
+  }
   // `fetch` throws a `TypeError` when no answer comes.
   if (error instanceof TypeError) return "Headquarter cannot be reached.";
   return error instanceof Error ? error.message : "Something went wrong.";
@@ -46,13 +52,15 @@ async function readError(response: Response): Promise<ApiError> {
   const requestId = response.headers.get(REQUEST_ID_HEADER) ?? undefined;
   const parsed = errorResponseSchema.safeParse(await response.json().catch(() => undefined));
   const message = parsed.success ? parsed.data.error : withoutAnswer(response.status);
-  return new ApiError(message, response.status, parsed.data?.code, requestId);
+  const retry = response.headers.get("Retry-After");
+  const retryAfter = retry !== null && /^\d+$/.test(retry) ? Number(retry) : undefined;
+  return new ApiError(message, response.status, parsed.data?.code, requestId, retryAfter);
 }
 
 /** Sends a request and answers the raw response of a success. */
 export async function send(path: string, options: RequestOptions = {}): Promise<Response> {
   const headers = new Headers();
-  const token = getToken();
+  const token = options.anonymous ? null : getToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (options.json !== undefined) headers.set("Content-Type", "application/json");
   const response = await fetch(path, {
@@ -60,12 +68,14 @@ export async function send(path: string, options: RequestOptions = {}): Promise<
     headers,
     body: options.json === undefined ? undefined : JSON.stringify(options.json),
     signal: options.signal,
+    referrerPolicy: options.anonymous ? "no-referrer" : undefined,
+    redirect: options.anonymous ? "error" : undefined,
   });
   if (response.ok) return response;
 
   const error = await readError(response);
   // The session ended. A wrong password has a code of its own.
-  if (error.status === 401 && error.code === "UNAUTHORIZED" && token === getToken()) {
+  if (token && error.status === 401 && error.code === "UNAUTHORIZED" && token === getToken()) {
     setToken(null);
   }
   log("warn", "web.api.request.failed", {
