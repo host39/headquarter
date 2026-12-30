@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
+use headquarter_protocol::firewall_policy::{FirewallPolicyReply, FirewallPolicyResult};
 use headquarter_protocol::limits::MAX_RESULTS;
 use headquarter_protocol::{
     Action, Capabilities, CapabilityId, Command, CommandResult, DevicePolicy, DnsServers, Enroll,
@@ -11,7 +12,7 @@ use headquarter_protocol::{
     Update, Value, VersionMismatch,
 };
 use headquarter_protocol::{
-    FirewallStatus, FirewallStatusRead, FirewallStatusReply, FirewallStatusResult, LivePoll,
+    FirewallRead, FirewallStatus, FirewallStatusReply, FirewallStatusResult, LivePoll,
     LivePollAnswer,
 };
 use serde::Serialize;
@@ -141,16 +142,26 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         compatible,
         LivePoll {
             poll,
-            firewall_status: false
+            firewall_status: false,
+            firewall_policy: false,
         }
     );
     assert_eq!(round_trip(&compatible), old);
     let opted_in = round_trip(&LivePoll {
         poll,
         firewall_status: true,
+        firewall_policy: false,
     });
     assert_eq!(opted_in["firewall_status"], true);
     assert_eq!(serde_json::from_value::<Poll>(opted_in).unwrap(), poll);
+    let policy_only = round_trip(&LivePoll {
+        poll,
+        firewall_status: false,
+        firewall_policy: true,
+    });
+    assert_eq!(policy_only["firewall_policy"], true);
+    assert!(policy_only.get("firewall_status").is_none());
+    assert_eq!(serde_json::from_value::<Poll>(policy_only).unwrap(), poll);
 
     let answer = PollAnswer {
         state: State::Active,
@@ -170,13 +181,14 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
     assert_eq!(compatible.answer, answer);
     assert_eq!(compatible.firewall_status, None);
     assert_eq!(round_trip(&compatible), old);
-    let offer = FirewallStatusRead {
+    let offer = FirewallRead {
         nonce: Secret([7; 16]),
         budget_ms: 1000,
     };
     let extended = round_trip(&LivePollAnswer {
         answer: answer.clone(),
         firewall_status: Some(offer),
+        firewall_policy: None,
     });
     assert_eq!(
         extended["firewall_status"],
@@ -186,12 +198,47 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         serde_json::from_value::<PollAnswer>(extended).unwrap(),
         answer
     );
+    let policy_offer = round_trip(&LivePollAnswer {
+        answer: answer.clone(),
+        firewall_status: None,
+        firewall_policy: Some(offer),
+    });
+    assert!(policy_offer.get("firewall_status").is_none());
+    assert_eq!(policy_offer["firewall_policy"]["nonce"], json!(offer.nonce));
+    assert_eq!(
+        serde_json::from_value::<PollAnswer>(policy_offer).unwrap(),
+        answer
+    );
+}
+
+#[test]
+fn policy_callback_accepts_only_the_bounded_projection() {
+    let target = json!({"kind":"application", "id":"/usr/bin/example"});
+    let mut reply = json!({"nonce":Secret([7;16]),"sent":1,"result":{"state":"available","snapshot":{
+        "policy_version":2,"saved_policy_version":1,
+        "revisions":{"rules_revision":"r:1","status_revision":"s:1","inventory_revision":null},
+        "rules":[{"target":target,"saved_mode":"limit","effective_mode":null,"coverage":"inactive","pending":false}],
+        "workloads":[{"target":target,"display_name":"example","incarnation":null}]
+    }}});
+    let typed: FirewallPolicyReply = serde_json::from_value(reply.clone()).unwrap();
+    let FirewallPolicyResult::Available(snapshot) = typed.result else {
+        panic!("available policy");
+    };
+    assert!(snapshot.validate().is_ok());
+    let mut malformed = reply.clone();
+    malformed["result"]["snapshot"]["rules"][0]["sites"] = json!(["private.example"]);
+    assert!(serde_json::from_value::<FirewallPolicyReply>(malformed).is_err());
+    reply["result"]["snapshot"]["workloads"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("incarnation");
+    assert!(serde_json::from_value::<FirewallPolicyReply>(reply).is_err());
 }
 
 #[test]
 fn accepts_only_the_typed_firewall_status_projection() {
     let nonce = Secret([7; 16]);
-    let offer = FirewallStatusRead {
+    let offer = FirewallRead {
         nonce,
         budget_ms: 4_000,
     };
@@ -201,7 +248,7 @@ fn accepts_only_the_typed_firewall_status_projection() {
     );
     assert!(offer.validate().is_ok());
     assert!(
-        FirewallStatusRead {
+        FirewallRead {
             budget_ms: 0,
             ..offer
         }
