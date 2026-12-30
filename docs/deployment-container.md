@@ -2,7 +2,7 @@
 
 The hub is two containers: the [API image](../apps/api/Dockerfile) and PostgreSQL, started by [deploy/compose.yaml](../deploy/compose.yaml). That is the whole minimal hub: device state, metric history and charts live in PostgreSQL, so it runs on old or low-power machines ([ADR-011](./adr/011-metric-and-log-storage.md)). Device logs need a third container, VictoriaLogs, which a hub without room for it leaves out (see [Device Logs](#device-logs)).
 
-The API image runs a static Rust server as UID and GID `10001` in a `scratch` image that holds only `/server`, the built web app (`/web`) and a CA bundle. The same binary applies migrations (`server migrate`), cleans up after a restored backup (`server restored`), generates `AUTH_OPAQUE_SETUP` (`server opaque-setup`), imports agent releases (`server release <dir>`) and runs the operator's account commands (`server admin`, `server session`). A reverse proxy on the host terminates HTTPS for the administration API; agents connect to the hub's own TLS listener.
+The API image runs a static Rust server as UID and GID `10001` in a `scratch` image that holds only `/server`, the built web app (`/web`) and a CA bundle. The same binary applies migrations (`server migrate`), cleans up after a restored backup (`server restored`), generates `AUTH_OPAQUE_KEY` (`server opaque-setup`), imports agent releases (`server release <dir>`) and runs the operator's account commands (`server admin`, `server session`). A reverse proxy on the host terminates HTTPS for the administration API; agents connect to the hub's own TLS listener.
 
 ## Requirements
 
@@ -18,7 +18,9 @@ docker save headquarter-api | ssh hub docker load
 
 ## First Run
 
-From the checkout on the hub, create the environment file. `setup.sh` copies [deploy/env.sample](../deploy/env.sample) to `deploy/.env` (mode `0600`), builds the image and fills every empty secret: the database password, `AUTH_OPAQUE_SETUP`, `AUTH_ENCRYPTION_KEY`, `AUTH_SETUP_TOKEN` and the log store's password. Running it again keeps every value that is set.
+From the checkout on the hub, create the environment file. `setup.sh` copies [deploy/env.sample](../deploy/env.sample) to `deploy/.env` (mode `0600`), builds the image and fills every empty secret: the database password, `AUTH_OPAQUE_KEY`, `AUTH_ENCRYPTION_KEY`, `AUTH_SETUP_TOKEN` and the log store's password. Running it again keeps every value that is set.
+
+For existing installations, rename `AUTH_OPAQUE_SETUP` and `AUTH_OPAQUE_SETUP_PREVIOUS` to `AUTH_OPAQUE_KEY` and `AUTH_OPAQUE_KEY_PREVIOUS` before running setup or starting the new hub. Keep the existing secret values. This RSAuth revision changes the baseline schema and cannot migrate a database initialized with the earlier baseline. The upgrade was verified on a fresh test database. Preserve existing database and secret backups before planning an upgrade of a persistent installation.
 
 ```bash
 cd deploy
@@ -38,7 +40,7 @@ Startup applies the migrations, then creates the device listener key in the `dat
 
 Open the hub in a browser and create the first administrator with `AUTH_SETUP_TOKEN` from `.env`. The compose file publishes it on `127.0.0.1` only, so set up the [reverse proxy](#reverse-proxy) first, or use a tunnel such as `ssh -L 3000:127.0.0.1:3000 hub` and open <http://localhost:3000>. Signing in works only at the address in `AUTH_PUBLIC_URL`. Devices are enrolled and approved under Devices.
 
-The API calls on this page need a session token, which the server binary prints. `admin` registers the first administrator with `AUTH_SETUP_TOKEN` from `.env`, and `session` signs an existing account in. Both read the password from standard input. Passwords need at least 12 characters.
+The API calls on this page need a session token, which the server binary prints. `admin` registers the first administrator with `AUTH_SETUP_TOKEN` from `.env`, and `session` signs an existing account in. Both read the password from standard input. New passwords need at least 15 characters by default. `AUTH_PASSWORD_MIN_LENGTH` sets the minimum.
 
 ```bash
 read -rsp 'Password: ' password; echo
@@ -186,7 +188,7 @@ chmod 600 ~/headquarter-private/*
 
 The files hold every secret of the hub, so they stay in a folder only you can open, outside the checkout. The `umask` is for these commands alone: set for the whole shell, it would make files from a later `git pull` unreadable for the containers.
 
-One dump covers device state, metric history and the audit log, so they restore together. Add `--exclude-table-data='telemetry_samples*'` to leave out the raw samples of the last 48 hours; the hourly history stays. During a key rotation, also copy `/data/device-key.der.next`. `.env` holds `AUTH_OPAQUE_SETUP` and `AUTH_ENCRYPTION_KEY`: without them no password works and display names cannot be read.
+One dump covers device state, metric history and the audit log, so they restore together. Add `--exclude-table-data='telemetry_samples*'` to leave out the raw samples of the last 48 hours; the hourly history stays. During a key rotation, also copy `/data/device-key.der.next`. `.env` holds `AUTH_OPAQUE_KEY` and `AUTH_ENCRYPTION_KEY`: without them no password works and display names cannot be read.
 
 Data the hub deletes, such as history a device owner stops sharing, stays in older backups until they age out, so keep backups for 30 days or less. The hub does not promise secure erasure (ADR-011). The `logs` volume is left out of backups: device logs are short-lived by design.
 

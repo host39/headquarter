@@ -52,7 +52,8 @@ pub async fn password(
     let secret = Zeroizing::new(password.to_owned());
     let finished = stretch(move || login.finish(&secret, &response)).await?;
     // Made for this hub (rsauth ADR-027), so that no other server can pass the sign-in on.
-    let proof = bind_to_server(server.hub(), &encode(&finished.session_key));
+    let proof = bind_to_server(server.hub(), &encode(&finished.session_key))
+        .map_err(|_| McpError::Refused("The hub address is not a valid sign-in origin.".into()))?;
     let body = json!({
         "login": state,
         "credentialFinalization": encode(&finished.finalization),

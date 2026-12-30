@@ -108,7 +108,8 @@ pub async fn register_first(
 ) -> Result<String, BoxError> {
     let opaque = auth.opaque().ok_or("api.auth.password.disabled")?;
     let client = ClientInfo::new(None, CLIENT);
-    let (registration, request) = Registration::start(password)?;
+    let (registration, request) =
+        Registration::start(password, auth.config().password_min_length())?;
     let step = opaque.register_start(username, &request).await?;
     let registered = registration.finish(password, &step.response)?;
     let signed = opaque
@@ -137,7 +138,7 @@ pub async fn sign_in(auth: &RsAuth, username: &str, password: &str) -> Result<St
             error => BoxError::from(error),
         })?;
     let server = auth.config().public_url();
-    let proof = bind_to_server(server, &encode(&logged.session_key));
+    let proof = bind_to_server(server, &encode(&logged.session_key))?;
     let signed = opaque
         .login_finish(step.token.expose(), &logged.finalization, &proof, &client)
         .await?
@@ -386,6 +387,7 @@ mod tests {
             .public_url(SERVER)
             .setup_token(SETUP_TOKEN)
             .opaque_setup(generate_setup())
+            .password_min_length(20)
             .build()
             .expect("test config");
         // The real OPAQUE server and hashes, for the real client.
@@ -399,6 +401,13 @@ mod tests {
             .expect("in-memory RSAuth");
         let app = app(&auth);
 
+        let short = register_first(&auth, "admin", "short passphrase", SETUP_TOKEN)
+            .await
+            .expect_err("configured minimum applies to the operator");
+        assert!(matches!(
+            short.downcast_ref::<ClientError>(),
+            Some(ClientError::Password(_))
+        ));
         register_first(&auth, "admin", PASSWORD, "not-the-setup-token")
             .await
             .expect_err("a wrong setup token");

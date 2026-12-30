@@ -78,7 +78,7 @@ impl Accounts {
         // Checks the `auth` schema; logs a one-time setup token while no administrator exists
         // and `AUTH_SETUP_TOKEN` is unset.
         let auth = RsAuth::builder()
-            .pool(db.clone())
+            .pool(headquarter_database::create_auth_pool(&config.db))
             .config(auth_config)
             .build()
             .await?;

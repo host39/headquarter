@@ -11,7 +11,7 @@ use std::path::Path;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::header::{
-    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderValue, Method};
 use axum::response::{IntoResponse, Response};
@@ -58,6 +58,9 @@ pub async fn serve(mut files: ServeDir<ServeFile>, request: Request) -> Response
                 .is_some_and(|value| value.starts_with("text/html"));
             headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
             headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            if html {
+                headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+            }
             // Every other name stays the same in the next release: `index.html`, the service worker.
             let cache = if hashed && found && !html {
                 IMMUTABLE
@@ -148,12 +151,15 @@ mod tests {
             "/",
             "/devices/0196f6a4-7c1e-7d2a-9b3c-4d5e6f708192",
             "/settings/account",
+            "/recover-password",
+            "/sign-in/email",
         ] {
             let (status, headers, body) = text(app.clone(), Method::GET, uri).await;
             assert_eq!(status, StatusCode::OK, "{uri}");
             assert_eq!(body, INDEX, "{uri}");
             assert_eq!(headers[CONTENT_SECURITY_POLICY], CSP);
             assert_eq!(headers[X_CONTENT_TYPE_OPTIONS], "nosniff");
+            assert_eq!(headers[REFERRER_POLICY], "no-referrer");
             assert_eq!(headers[CACHE_CONTROL], "no-cache");
         }
         let (status, _, body) = text(app, Method::HEAD, "/apps").await;

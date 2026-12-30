@@ -1,5 +1,5 @@
 //! HTTP server (the administration API and the device listener), one-shot migration command, the
-//! generator of `AUTH_OPAQUE_SETUP`, the import of agent releases, and the operator's account
+//! generator of `AUTH_OPAQUE_KEY`, the import of agent releases, and the operator's account
 //! commands, which register the first administrator or sign in and print a session token.
 
 use std::io::{self, Write};
@@ -22,7 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
-/// Time the pool has to close, after `Limits::shutdown` and still before `docker stop` kills the process.
+/// Time to drain account mail and close the application pool, after `Limits::shutdown`.
 const CLOSE: Duration = Duration::from_secs(1);
 
 /// Time the server has to answer its health check.
@@ -240,7 +240,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         "api.server.listening"
     );
 
-    let cleanup = tokio::spawn(purge(auth, devices, runs.clone()));
+    let cleanup = tokio::spawn(purge(auth.clone(), devices, runs.clone()));
     let jobs = tokio::spawn(bootstrap::telemetry(telemetry, runs.clone()));
     let expiry = tokio::spawn(bootstrap::commands(commands, runs.clone()));
     let storage = tokio::spawn(bootstrap::logs(logs, catalog.clone(), runs.clone()));
@@ -261,7 +261,8 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     served?;
 
     // Closing waits for every connection in use, and a dropped request may still hold one.
-    if tokio::time::timeout(CLOSE, db.close()).await.is_err() {
+    let (_, pool) = tokio::join!(auth.drain(CLOSE), tokio::time::timeout(CLOSE, db.close()));
+    if pool.is_err() {
         tracing::warn!("api.server.pool.busy");
     }
     tracing::info!("api.server.stopped");

@@ -1,6 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { describe } from "@web/api/client";
-import { changeName, changePassword, endSession, fetchSessions } from "@web/auth/account";
+import {
+  changeName,
+  changePassword,
+  endSession,
+  fetchSessions,
+  fetchSetup,
+} from "@web/auth/account";
 import { ROLES, useUser } from "@web/auth/session";
 import { Button } from "@web/components/Button/Button";
 import { Card, Fact } from "@web/components/Card/Card";
@@ -123,25 +129,34 @@ const PasswordDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
   const user = useUser();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
-  const save = useChange(() => changePassword(user.username, current, next), ["sessions"], {
-    quiet: true,
-  });
+  const setup = useQuery({ queryKey: ["setup"], queryFn: fetchSetup });
+  const minLength = setup.data?.passwordMinLength;
+  const save = useChange(
+    (minimum: number) => changePassword(user.username, current, next, minimum),
+    ["sessions"],
+    { quiet: true }
+  );
   return (
     <Dialog
       title="Change Password"
       onClose={onClose}
-      onSubmit={() =>
-        save.mutate(undefined, {
+      onSubmit={() => {
+        if (minLength === undefined) return;
+        save.mutate(minLength, {
           onSuccess: () => {
             notify("Password Changed");
             onClose();
           },
-        })
-      }
+        });
+      }}
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" disabled={save.isPending}>
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={save.isPending || minLength === undefined}
+          >
             Change Password
           </Button>
         </>
@@ -157,15 +172,22 @@ const PasswordDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
           onChange={(event) => setCurrent(event.currentTarget.value)}
         />
         <Field
-          label="New Password (12 Characters Or More)"
+          label={
+            minLength === undefined
+              ? "New Password"
+              : `New Password (${minLength} Characters Or More)`
+          }
           type="password"
           autoComplete="new-password"
-          minLength={12}
+          minLength={minLength}
           required
           value={next}
           onChange={(event) => setNext(event.currentTarget.value)}
         />
-        <Problem text={save.error && describe(save.error)} />
+        <Problem
+          text={(setup.error && describe(setup.error)) || (save.error && describe(save.error))}
+        />
+        {setup.isError && <Button onClick={() => void setup.refetch()}>Try Again</Button>}
       </div>
     </Dialog>
   );
