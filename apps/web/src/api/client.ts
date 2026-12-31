@@ -13,6 +13,8 @@ type RequestOptions = {
   json?: unknown;
   signal?: AbortSignal;
   anonymous?: boolean;
+  /** A fresh session to check before it is stored in this browser. */
+  session?: string;
 };
 
 export class ApiError extends Error {
@@ -60,7 +62,7 @@ async function readError(response: Response): Promise<ApiError> {
 /** Sends a request and answers the raw response of a success. */
 export async function send(path: string, options: RequestOptions = {}): Promise<Response> {
   const headers = new Headers();
-  const token = options.anonymous ? null : getToken();
+  const token = options.anonymous ? null : (options.session ?? getToken());
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (options.json !== undefined) headers.set("Content-Type", "application/json");
   const response = await fetch(path, {

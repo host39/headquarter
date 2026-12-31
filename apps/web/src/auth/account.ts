@@ -1,20 +1,27 @@
 // Sign-in with rsauth. Passwords go through OPAQUE, so the server never sees one.
 
 import {
+  type AccessTokenChoice,
   authRoutes,
   bindToServer,
   enrollmentBodySchema,
   enrollPassword,
+  type MfaChallengeResponse,
   mfaChallengeBodySchema,
+  mfaVerifyRequestSchema,
   newPasswordSchema,
   opaqueEnrollStartBodySchema,
   opaqueLoginStartBodySchema,
   opaquePasswordStartBodySchema,
   opaqueRegisterStartBodySchema,
   passwordSetBodySchema,
+  type SignInResponse,
   sessionListBodySchema,
   setupStatusBodySchema,
   signInBodySchema,
+  totpBeginRequestSchema,
+  totpConfirmRequestSchema,
+  totpSetupBodySchema,
   type UserRole,
   userBodySchema,
   userListBodySchema,
@@ -27,7 +34,9 @@ const post = (json: unknown) => ({ method: "POST" as const, json });
 const route = (path: string) => `/api${path}`;
 
 /** A sign-in that still needs a code from an authenticator app, or a recovery code. */
-export type Challenge = { challenge: string };
+export type Challenge = MfaChallengeResponse & {
+  finish: (session: SignInResponse) => Promise<void>;
+};
 
 export async function fetchSetup() {
   return (await apiFetch(route(authRoutes.setup), setupStatusBodySchema)).data;
@@ -83,33 +92,65 @@ export async function confirmPassword(username: string, password: string): Promi
 }
 
 export async function signIn(username: string, password: string): Promise<Challenge | null> {
-  const response = await send(
-    route(authRoutes.opaqueLoginFinish),
-    post(await passwordProof(username, password))
-  );
+  const response = await send(route(authRoutes.opaqueLoginFinish), {
+    ...post(await passwordProof(username, password)),
+    anonymous: true,
+  });
   const body: unknown = await response.json();
   if (response.status === 202) {
     const { data } = mfaChallengeBodySchema.parse(body);
     keepDeviceToken(username, data.device);
-    if (data.status !== "mfa_required") {
-      throw new Error("This account must set up two-factor sign-in, which this app cannot do yet.");
-    }
-    return { challenge: data.challenge };
+    return {
+      ...data,
+      finish: (session) =>
+        finishPasswordSignIn({ ...session, rekey: data.rekey ?? session.rekey }, password),
+    };
   }
   const { data } = signInBodySchema.parse(body);
   keepDeviceToken(username, data.device);
+  await finishPasswordSignIn(data, password);
+  return null;
+}
+
+async function finishPasswordSignIn(data: SignInResponse, password: string) {
   setToken(data.token);
   // The server's sign-in secret was replaced: the same password is registered again under the
   // new one. Signing in worked either way.
   if (data.rekey) {
     await rekey(data.rekey, password).catch(() => log("warn", "web.auth.rekey.failed"));
   }
-  return null;
 }
 
-export async function verifyCode(challenge: string, code: string): Promise<void> {
-  const options = post({ challenge, code });
-  setToken((await apiFetch(route(authRoutes.mfaVerify), signInBodySchema, options)).data.token);
+export async function verifyCode(step: Challenge, code: string): Promise<void> {
+  const json = mfaVerifyRequestSchema.parse({ challenge: step.challenge, code });
+  const { data } = await apiFetch(route(authRoutes.mfaVerify), signInBodySchema, {
+    ...post(json),
+    anonymous: true,
+  });
+  await step.finish(data);
+}
+
+export async function beginSignInTotp(challenge: string) {
+  const json = totpBeginRequestSchema.parse({ challenge });
+  return (
+    await apiFetch(route(authRoutes.totpBegin), totpSetupBodySchema, {
+      ...post(json),
+      anonymous: true,
+    })
+  ).data;
+}
+
+export async function confirmSignInTotp(
+  step: Challenge,
+  code: string,
+  accessTokens?: AccessTokenChoice
+): Promise<void> {
+  const json = totpConfirmRequestSchema.parse({ challenge: step.challenge, code, accessTokens });
+  const { data } = await apiFetch(route(authRoutes.totpConfirm), signInBodySchema, {
+    ...post(json),
+    anonymous: true,
+  });
+  await step.finish(data);
 }
 
 async function rekey(grant: string, password: string): Promise<void> {
@@ -146,7 +187,7 @@ export async function register({
   password,
   passwordMinLength,
   setupToken,
-}: NewAccount): Promise<void> {
+}: NewAccount): Promise<Challenge | null> {
   checkPassword(password, passwordMinLength);
   const opaque = await loadOpaque();
   const { clientRegistrationState, registrationRequest } = opaque.client.startRegistration({
@@ -173,7 +214,19 @@ export async function register({
     signInBodySchema,
     post(finish)
   );
-  setToken(signedIn.data.token);
+  const session = signedIn.data.token;
+  try {
+    const { data } = await apiFetch(route(authRoutes.me), userBodySchema, { session });
+    if (!data.mfa?.required || data.mfa.factors.length) {
+      setToken(session);
+      return null;
+    }
+    await send(route(authRoutes.logout), { method: "POST", session });
+    return await signIn(username, password);
+  } catch {
+    await send(route(authRoutes.logout), { method: "POST", session }).catch(() => undefined);
+    throw new Error("Your account was created. Sign in to finish setup.");
+  }
 }
 
 /** Sets the password of an invited account, or of one that was reset. Answers its name. */
@@ -206,6 +259,8 @@ export async function changePassword(
   minLength: number
 ) {
   checkPassword(newPassword, minLength);
+  const session = getToken();
+  if (!session) throw new Error("Sign in to change your password.");
   const opaque = await loadOpaque();
   const { clientLoginState, startLoginRequest } = opaque.client.startLogin({ password });
   const { clientRegistrationState, registrationRequest } = opaque.client.startRegistration({
@@ -214,11 +269,14 @@ export async function changePassword(
   const { data } = await apiFetch(
     route(authRoutes.opaquePasswordStart),
     opaquePasswordStartBodySchema,
-    post({
-      credentialRequest: startLoginRequest,
-      registrationRequest,
-      device: deviceToken(username),
-    })
+    {
+      ...post({
+        credentialRequest: startLoginRequest,
+        registrationRequest,
+        device: deviceToken(username),
+      }),
+      session,
+    }
   );
   const loginResponse = data.credentialResponse;
   const login = opaque.client.finishLogin({ clientLoginState, loginResponse, password });
@@ -234,8 +292,12 @@ export async function changePassword(
     serverProof: await proveHere(login.sessionKey),
     registrationRecord,
   };
+  if (getToken() !== session) throw new Error("Your sign-in changed. Please try again.");
   return (
-    await apiFetch(route(authRoutes.opaquePasswordFinish), passwordSetBodySchema, post(finish))
+    await apiFetch(route(authRoutes.opaquePasswordFinish), passwordSetBodySchema, {
+      ...post(finish),
+      session,
+    })
   ).data;
 }
 

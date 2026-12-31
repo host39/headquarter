@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { describe } from "@web/api/client";
-import { fetchSetup, register, signIn, verifyCode } from "@web/auth/account";
+import { type Challenge, fetchSetup, register, signIn } from "@web/auth/account";
+import { SecondStep } from "@web/auth/SecondStep";
 import { useToken } from "@web/auth/session";
 import { Button, ButtonLink } from "@web/components/Button/Button";
 import { Field } from "@web/components/Form/Controls";
@@ -24,7 +25,7 @@ const Username: FC = () => (
 );
 
 const SignInForm: FC<{
-  onChallenge: (challenge: string) => void;
+  onChallenge: (challenge: Challenge) => void;
   administratorPasswordEnrollment: boolean;
 }> = ({ onChallenge, administratorPasswordEnrollment }) => {
   const { busy, problem, run } = useAsync();
@@ -32,7 +33,7 @@ const SignInForm: FC<{
     const value = formValues(event);
     void run(async () => {
       const step = await signIn(value("username"), value("password"));
-      if (step) onChallenge(step.challenge);
+      if (step) onChallenge(step);
     });
   };
   return (
@@ -55,43 +56,30 @@ const SignInForm: FC<{
   );
 };
 
-export const CodeForm: FC<{ challenge: string }> = ({ challenge }) => {
-  const { busy, problem, run } = useAsync();
-  const onSubmit = (event: FormEvent<HTMLFormElement>) => {
-    const value = formValues(event);
-    void run(() => verifyCode(challenge, value("code")));
-  };
-  return (
-    <form className="flex flex-col gap-4" onSubmit={onSubmit}>
-      <Field
-        label="Authenticator Or Recovery Code"
-        name="code"
-        autoComplete="one-time-code"
-        required
-      />
-      <Submit busy={busy}>Continue</Submit>
-      <Problem text={problem} />
-    </form>
-  );
-};
-
 /** `first` creates the administrator, who needs the token from the server's log. */
-const RegisterForm: FC<{ first: boolean; passwordMinLength: number }> = ({
-  first,
-  passwordMinLength,
-}) => {
+const RegisterForm: FC<{
+  first: boolean;
+  passwordMinLength: number;
+  onChallenge: (challenge: Challenge) => void;
+  onCreated: () => void;
+}> = ({ first, passwordMinLength, onChallenge, onCreated }) => {
   const { busy, problem, run } = useAsync();
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     const value = formValues(event);
-    void run(() =>
-      register({
-        username: value("username"),
-        displayName: value("displayName"),
-        password: value("password"),
-        passwordMinLength,
-        setupToken: first ? value("setupToken") : undefined,
-      })
-    );
+    void run(async () => {
+      try {
+        const challenge = await register({
+          username: value("username"),
+          displayName: value("displayName"),
+          password: value("password"),
+          passwordMinLength,
+          setupToken: first ? value("setupToken") : undefined,
+        });
+        if (challenge) onChallenge(challenge);
+      } finally {
+        onCreated();
+      }
+    });
   };
   return (
     <form className="flex flex-col gap-4" onSubmit={onSubmit}>
@@ -116,7 +104,7 @@ const SignInPage: FC = () => {
   const token = useToken();
   const { state } = useLocation();
   const setup = useQuery({ queryKey: ["setup"], queryFn: fetchSetup });
-  const [challenge, setChallenge] = useState<string>();
+  const [challenge, setChallenge] = useState<Challenge>();
   const [joining, setJoining] = useState(false);
 
   if (token) return <Navigate to={state?.from ?? path.home} replace />;
@@ -131,24 +119,42 @@ const SignInPage: FC = () => {
       </AuthCard>
     );
   }
+  const onCreated = () => {
+    void setup.refetch();
+  };
+  if (challenge) {
+    return (
+      <SecondStep
+        step={challenge}
+        accessTokenChoice={setup.data.accessTokenChoice}
+        back={() => {
+          setChallenge(undefined);
+          setJoining(false);
+        }}
+      />
+    );
+  }
   if (setup.data.needsSetup) {
     return (
       <AuthCard title="Create The Administrator">
-        <RegisterForm first passwordMinLength={setup.data.passwordMinLength} />
-      </AuthCard>
-    );
-  }
-  if (challenge) {
-    return (
-      <AuthCard title="Second Step">
-        <CodeForm challenge={challenge} />
+        <RegisterForm
+          first
+          passwordMinLength={setup.data.passwordMinLength}
+          onChallenge={setChallenge}
+          onCreated={onCreated}
+        />
       </AuthCard>
     );
   }
   return (
     <AuthCard title={joining ? "Create Account" : "Sign In"}>
       {joining ? (
-        <RegisterForm first={false} passwordMinLength={setup.data.passwordMinLength} />
+        <RegisterForm
+          first={false}
+          passwordMinLength={setup.data.passwordMinLength}
+          onChallenge={setChallenge}
+          onCreated={onCreated}
+        />
       ) : (
         <SignInForm
           onChallenge={setChallenge}

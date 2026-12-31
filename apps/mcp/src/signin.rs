@@ -12,8 +12,15 @@ use rsauth::opaque::{ClientError, Login};
 use serde_json::json;
 use zeroize::Zeroizing;
 
+use crate::client::Answer;
 use crate::client::{Caller, Server};
 use crate::error::{McpError, McpResult};
+
+pub enum PasswordStep {
+    Session(Zeroizing<String>),
+    Code(Zeroizing<String>),
+    Portal,
+}
 
 /// Signs in with `username` and `password` and returns the session token. `agent` is the user
 /// agent the account's session list shows for the new session.
@@ -24,6 +31,19 @@ pub async fn password(
     agent: &str,
     visitor: Option<IpAddr>,
 ) -> McpResult<Zeroizing<String>> {
+    match password_step(server, username, password, agent, visitor).await? {
+        PasswordStep::Session(token) => Ok(token),
+        _ => Err(McpError::SecondStep),
+    }
+}
+
+pub async fn password_step(
+    server: &Server,
+    username: &str,
+    password: &str,
+    agent: &str,
+    visitor: Option<IpAddr>,
+) -> McpResult<PasswordStep> {
     let secret = Zeroizing::new(password.to_owned());
     let (login, request) = stretch(move || Login::start(&secret)).await?;
     let body = json!({ "username": username, "credentialRequest": encode(&request) });
@@ -70,7 +90,19 @@ pub async fn password(
         )
         .await?;
     if answer.status == 202 {
-        return Err(McpError::SecondStep);
+        let step = &answer.body["data"];
+        let supports_code = step["factors"].as_array().is_some_and(|factors| {
+            factors
+                .iter()
+                .any(|factor| matches!(factor.as_str(), Some("totp" | "recovery_code")))
+        });
+        if step["status"].as_str() == Some("mfa_required") && supports_code {
+            let challenge = step["challenge"].as_str().ok_or_else(|| {
+                McpError::Refused("the second sign-in step has no challenge".into())
+            })?;
+            return Ok(PasswordStep::Code(Zeroizing::new(challenge.to_owned())));
+        }
+        return Ok(PasswordStep::Portal);
     }
     if !answer.ok() {
         return Err(match answer.error() {
@@ -78,6 +110,42 @@ pub async fn password(
             other => other,
         });
     }
+    session(&answer).map(PasswordStep::Session)
+}
+
+pub async fn verify_code(
+    server: &Server,
+    challenge: &str,
+    code: &str,
+    agent: &str,
+) -> McpResult<Zeroizing<String>> {
+    let body = json!({ "challenge": challenge, "code": code.trim() });
+    let answer = server
+        .send_as(
+            Method::POST,
+            "api/auth/mfa/verify",
+            &[],
+            None,
+            Some(&body),
+            Caller {
+                agent,
+                visitor: None,
+            },
+        )
+        .await?;
+    if answer.status == 401 {
+        return Err(McpError::Usage(
+            "The sign-in code could not be verified. Run `headquarter-mcp login` to try again."
+                .into(),
+        ));
+    }
+    if !answer.ok() {
+        return Err(answer.error());
+    }
+    session(&answer)
+}
+
+fn session(answer: &Answer) -> McpResult<Zeroizing<String>> {
     answer.body["data"]["token"]
         .as_str()
         .map(|token| Zeroizing::new(token.to_owned()))

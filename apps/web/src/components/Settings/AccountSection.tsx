@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { describe } from "@web/api/client";
+import { ApiError, describe } from "@web/api/client";
 import {
   changeName,
   changePassword,
@@ -7,13 +7,16 @@ import {
   fetchSessions,
   fetchSetup,
 } from "@web/auth/account";
-import { ROLES, useUser } from "@web/auth/session";
+import { stepUp } from "@web/auth/mfa";
+import { ROLES, useToken, useUser } from "@web/auth/session";
+import { getToken } from "@web/auth/token";
 import { Button } from "@web/components/Button/Button";
 import { Card, Fact } from "@web/components/Card/Card";
 import { Dialog } from "@web/components/Dialog/Dialog";
 import { Field } from "@web/components/Form/Controls";
 import { Problem } from "@web/components/Form/Problem";
 import { Pill } from "@web/components/Pill";
+import { AccountMfa } from "@web/components/Settings/AccountMfa";
 import { VerifiedEmail } from "@web/components/Settings/VerifiedEmail";
 import { notify } from "@web/components/Shell/Notices";
 import { Loaded } from "@web/components/Suspense/Loaded";
@@ -49,6 +52,7 @@ export const AccountSection: FC = () => {
         <Fact name="Role">{ROLES[user.role]}</Fact>
       </Card>
       <VerifiedEmail />
+      <AccountMfa />
       <Card title="Signed In On" padded className="max-w-2xl">
         <Loaded of={sessions}>
           <ul>
@@ -129,13 +133,28 @@ const NameDialog: FC<{ name: string; onClose: () => void }> = ({ name, onClose }
 
 const PasswordDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
   const user = useUser();
+  const activeSession = useToken();
+  const [session] = useState(activeSession);
+  const [factor, setFactor] = useState("");
+  const [needsFactor, setNeedsFactor] = useState(false);
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const setup = useQuery({ queryKey: ["setup"], queryFn: fetchSetup });
   const minLength = setup.data?.passwordMinLength;
   const save = useChange(
-    (minimum: number) => changePassword(user.username, current, next, minimum),
-    ["sessions"],
+    async (minimum: number) => {
+      if (!session || getToken() !== session)
+        throw new Error("Your sign-in changed. Reopen Account Settings.");
+      if (needsFactor) {
+        setFactor("");
+        await stepUp(factor);
+        if (getToken() !== session)
+          throw new Error("Your sign-in changed. Reopen Account Settings.");
+        setNeedsFactor(false);
+      }
+      return changePassword(user.username, current, next, minimum);
+    },
+    ["me", "sessions"],
     { quiet: true }
   );
   return (
@@ -145,6 +164,10 @@ const PasswordDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
       onSubmit={() => {
         if (minLength === undefined) return;
         save.mutate(minLength, {
+          onError: (error) => {
+            if (error instanceof ApiError && error.code === "STEP_UP_REQUIRED")
+              setNeedsFactor(true);
+          },
           onSuccess: ({ signInEmail }) => {
             notify(
               signInEmail
@@ -177,6 +200,15 @@ const PasswordDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
           value={current}
           onChange={(event) => setCurrent(event.currentTarget.value)}
         />
+        {needsFactor && (
+          <Field
+            label="Authenticator Or Recovery Code"
+            autoComplete="one-time-code"
+            value={factor}
+            required
+            onChange={(event) => setFactor(event.currentTarget.value)}
+          />
+        )}
         <Field
           label={
             minLength === undefined
