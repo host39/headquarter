@@ -56,6 +56,8 @@ To enable account mail, set `AUTH_METHODS=password,email` in `deploy/.env` and f
 
 People confirm a sign-in address in Settings under Account. The portal uses the bundled ALTCHA check for sign-in and recovery mail requests by default. The check talks only to the hub. A mailed link opens a confirmation page, where the person chooses whether to proceed.
 
+To enable two-factor sign-in, set `AUTH_MFA=true` and generate a separate `AUTH_MFA_KEY` using the command for `AUTH_ENCRYPTION_KEY`. When replacing it, keep the old key in `AUTH_MFA_KEY_PREVIOUS` until existing factors are resealed or re-enrolled. Accounts in `AUTH_MFA_REQUIRED_ROLES` set up an authenticator in the portal at sign-in. People can save single-use sign-in recovery codes in Account Settings. The `headquarter-mcp login` command prompts for an authenticator or recovery code on an enrolled account. Complete first enrollment in the portal.
+
 In **Account**, add an email address and confirm it with the mailed code. Confirmed addresses can use a mailed code or link to sign in and can recover a forgotten password. Recovery keeps the account's existing second factor. Account mail and alert email use separate SMTP settings. See the [RSAuth recovery contract](https://github.com/atb00ker/rsauth/blob/12f1797cb9300590af40ed2509aa66a38b1f2b4a/docs/account-recovery.md).
 
 ### The Hub's Own Agent
@@ -212,11 +214,11 @@ docker compose run --rm --no-deps -T api restored
 DEVICE_ADDRESS=127.0.0.1 docker compose up -d
 ```
 
-A dump brings back everything that was ended after it was made: a revoked device, a signed-out session, sharing that its owner switched off. Run `restored` before the server starts. It ends all sessions and access tokens, cancels waiting changes and unused enrollment tokens, removes invitation and password reset links (send new ones), and ends unfinished sign-ins and approval challenges. RSAuth retains existing passwords and registered second factors. Every agent fetches its settings anew. The command lists the devices with the time of their last Activity entry. The last command keeps the device port on the hub itself while you go through that list: revoke what should not be there and ask owners to check what they share. Check accounts, roles and passwords changed since the dump too. Then run `docker compose up -d` to open the port on `DEVICE_ADDRESS` again.
+A dump brings back everything that was ended after it was made: a revoked device, a signed-out session, sharing that its owner switched off. Run `restored` before the server starts. It ends all sessions and access tokens, cancels waiting changes and unused enrollment tokens, removes invitation and password reset links (send new ones), has every agent fetch its settings anew, and lists the devices with the time of their last Activity entry. The last command keeps the device port on the hub itself while you go through that list: revoke what should not be there and ask owners to check what they share. Check accounts, roles and passwords changed since the dump too. Then run `docker compose up -d` to open the port on `DEVICE_ADDRESS` again.
 
 ## Low-Power Hardware
 
-Idle on x86_64, the server used about 6 MiB of memory and PostgreSQL about 17 MiB (measured 2026-12-19 with the settings below; not yet measured on a Raspberry Pi). With the default pool sizes, the server keeps at most 8 database connections for requests, 4 for Headquarter and 4 for RSAuth. Leave the `logs` profile off on a small board; nothing else depends on it. On a board with 1 GB of memory, give PostgreSQL smaller buffers in a `deploy/compose.override.yaml`, which Compose reads next to the compose file:
+Idle on x86_64, the server used about 6 MiB of memory and PostgreSQL about 17 MiB (measured 2026-12-19 with the settings below; not yet measured on a Raspberry Pi). The server keeps at most 4 database connections. Leave the `logs` profile off on a small board; nothing else depends on it. On a board with 1 GB of memory, give PostgreSQL smaller buffers in a `deploy/compose.override.yaml`, which Compose reads next to the compose file:
 
 ```yaml
 services:

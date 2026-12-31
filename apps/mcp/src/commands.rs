@@ -15,7 +15,7 @@ use crate::signin;
 pub struct Login {
     pub server: String,
     pub username: Option<String>,
-    /// Paste a session token instead of a password (accounts that need a second sign-in step).
+    /// Paste an existing session token instead of signing in with a password.
     pub token: bool,
     /// The AI client may only read.
     pub read_only: bool,
@@ -55,7 +55,19 @@ pub async fn login(store: &Store, name: &str, options: Login) -> McpResult<()> {
             None => ask("Username: ")?,
         };
         let password = secret("Password: ")?;
-        signin::password(&server, &username, &password, AGENT, None).await?
+        let step = signin::password_step(&server, &username, &password, AGENT, None).await?;
+        drop(password);
+        match step {
+            signin::PasswordStep::Session(token) => token,
+            signin::PasswordStep::Code(challenge) => {
+                let code = secret("Authenticator or recovery code: ")?;
+                signin::verify_code(&server, &challenge, &code, AGENT).await?
+            }
+            signin::PasswordStep::Portal => return Err(McpError::Usage(
+                "Complete authenticator setup in the Headquarter portal, then sign in here again."
+                    .into(),
+            )),
+        }
     };
     let me = server
         .send(Method::GET, "api/auth/me", &[], Some(&token), None)
