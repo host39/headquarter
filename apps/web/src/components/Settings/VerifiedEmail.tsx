@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "@web/api/client";
 import { confirmPassword, fetchSetup, signOut } from "@web/auth/account";
 import { changeEmail, confirmEmail, removeEmail } from "@web/auth/email";
+import { stepUp } from "@web/auth/mfa";
 import { useToken, useUser } from "@web/auth/session";
 import { getToken } from "@web/auth/token";
 import { Button } from "@web/components/Button/Button";
@@ -81,6 +82,8 @@ const EmailDialog: FC<{
   const [sent, setSent] = useState(false);
   const [code, setCode] = useState("");
   const [reauth, setReauth] = useState(false);
+  const [needsFactor, setNeedsFactor] = useState(false);
+  const [factor, setFactor] = useState("");
   const [signInAgain, setSignInAgain] = useState(false);
   const [password, setPassword] = useState("");
   const removing = action === "remove";
@@ -92,7 +95,9 @@ const EmailDialog: FC<{
     if (!(error instanceof ApiError)) throw error;
     if (error.code === "REAUTH_REQUIRED" && passwordEnabled) {
       setReauth(true);
-    } else if (error.code === "REAUTH_REQUIRED" || error.code === "STEP_UP_REQUIRED") {
+    } else if (error.code === "STEP_UP_REQUIRED") {
+      setNeedsFactor(true);
+    } else if (error.code === "REAUTH_REQUIRED") {
       setSignInAgain(true);
     } else {
       throw error;
@@ -106,6 +111,12 @@ const EmailDialog: FC<{
 
   const apply = async (sendAgain: boolean) => {
     requireCurrentSession();
+    if (needsFactor) {
+      setFactor("");
+      await stepUp(factor);
+      setNeedsFactor(false);
+      requireCurrentSession();
+    }
     if (reauth) {
       setPassword("");
       await confirmPassword(user.username, password);
@@ -133,7 +144,7 @@ const EmailDialog: FC<{
     <Dialog
       title={title}
       onClose={close}
-      onSubmit={signInAgain ? undefined : () => submit(reauth && sent)}
+      onSubmit={signInAgain ? undefined : () => submit((reauth || needsFactor) && sent)}
       footer={
         <>
           <Button disabled={busy} onClick={close}>
@@ -145,7 +156,7 @@ const EmailDialog: FC<{
             </Button>
           ) : (
             <Button type="submit" variant={removing ? "danger" : "primary"} disabled={busy}>
-              {removing ? "Remove Email" : sent && !reauth ? "Verify Email" : "Send Code"}
+              {emailSubmitLabel(removing, sent, reauth || needsFactor)}
             </Button>
           )}
         </>
@@ -167,11 +178,20 @@ const EmailDialog: FC<{
                 email={email}
                 onEmail={setEmail}
                 replacing={Boolean(user.email)}
-                confirming={!reauth}
+                confirming={!reauth && !needsFactor}
                 code={code}
                 onCode={setCode}
                 onResend={() => submit(true)}
                 busy={busy}
+              />
+            )}
+            {needsFactor && (
+              <Field
+                label="Authenticator Or Recovery Code"
+                value={factor}
+                autoComplete="one-time-code"
+                required
+                onChange={(event) => setFactor(event.currentTarget.value)}
               />
             )}
             {reauth && (
@@ -194,6 +214,11 @@ const EmailDialog: FC<{
     </Dialog>
   );
 };
+
+function emailSubmitLabel(removing: boolean, sent: boolean, provingIdentity: boolean) {
+  if (removing) return "Remove Email";
+  return sent && !provingIdentity ? "Verify Email" : "Send Code";
+}
 
 const ChangeEmailFields: FC<{
   sent: boolean;

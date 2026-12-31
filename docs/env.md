@@ -103,6 +103,18 @@ People sign in through [RSAuth](https://github.com/atb00ker/rsauth) ([ADR-005](.
 | `AUTH_TRUSTED_PROXIES` | No | none | IPs or CIDRs of the reverse proxy, so per-IP sign-in limits see the real client address |
 | `AUTH_METHODS` | No | `password` | Use `password,email` to turn on email sign-in and password recovery together with the following settings |
 
+### Two-Factor Sign-In
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `AUTH_MFA` | No | `false` | Enable authenticator enrollment, second-step verification and recovery codes |
+| `AUTH_MFA_KEY` | With MFA | none | Separate 32-byte random key as unpadded base64url. Back it up outside the database |
+| `AUTH_MFA_KEY_PREVIOUS` | No | none | Previous MFA key while retained factors are still sealed under it |
+| `AUTH_MFA_ISSUER` | No | `RSAuth` | Name shown in authenticator apps |
+| `AUTH_MFA_REQUIRED_ROLES` | No | none | Comma-separated roles that must enroll an authenticator at sign-in, such as `administrator` |
+| `AUTH_MFA_ADMIN_RESET` | No | `false` | Enables the separately authorized RSAuth administrator reset route |
+| `AUTH_ACCESS_TOKENS_END_ON_FACTOR_CHANGE` | No | `true` | With `AUTH_ACCESS_TOKENS=true`, set to `false` to require an explicit choice when a factor changes. Otherwise leave unset |
+
 ### Account Mail
 
 Enable these settings together. A person with a confirmed address can sign in with a mailed code or link and can recover a forgotten password. Account mail uses `AUTH_SMTP_*`. Device alerts have separate `ALERTS_SMTP_*` settings.

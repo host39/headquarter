@@ -45,7 +45,7 @@ cargo build --release -p headquarter-mcp          # target/release/headquarter-m
 headquarter-mcp login --server https://hq.example.com
 ```
 
-`login` asks for the username and password and signs in over OPAQUE with RSAuth's Rust client, so the password never leaves the machine. Accounts whose sign-in needs a second step paste a session token with `--token` instead (for an operator on the hub, `server session <username>` prints one). It prints the client configuration:
+`login` asks for the username and password and signs in over OPAQUE with RSAuth's Rust client, so the password never leaves the machine. For an enrolled account, it then prompts for an authenticator or recovery code. Complete first authenticator enrollment in the Headquarter portal. To use an existing session token, choose `--token`. After sign-in, the command prints the client configuration:
 
 ```json
 { "mcpServers": { "headquarter": { "command": "/usr/local/bin/headquarter-mcp", "args": ["serve"] } } }
@@ -130,7 +130,7 @@ A grant ends, and its tokens stop working at once, when:
 - **`headquarter-mcp` restarts**: grants live in memory only, so people sign in again.
 - It is unused for 30 days, or the same account signs in an eleventh time (each account keeps its 10 most recently used grants, and the older sessions are signed out). One server holds at most 1,024 grants across everyone; past that, the page says it is full. A code that is never exchanged expires after 60 seconds and its session is signed out.
 
-Accounts whose sign-in needs a second step cannot use the page yet: it says so, and they use the [stdio](#setup) transport with `--token` on their own machine.
+For an account with two-factor sign-in, use the [stdio](#setup) transport and run `headquarter-mcp login` in a terminal on your own machine.
 
 ## Not Yet
 

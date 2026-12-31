@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { describe } from "@web/api/client";
-import { enroll, fetchSetup, signOut } from "@web/auth/account";
+import { type Challenge, enroll, fetchSetup, signOut } from "@web/auth/account";
 import { beginEmail, type MailProof, redeemRecovery, signInByEmail } from "@web/auth/email";
 import { type MailLinkKind, takeMailLink } from "@web/auth/mail-link";
+import { SecondStep } from "@web/auth/SecondStep";
 import { useToken } from "@web/auth/session";
 import { Button, ButtonLink } from "@web/components/Button/Button";
 import { Field } from "@web/components/Form/Controls";
@@ -12,7 +13,6 @@ import { AuthCard } from "@web/components/Shell/AuthCard";
 import { AppLoading } from "@web/components/Suspense/AppLoading";
 import { useAsync } from "@web/hooks/useAsync";
 import path from "@web/routes/path";
-import { CodeForm } from "@web/routes/sign-in/page";
 import { type FC, lazy, Suspense, useEffect, useState } from "react";
 import { Navigate } from "react-router-dom";
 
@@ -174,7 +174,7 @@ const MailSignInPage: FC<{ kind: MailLinkKind }> = ({ kind }) => {
   const { busy, problem, run } = useAsync();
   const [link, setLink] = useState<string>();
   const [recovery, setRecovery] = useState<Recovery>();
-  const [challenge, setChallenge] = useState<string>();
+  const [challenge, setChallenge] = useState<Challenge>();
 
   useEffect(() => {
     const secret = takeMailLink(kind);
@@ -223,12 +223,11 @@ const MailSignInPage: FC<{ kind: MailLinkKind }> = ({ kind }) => {
   }
   if (challenge)
     return (
-      <AuthCard title="Second Step">
-        <CodeForm challenge={challenge} />
-        <ButtonLink className="mt-4" to={path.signIn}>
-          Back To Sign In
-        </ButtonLink>
-      </AuthCard>
+      <SecondStep
+        step={challenge}
+        accessTokenChoice={setup.data.accessTokenChoice}
+        back={() => setChallenge(undefined)}
+      />
     );
 
   const verify = (proof: MailProof) =>
@@ -236,7 +235,7 @@ const MailSignInPage: FC<{ kind: MailLinkKind }> = ({ kind }) => {
       if (kind === "recovery") setRecovery(await redeemRecovery(proof));
       else {
         const step = await signInByEmail(proof);
-        if (step) setChallenge(step.challenge);
+        if (step) setChallenge(step);
       }
       setLink(undefined);
     });

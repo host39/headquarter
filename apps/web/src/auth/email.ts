@@ -104,10 +104,7 @@ export async function signInByEmail(proof: MailProof): Promise<Challenge | null>
   const body: unknown = await response.json();
   if (response.status === 202) {
     const { data } = mfaChallengeBodySchema.parse(body);
-    if (data.status !== "mfa_required") {
-      throw new Error("This account needs to enroll a second factor. Contact an administrator.");
-    }
-    return { challenge: data.challenge };
+    return { ...data, finish: async ({ token }) => setToken(token) };
   }
   setToken(signInBodySchema.parse(body).data.token);
   return null;

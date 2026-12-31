@@ -10,7 +10,7 @@ pub enum McpError {
     /// The API refused the session token.
     #[error("The Headquarter session expired or was revoked. Run `headquarter-mcp login` again.")]
     Expired,
-    /// The account needs a second sign-in step, which `login` does not offer.
+    /// The hosted MCP sign-in form cannot finish a second sign-in step.
     #[error(
         "This account needs a second sign-in step. Sign in elsewhere and run `headquarter-mcp login --token`."
     )]

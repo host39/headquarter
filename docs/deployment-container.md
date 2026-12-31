@@ -56,6 +56,8 @@ To enable account mail, set `AUTH_METHODS=password,email` in `deploy/.env` and f
 
 People confirm a sign-in address in Settings under Account. The portal uses the bundled ALTCHA check for sign-in and recovery mail requests by default. The check talks only to the hub. A mailed link opens a confirmation page, where the person chooses whether to proceed.
 
+To enable two-factor sign-in, set `AUTH_MFA=true` and generate a separate `AUTH_MFA_KEY` using the command for `AUTH_ENCRYPTION_KEY`. When replacing it, keep the old key in `AUTH_MFA_KEY_PREVIOUS` until existing factors are resealed or re-enrolled. Accounts in `AUTH_MFA_REQUIRED_ROLES` set up an authenticator in the portal at sign-in. People can save single-use sign-in recovery codes in Account Settings. The `headquarter-mcp login` command prompts for an authenticator or recovery code on an enrolled account. Complete first enrollment in the portal.
+
 In **Account**, add an email address and confirm it with the mailed code. Confirmed addresses can use a mailed code or link to sign in and can recover a forgotten password. Recovery keeps the account's existing second factor. Account mail and alert email use separate SMTP settings. See the [RSAuth recovery contract](https://github.com/atb00ker/rsauth/blob/6c0ee40/docs/account-recovery.md).
 
 ### The Hub's Own Agent

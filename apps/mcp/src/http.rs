@@ -570,7 +570,7 @@ async fn sign_in(
 fn readable(error: &McpError) -> String {
     match error {
         McpError::Usage(message) => message.clone(),
-        McpError::SecondStep => "This account needs a second sign-in step, which this sign-in page does not offer yet. Use headquarter-mcp on your own machine with a session token instead.".into(),
+        McpError::SecondStep => "This account needs a second sign-in step. Use headquarter-mcp login in a terminal on your own machine. If you have not set up an authenticator, do that in the Headquarter portal first.".into(),
         McpError::Server { status: 429, .. } => "Too many sign-in attempts. Wait a while and try again.".into(),
         other => {
             tracing::warn!(error = %other, "mcp.oauth.sign-in-failed");
