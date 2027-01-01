@@ -1,5 +1,4 @@
 import type { DeviceDto, TelemetryDto } from "@headquarter/contracts";
-import { useQuery } from "@tanstack/react-query";
 import { ApiError } from "@web/api/client";
 import { fetchDevice } from "@web/api/devices";
 import { isAdministrator, useUser } from "@web/auth/session";
@@ -26,6 +25,7 @@ import { Pill } from "@web/components/Pill";
 import { Loaded } from "@web/components/Suspense/Loaded";
 import { REFRESH_MS, useCommands, usePersonName, useReads, useTelemetry } from "@web/hooks/data";
 import { useCurrentInView } from "@web/hooks/useCurrentInView";
+import { useFetch } from "@web/hooks/useFetch";
 import { changeText, sentBy } from "@web/lib/activity";
 import { copy } from "@web/lib/copy";
 import { kindName, PLATFORMS } from "@web/lib/devices";
@@ -282,10 +282,10 @@ const DeviceScreen: FC<DeviceScreenProps> = ({ device, tab, tabs }) => {
 
 const DevicePage: FC = () => {
   const { id = "", tab = "" } = useParams();
-  const query = useQuery({
-    queryKey: ["devices", id, "device"],
-    queryFn: () => fetchDevice(id),
-    refetchInterval: REFRESH_MS,
+  const query = useFetch((signal) => fetchDevice(id, signal), {
+    key: [id],
+    topic: "devices",
+    pollMs: REFRESH_MS,
   });
   useRowKeys();
   const device = query.data;

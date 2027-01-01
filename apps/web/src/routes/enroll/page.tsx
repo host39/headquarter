@@ -1,4 +1,3 @@
-import { useQuery } from "@tanstack/react-query";
 import { describe } from "@web/api/client";
 import { enroll, fetchSetup } from "@web/auth/account";
 import { Button, ButtonLink } from "@web/components/Button/Button";
@@ -8,6 +7,7 @@ import { formValues } from "@web/components/Form/values";
 import { AuthCard } from "@web/components/Shell/AuthCard";
 import { AppLoading } from "@web/components/Suspense/AppLoading";
 import { useAsync } from "@web/hooks/useAsync";
+import { useFetch } from "@web/hooks/useFetch";
 import { useSecretLink } from "@web/hooks/useSecretLink";
 import path from "@web/routes/path";
 import { type FC, useState } from "react";
@@ -17,7 +17,7 @@ const EnrollPage: FC = () => {
   const secret = useSecretLink();
   const { busy, problem, run } = useAsync();
   const [saved, setSaved] = useState<Awaited<ReturnType<typeof enroll>>>();
-  const setup = useQuery({ queryKey: ["setup"], queryFn: fetchSetup });
+  const setup = useFetch(fetchSetup);
 
   if (saved !== undefined) {
     return (
@@ -45,17 +45,17 @@ const EnrollPage: FC = () => {
       </AuthCard>
     );
   }
-  if (setup.isPending) return <AppLoading />;
   if (setup.isError) {
     return (
       <AuthCard title="Choose A Password">
         <Problem text={describe(setup.error)} />
-        <Button className="mt-4" onClick={() => void setup.refetch()}>
+        <Button className="mt-4" onClick={() => void setup.reload()}>
           Try Again
         </Button>
       </AuthCard>
     );
   }
+  if (!setup.data) return <AppLoading />;
   const { passwordMinLength } = setup.data;
   return (
     <AuthCard title="Choose A Password">

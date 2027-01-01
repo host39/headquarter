@@ -4,8 +4,7 @@ import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
 import type { FC, ReactNode } from "react";
 
 type LoadedProps = {
-  /** A query of React Query. */
-  of: { isPending: boolean; error: unknown; data: unknown; refetch: () => unknown };
+  of: { isPending: boolean; error: unknown; data: unknown; reload: () => unknown };
   /** Shown in place of `children` when there is nothing. */
   empty?: ReactNode;
   children: ReactNode;
@@ -19,7 +18,7 @@ export const Loaded: FC<LoadedProps> = ({ of, empty, children }) => {
     return (
       <div role="alert" className="px-4 py-10 text-center text-muted">
         <p>{describe(of.error)}</p>
-        <Button className="mt-4" onClick={() => void of.refetch()}>
+        <Button className="mt-4" onClick={() => void of.reload()}>
           Try Again
         </Button>
       </div>

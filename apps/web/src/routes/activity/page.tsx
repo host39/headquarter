@@ -39,14 +39,15 @@ const ActivityPage: FC = () => {
     [action, actorId, deviceId, days]
   );
 
-  const save = useChange(async () => {
-    const entries = await fetchAllActivity(query);
+  const save = useChange(async (_input: undefined, signal) => {
+    const entries = await fetchAllActivity(query, signal);
     const rows = entries.map((entry) => {
       const { action: what, outcome, reason } = tell(entry, personName);
       const { person, device } = names(entry);
       return [entry.at, person, what, device, OUTCOMES[outcome], reason];
     });
     const heading = ["When", "Person", "Action", "Device", "Outcome", "Reason"];
+    signal.throwIfAborted();
     download(fileName("activity", "csv"), "text/csv", toCsv([heading, ...rows]));
   }, []);
 

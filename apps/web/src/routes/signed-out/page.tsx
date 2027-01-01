@@ -1,12 +1,12 @@
 import type { AppDto } from "@headquarter/contracts";
-import { useQuery } from "@tanstack/react-query";
-import { fetchAppConfiguration, fetchApps } from "@web/api/apps";
+import { fetchAppConfiguration, fetchPublicApps } from "@web/api/apps";
 import { AppGrid, AppTile } from "@web/components/App/AppTile";
 import { ButtonLink } from "@web/components/Button/Button";
 import { BackLink } from "@web/components/Layout/PageHeader";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { Logo } from "@web/components/Shell/Logo";
 import { Loaded } from "@web/components/Suspense/Loaded";
+import { useFetch } from "@web/hooks/useFetch";
 import path from "@web/routes/path";
 import type { FC } from "react";
 
@@ -24,7 +24,7 @@ const PublicApps: FC<{ apps: AppDto[] }> = ({ apps }) => (
         <h1 className="page-heading mb-5">Apps</h1>
         <AppGrid>
           {apps.map((app) => (
-            <AppTile key={app.key} app={app} />
+            <AppTile key={app.key} app={app} publicIcon />
           ))}
         </AppGrid>
       </main>
@@ -34,7 +34,7 @@ const PublicApps: FC<{ apps: AppDto[] }> = ({ apps }) => (
 
 /** What visitors see before they sign in. The hub only sends them the Public apps. */
 export const SignedOutPage: FC = () => {
-  const apps = useQuery({ queryKey: ["apps", "guest"], queryFn: fetchApps });
+  const apps = useFetch(fetchPublicApps);
   return (
     <>
       <PageTitle />
@@ -46,10 +46,7 @@ export const SignedOutPage: FC = () => {
 
 /** The same page for administrators, from the apps file. */
 export const SignedOutPreview: FC = () => {
-  const configuration = useQuery({
-    queryKey: ["apps", "configuration"],
-    queryFn: fetchAppConfiguration,
-  });
+  const configuration = useFetch(fetchAppConfiguration, { topic: "apps" });
   const apps = configuration.data?.apps.filter(({ details }) => details?.access === "public");
   return (
     <>

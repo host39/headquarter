@@ -1,5 +1,4 @@
 import type { AccessTokenChoice, PasskeyResponse } from "@rsauth/contracts";
-import type { UseQueryResult } from "@tanstack/react-query";
 import { ApiError, describe } from "@web/api/client";
 import { confirmPassword } from "@web/auth/account";
 import { requireMfaSession, stepUp } from "@web/auth/mfa";
@@ -13,6 +12,7 @@ import { Problem } from "@web/components/Form/Problem";
 import { FactorButtons, FactorCode, FactorImpact } from "@web/components/Settings/MfaFields";
 import { notify } from "@web/components/Shell/Notices";
 import { useAsync } from "@web/hooks/useAsync";
+import type { useFetch } from "@web/hooks/useFetch";
 import { type FC, useEffect, useRef, useState } from "react";
 
 type Operation =
@@ -24,7 +24,7 @@ type AccountPasskeysProps = {
   signIn: boolean;
   chooseTokens: boolean;
   canUseCode: boolean;
-  keys: UseQueryResult<PasskeyResponse[] | null>;
+  keys: ReturnType<typeof useFetch<PasskeyResponse[] | null>>;
   onSaved: () => void;
 };
 
@@ -48,7 +48,7 @@ export const AccountPasskeys: FC<AccountPasskeysProps> = ({
         {keys.isError ? (
           <div className="my-2 flex flex-wrap items-center gap-2">
             <Problem text={describe(keys.error)} />
-            <Button small onClick={() => void keys.refetch()}>
+            <Button small onClick={() => void keys.reload()}>
               Try Again
             </Button>
           </div>

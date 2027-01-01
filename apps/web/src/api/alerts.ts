@@ -20,20 +20,22 @@ const tests = detailsResponseSchema(z.array(alertChannelTestSchema));
 
 export type AlertsQuery = { open: boolean; deviceId?: string };
 
-export function fetchAlerts(query: AlertsQuery, offset = 0) {
-  return apiFetch(withQuery("/api/v1/alerts", { ...query, limit: PAGE, offset }), alerts);
+export function fetchAlerts(query: AlertsQuery, offset = 0, signal?: AbortSignal) {
+  return apiFetch(withQuery("/api/v1/alerts", { ...query, limit: PAGE, offset }), alerts, {
+    signal,
+  });
 }
 
 export async function acknowledgeAlert(id: string): Promise<void> {
   await send(`/api/v1/alerts/${id}/acknowledge`, { method: "POST" });
 }
 
-export async function fetchAlertRules() {
-  return (await apiFetch("/api/v1/alert-rules", rules)).data;
+export async function fetchAlertRules(signal?: AbortSignal) {
+  return (await apiFetch("/api/v1/alert-rules", rules, { signal })).data;
 }
 
-export async function fetchSilences() {
-  return (await apiFetch("/api/v1/alert-silences", silences)).data;
+export async function fetchSilences(signal?: AbortSignal) {
+  return (await apiFetch("/api/v1/alert-silences", silences, { signal })).data;
 }
 
 export async function createSilence(json: CreateAlertSilenceRequest) {

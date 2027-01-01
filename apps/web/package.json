@@ -27,7 +27,6 @@
     "@rsauth/vault": "github:atb00ker/rsauth#12f1797cb9300590af40ed2509aa66a38b1f2b4a&path:packages/vault",
     "@serenity-kit/opaque": "^1.1.0",
     "@tailwindcss/postcss": "^4.3.5",
-    "@tanstack/react-query": "^5.108.0",
     "altcha": "3.9.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

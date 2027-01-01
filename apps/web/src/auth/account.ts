@@ -38,12 +38,12 @@ export type Challenge = MfaChallengeResponse & {
   finish: (session: SignInResponse) => Promise<void>;
 };
 
-export async function fetchSetup() {
-  return (await apiFetch(route(authRoutes.setup), setupStatusBodySchema)).data;
+export async function fetchSetup(signal?: AbortSignal) {
+  return (await apiFetch(route(authRoutes.setup), setupStatusBodySchema, { signal })).data;
 }
 
-export async function fetchMe() {
-  return (await apiFetch(route(authRoutes.me), userBodySchema)).data;
+export async function fetchMe(signal?: AbortSignal) {
+  return (await apiFetch(route(authRoutes.me), userBodySchema, { signal })).data;
 }
 
 /** Loaded with the first password: it is large, and most visits have a session already. */
@@ -313,8 +313,8 @@ export async function changeName(displayName: string): Promise<void> {
   await send(route(authRoutes.me), { method: "PATCH", json: { displayName } });
 }
 
-export async function fetchSessions() {
-  return (await apiFetch(route(authRoutes.sessions), sessionListBodySchema)).items;
+export async function fetchSessions(signal?: AbortSignal) {
+  return (await apiFetch(route(authRoutes.sessions), sessionListBodySchema, { signal })).items;
 }
 
 export async function endSession(id: string): Promise<void> {
@@ -323,8 +323,9 @@ export async function endSession(id: string): Promise<void> {
 
 // Accounts, for administrators.
 
-export async function fetchPeople() {
-  return (await apiFetch(`${route(authRoutes.users)}?limit=100`, userListBodySchema)).items;
+export async function fetchPeople(signal?: AbortSignal) {
+  return (await apiFetch(`${route(authRoutes.users)}?limit=100`, userListBodySchema, { signal }))
+    .items;
 }
 
 /** Creates an account and answers the token of the link that sets its password. */

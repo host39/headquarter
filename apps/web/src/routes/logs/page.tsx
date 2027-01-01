@@ -1,5 +1,4 @@
 import type { LogLevel } from "@headquarter/contracts";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { fetchLogs, LOG_LIMIT, type LogsQuery } from "@web/api/logs";
 import { isAdministrator, useUser } from "@web/auth/session";
 import { Button, ButtonLink } from "@web/components/Button/Button";
@@ -11,6 +10,7 @@ import { LogTable } from "@web/components/Logs/LogTable";
 import { Loaded } from "@web/components/Suspense/Loaded";
 import { useApps, useDevices } from "@web/hooks/data";
 import { useChange } from "@web/hooks/useChange";
+import { useFetch } from "@web/hooks/useFetch";
 import { useQueryState } from "@web/hooks/useQueryState";
 import { hasLogs } from "@web/lib/devices";
 import { download, fileName, oneLine } from "@web/lib/download";
@@ -57,7 +57,7 @@ const LogsPage: FC = () => {
   const [limit, setLimit] = useState(STEP);
   useRowKeys();
 
-  const read = async (most: number) => {
+  const read = async (most: number, signal?: AbortSignal) => {
     const { from, to } = span();
     const query = {
       ...filters,
@@ -65,22 +65,22 @@ const LogsPage: FC = () => {
       to: new Date(to).toISOString(),
       limit: most,
     };
-    return { ...(await fetchLogs(query)), from, to };
+    return { ...(await fetchLogs(query, signal)), from, to };
   };
-  const logs = useQuery({
-    queryKey: ["logs", filters, during, limit],
-    queryFn: () => read(limit),
-    refetchInterval: live && !chosen && LIVE_MS,
-    placeholderData: keepPreviousData,
+  const logs = useFetch((signal) => read(limit, signal), {
+    key: [filters, during, limit],
+    pollMs: live && !chosen && LIVE_MS,
+    keep: "hub logs",
   });
-  const save = useChange(async () => {
-    const { lines } = await read(LOG_LIMIT);
+  const save = useChange(async (_input: undefined, signal) => {
+    const { lines } = await read(LOG_LIMIT, signal);
     const nameOf = (id: string) => devices.find((device) => device.id === id)?.name ?? id;
     const rows = lines
       .toReversed()
       .map(({ time, level, deviceId, source, name, message }) =>
         [time, level, nameOf(deviceId), source, name, message].map(oneLine).join("\t")
       );
+    signal.throwIfAborted();
     download(fileName("logs", "log"), "text/plain", `${rows.join("\n")}\n`);
   }, []);
 

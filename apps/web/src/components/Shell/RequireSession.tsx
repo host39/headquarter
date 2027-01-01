@@ -1,5 +1,4 @@
 import { hasRole, type UserRole } from "@rsauth/contracts";
-import { useQuery } from "@tanstack/react-query";
 import { fetchSetup, signOut } from "@web/auth/account";
 import { keepEmailDevice } from "@web/auth/email";
 import { useSession, useToken, useUser } from "@web/auth/session";
@@ -7,6 +6,8 @@ import { Button } from "@web/components/Button/Button";
 import { CenteredPage } from "@web/components/Layout/CenteredPage";
 import { AppLoading } from "@web/components/Suspense/AppLoading";
 import { AppPinsProvider } from "@web/features/app-pins/context";
+import { SharedDataProvider } from "@web/hooks/data";
+import { useFetch } from "@web/hooks/useFetch";
 import NotFoundPage from "@web/routes/not-found/page";
 import path from "@web/routes/path";
 import { type FC, type ReactNode, useEffect } from "react";
@@ -23,7 +24,7 @@ export const RequireSession: FC<RequireSessionProps> = ({ guest }) => {
   const token = useToken();
   const email =
     session.status === "signed-in" && !session.user.pending ? session.user.email : undefined;
-  const setup = useQuery({ queryKey: ["setup"], queryFn: fetchSetup, enabled: Boolean(email) });
+  const setup = useFetch(fetchSetup, { enabled: Boolean(email) });
   const emailEnabled = setup.data?.methods.includes("email");
   useEffect(() => {
     if (email && emailEnabled && token) void keepEmailDevice(email, token);
@@ -58,7 +59,9 @@ export const RequireSession: FC<RequireSessionProps> = ({ guest }) => {
   if (!token) return null;
   return (
     <AppPinsProvider key={`${session.user.id}:${token}`} token={token} account={session.user.id}>
-      <Outlet />
+      <SharedDataProvider key={`${session.user.id}:${session.user.role}`} user={session.user}>
+        <Outlet />
+      </SharedDataProvider>
     </AppPinsProvider>
   );
 };

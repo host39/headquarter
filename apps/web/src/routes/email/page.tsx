@@ -1,8 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
 import { describe } from "@web/api/client";
 import { type Challenge, enroll, fetchSetup, signOut } from "@web/auth/account";
 import { beginEmail, type MailProof, redeemRecovery, signInByEmail } from "@web/auth/email";
-import { type MailLinkKind, takeMailLink } from "@web/auth/mail-link";
+import { keepMailLinkForSignOut, type MailLinkKind, takeMailLink } from "@web/auth/mail-link";
 import { SecondStep } from "@web/auth/SecondStep";
 import { useToken } from "@web/auth/session";
 import { Button, ButtonLink } from "@web/components/Button/Button";
@@ -12,8 +11,9 @@ import { formValues } from "@web/components/Form/values";
 import { AuthCard } from "@web/components/Shell/AuthCard";
 import { AppLoading } from "@web/components/Suspense/AppLoading";
 import { useAsync } from "@web/hooks/useAsync";
+import { useFetch } from "@web/hooks/useFetch";
 import path from "@web/routes/path";
-import { type FC, lazy, Suspense, useEffect, useState } from "react";
+import { type FC, lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Navigate } from "react-router-dom";
 
 const Captcha = lazy(async () => ({
@@ -170,29 +170,31 @@ const MailCodeForms: FC<{
 
 const MailSignInPage: FC<{ kind: MailLinkKind }> = ({ kind }) => {
   const token = useToken();
-  const setup = useQuery({ queryKey: ["setup"], queryFn: fetchSetup });
+  const setup = useFetch(fetchSetup);
   const { busy, problem, run } = useAsync();
   const [link, setLink] = useState<string>();
   const [recovery, setRecovery] = useState<Recovery>();
   const [challenge, setChallenge] = useState<Challenge>();
+  const abandonedSignOut = useRef<() => void>(undefined);
 
   useEffect(() => {
     const secret = takeMailLink(kind);
     if (secret) setLink(secret);
+    return () => abandonedSignOut.current?.();
   }, [kind]);
 
   const title = kind === "recovery" ? "Recover Your Password" : "Sign In With Email";
-  if (setup.isPending) return <AppLoading />;
   if (setup.isError) {
     return (
       <AuthCard title={title}>
         <Problem text={describe(setup.error)} />
-        <Button className="mt-4" onClick={() => void setup.refetch()}>
+        <Button className="mt-4" onClick={() => void setup.reload()}>
           Try Again
         </Button>
       </AuthCard>
     );
   }
+  if (!setup.data) return <AppLoading />;
   const enabled =
     kind === "recovery" ? setup.data.passwordRecovery : setup.data.methods.includes("email");
   if (!enabled) {
@@ -214,7 +216,15 @@ const MailSignInPage: FC<{ kind: MailLinkKind }> = ({ kind }) => {
     return (
       <AuthCard title={title}>
         <p className="mb-4">Sign out of the current account to continue.</p>
-        <Button disabled={busy} onClick={() => void run(signOut)}>
+        <Button
+          disabled={busy}
+          onClick={() =>
+            void run(async () => {
+              if (link) abandonedSignOut.current = keepMailLinkForSignOut(kind, link);
+              await signOut();
+            })
+          }
+        >
           Sign Out
         </Button>
         <Problem text={problem} />

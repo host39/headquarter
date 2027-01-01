@@ -15,7 +15,7 @@ import { useOpen } from "@web/components/Shell/ShellContext";
 import { Loaded } from "@web/components/Suspense/Loaded";
 import { useAppPins, usePinnedApps } from "@web/features/app-pins/context";
 import { PinNotice } from "@web/features/app-pins/PinNotice";
-import { useDevices, useReports, useReportsFailed } from "@web/hooks/data";
+import { useDevices, useReports } from "@web/hooks/data";
 import { useWeekOfChanges } from "@web/hooks/useActivity";
 import { type Change, tell } from "@web/lib/activity";
 import { type Attention, attentionOf } from "@web/lib/attention";
@@ -186,8 +186,7 @@ const HomePage: FC = () => {
   const open = useOpen();
   const query = useDevices();
   const devices = query.data ?? [];
-  const reports = useReports(devices);
-  const reportsFailed = useReportsFailed(devices);
+  const { reports, failed: reportsFailed } = useReports();
   const week = useWeekOfChanges();
   const changes = week.data ?? [];
   const { shows, toggle } = useHiddenCards();

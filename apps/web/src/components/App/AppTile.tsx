@@ -6,6 +6,7 @@ import type { FC, ReactNode } from "react";
 
 type AppTileProps = {
   app: AppDto;
+  publicIcon?: boolean;
   /** Shows the app's details. Without it the tile opens the app. */
   onOpen?: () => void;
   /** In the corner, such as the pin. */
@@ -20,11 +21,11 @@ export const appLink = ({ address, newTab }: Pick<AppDto, "address" | "newTab">)
 });
 
 /** An app in the grid; on a phone only its icon and its name. */
-export const AppTile: FC<AppTileProps> = ({ app, onOpen, corner }) => {
+export const AppTile: FC<AppTileProps> = ({ app, publicIcon, onOpen, corner }) => {
   const content = (
     <>
       <span className="relative">
-        <AppIcon app={app} className="size-14 md:size-16" />
+        <AppIcon app={app} publicIcon={publicIcon} className="size-14 md:size-16" />
         {app.status && (
           <AppStatusDot
             status={app.status}

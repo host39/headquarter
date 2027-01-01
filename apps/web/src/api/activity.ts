@@ -13,16 +13,19 @@ export type ActivityQuery = {
   from?: string;
 };
 
-export function fetchActivity(query: ActivityQuery, offset = 0) {
+export function fetchActivity(query: ActivityQuery, offset = 0, signal?: AbortSignal) {
   const path = withQuery("/api/v1/activity", { ...query, limit: ACTIVITY_PAGE, offset });
-  return apiFetch(path, activity);
+  return apiFetch(path, activity, { signal });
 }
 
 /** Every entry of the query, for the export. */
-export async function fetchAllActivity(query: ActivityQuery): Promise<ActivityDto[]> {
+export async function fetchAllActivity(
+  query: ActivityQuery,
+  signal?: AbortSignal
+): Promise<ActivityDto[]> {
   const items: ActivityDto[] = [];
   while (true) {
-    const page = await fetchActivity(query, items.length);
+    const page = await fetchActivity(query, items.length, signal);
     items.push(...page.items);
     if (page.items.length === 0 || items.length >= page.total) return items;
   }

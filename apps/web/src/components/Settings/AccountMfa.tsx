@@ -1,5 +1,4 @@
 import type { AccessTokenChoice, MfaSummaryResponse, TotpSetupResponse } from "@rsauth/contracts";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, describe } from "@web/api/client";
 import { confirmPassword, fetchSetup } from "@web/auth/account";
 import {
@@ -28,7 +27,9 @@ import {
   FactorImpact,
 } from "@web/components/Settings/MfaFields";
 import { notify } from "@web/components/Shell/Notices";
+import { useRefresh } from "@web/hooks/RefreshScope";
 import { useAsync } from "@web/hooks/useAsync";
+import { useFetch } from "@web/hooks/useFetch";
 import { download, fileName } from "@web/lib/download";
 import { type FC, useState } from "react";
 
@@ -72,22 +73,22 @@ const MfaCard: FC<{ session: string; username: string; mfa: MfaSummaryResponse }
   username,
   mfa,
 }) => {
-  const settings = useQuery({ queryKey: ["setup"], queryFn: fetchSetup });
-  const signIn = settings.data?.methods.includes("passkey") ?? false;
-  const keys = useQuery({
-    queryKey: ["passkeys", session, signIn],
-    queryFn: ({ signal }) => fetchPasskeys(session, signIn, signal),
-    enabled: settings.isSuccess,
-    retry: false,
+  const settings = useFetch(fetchSetup);
+  const availableSettings = settings.isError ? undefined : settings.data;
+  const signIn = Boolean(availableSettings?.methods.includes("passkey"));
+  const keys = useFetch((signal) => fetchPasskeys(session, signIn, signal), {
+    key: [session, signIn],
+    topic: "passkeys",
+    enabled: availableSettings !== undefined,
   });
   const refresh = useMfaRefresh();
   const [action, setAction] = useState<MfaAction>();
 
   const authenticator = mfa.factors.includes("totp");
-  const chooseTokens = settings.data?.accessTokenChoice;
+  const chooseTokens = availableSettings?.accessTokenChoice;
   const close = () => setAction(undefined);
   const canUseCode = authenticator || mfa.recoveryCodes > 0;
-  const hasRegisteredKeys = keys.isSuccess && Boolean(keys.data?.length);
+  const hasRegisteredKeys = !keys.isError && Boolean(keys.data?.length);
   const canUseKey = hasRegisteredKeys && supportsPasskeys();
   const canRemove = authenticator && canRemoveTotp(mfa, hasRegisteredKeys);
   const proofOptions = { canUseCode, canUseKey };
@@ -105,7 +106,7 @@ const MfaCard: FC<{ session: string; username: string; mfa: MfaSummaryResponse }
           {settings.isError && (
             <>
               <Problem text={describe(settings.error)} />
-              <Button onClick={() => void settings.refetch()}>Try Again</Button>
+              <Button onClick={() => void settings.reload()}>Try Again</Button>
             </>
           )}
           <MfaChoices
@@ -128,7 +129,7 @@ const MfaCard: FC<{ session: string; username: string; mfa: MfaSummaryResponse }
           keys={keys}
           onSaved={() => {
             refresh();
-            void keys.refetch();
+            void keys.reload();
           }}
         />
       )}
@@ -252,12 +253,8 @@ const StepUpDialog: FC<ProofOptions & { session: string; onClose: () => void }> 
 };
 
 function useMfaRefresh() {
-  const client = useQueryClient();
-  return () => {
-    void client.invalidateQueries({
-      predicate: (query) => ["me", "sessions", "tokens"].includes(String(query.queryKey[0])),
-    });
-  };
+  const scope = useRefresh();
+  return () => void scope.refresh(["me", "sessions", "tokens"]);
 }
 
 const EnrollDialog: FC<DialogProps & { username: string; onEnrolled: () => void }> = ({

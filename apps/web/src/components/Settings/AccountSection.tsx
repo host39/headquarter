@@ -1,4 +1,3 @@
-import { useQuery } from "@tanstack/react-query";
 import { ApiError, describe } from "@web/api/client";
 import {
   changeName,
@@ -23,13 +22,14 @@ import { notify } from "@web/components/Shell/Notices";
 import { Loaded } from "@web/components/Suspense/Loaded";
 import { PinSettings } from "@web/features/app-pins/PinSettings";
 import { useChange } from "@web/hooks/useChange";
+import { useFetch } from "@web/hooks/useFetch";
 import { ago } from "@web/lib/time";
 import { type FC, useState } from "react";
 
 export const AccountSection: FC = () => {
   const user = useUser();
   const [editing, setEditing] = useState<"name" | "password">();
-  const sessions = useQuery({ queryKey: ["sessions"], queryFn: fetchSessions });
+  const sessions = useFetch(fetchSessions, { topic: "sessions" });
   const end = useChange(endSession, ["sessions"]);
   const close = () => setEditing(undefined);
   return (
@@ -142,7 +142,7 @@ const PasswordDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
   const [needsFactor, setNeedsFactor] = useState(false);
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
-  const setup = useQuery({ queryKey: ["setup"], queryFn: fetchSetup });
+  const setup = useFetch(fetchSetup);
   const minLength = setup.data?.passwordMinLength;
   const save = useChange(
     async (minimum: number) => {
@@ -228,7 +228,7 @@ const PasswordDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
         {needsFactor && canUseKey && (
           <Button
             disabled={save.isPending || verifyKey.isPending}
-            onClick={() => verifyKey.mutate()}
+            onClick={() => verifyKey.mutate(undefined)}
           >
             Verify With A Security Key
           </Button>
@@ -248,12 +248,12 @@ const PasswordDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
         />
         <Problem
           text={
-            (setup.error && describe(setup.error)) ||
+            (setup.isError && describe(setup.error)) ||
             (verifyKey.error && describe(verifyKey.error)) ||
             (save.error && describe(save.error))
           }
         />
-        {setup.isError && <Button onClick={() => void setup.refetch()}>Try Again</Button>}
+        {setup.isError && <Button onClick={() => void setup.reload()}>Try Again</Button>}
       </div>
     </Dialog>
   );

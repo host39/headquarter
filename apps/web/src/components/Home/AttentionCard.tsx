@@ -24,7 +24,7 @@ export const CancelChange: FC<{ command: string }> = ({ command }) => {
       small
       className="max-md:flex-1"
       disabled={cancel.isPending}
-      onClick={() => cancel.mutate()}
+      onClick={() => cancel.mutate(undefined)}
     >
       Cancel
     </Button>

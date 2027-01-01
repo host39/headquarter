@@ -1,8 +1,9 @@
 import { hasRole, type UserResponse, type UserRole } from "@rsauth/contracts";
-import { useQuery } from "@tanstack/react-query";
 import { fetchMe } from "@web/auth/account";
 import { getToken, subscribeToken } from "@web/auth/token";
-import { useSyncExternalStore } from "react";
+import { RefreshScope } from "@web/hooks/RefreshScope";
+import { useFetch } from "@web/hooks/useFetch";
+import { createContext, type ReactNode, useContext, useSyncExternalStore } from "react";
 
 export type Session =
   | { status: "loading" }
@@ -15,13 +16,32 @@ export function useToken(): string | null {
   return useSyncExternalStore(subscribeToken, getToken);
 }
 
-export function useSession(): Session {
+const SessionContext = createContext<Session>({ status: "loading" });
+
+export function SessionScope({ children }: { children: ReactNode }) {
   const token = useToken();
-  const me = useQuery({ queryKey: ["me", token], queryFn: fetchMe, enabled: token !== null });
-  if (token === null) return { status: "signed-out" };
+  return (
+    <RefreshScope key={token ?? ""} token={token}>
+      <SessionProvider signedIn={token !== null}>{children}</SessionProvider>
+    </RefreshScope>
+  );
+}
+
+function SessionProvider({ signedIn, children }: { signedIn: boolean; children: ReactNode }) {
+  const session = useLoadSession(signedIn);
+  return <SessionContext value={session}>{children}</SessionContext>;
+}
+
+function useLoadSession(signedIn: boolean): Session {
+  const me = useFetch(fetchMe, { topic: "me", enabled: signedIn });
+  if (!signedIn) return { status: "signed-out" };
   if (me.data) return { status: "signed-in", user: me.data };
-  if (me.isError) return { status: "unreachable", retry: () => void me.refetch() };
+  if (me.isError) return { status: "unreachable", retry: () => void me.reload() };
   return { status: "loading" };
+}
+
+export function useSession(): Session {
+  return useContext(SessionContext);
 }
 
 /** The signed-in person, for screens inside the shell. */
