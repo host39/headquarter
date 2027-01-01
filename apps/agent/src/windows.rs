@@ -344,8 +344,7 @@ fn run() -> Result<(), String> {
         // The computer went down during an update: the updater finishes it.
         start_updater()?;
     }
-    let modules = Modules::builtin(&config);
-    match Agent::start(config, modules, Timing::default(), Keys::builtin()) {
+    match Agent::start_with(config, Modules::builtin, Timing::default(), Keys::builtin()) {
         Ok(mut agent) => {
             agent.run(&AtomicBool::new(false));
             Ok(())

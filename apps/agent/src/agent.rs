@@ -157,11 +157,22 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// Loads the enrollment from the state directory.
+    /// Loads the enrollment for a client with its own modules, such as Android.
+    /// Use [`Self::start_with`] to construct built-ins from the effective configuration.
     /// `keys` are the release keys updates are checked with ([`Keys::builtin`] outside tests).
     pub fn start(
         config: Config,
         modules: Modules,
+        timing: Timing,
+        keys: Keys,
+    ) -> Result<Self, Failure> {
+        Self::start_with(config, |_| modules, timing, keys)
+    }
+
+    /// Build modules only after the enrollment's Read Only setting has narrowed the config.
+    pub fn start_with(
+        mut config: Config,
+        build: impl FnOnce(&Config) -> Modules,
         timing: Timing,
         keys: Keys,
     ) -> Result<Self, Failure> {
@@ -182,7 +193,13 @@ impl Agent {
             .read(NEXT_KEY)
             .map_err(Failure::State)?
             .and_then(|pkcs8| Identity::load(pkcs8).ok());
-        let policy = device_policy(&modules, &config, platform, &saved);
+        config.read_only |= saved.read_only;
+        let mut modules = build(&config);
+        if config.read_only {
+            // Embedders may supply their own modules instead of using the built-ins.
+            modules.actuators.clear();
+        }
+        let policy = modules.policy(&config, platform);
         policy.validate(platform)?;
         Ok(Self {
             buffer: Buffer::new(config.buffer(platform)),
@@ -438,7 +455,7 @@ impl Agent {
     fn announce(&mut self) -> Result<(), Failure> {
         let message = Capabilities {
             agent: VERSION.to_owned(),
-            supported: self.modules.capabilities(self.platform),
+            supported: self.modules.capabilities(&self.config, self.platform),
             policy: self.policy.clone(),
             background: self.background,
             sent: now(),
@@ -1123,9 +1140,12 @@ impl Agent {
     /// The typed action, if this build can run it and both policies allow it now.
     fn permit(&self, command: &Command) -> Result<Action, Refusal> {
         let action = command.action(self.platform)?;
+        if self.policy.read_only {
+            return Err(Refusal::ReadOnly);
+        }
         if !self
             .modules
-            .capabilities(self.platform)
+            .capabilities(&self.config, self.platform)
             .contains(&action.capability())
         {
             return Err(Refusal::Unsupported);
@@ -1204,21 +1224,6 @@ pub(crate) fn clean(reason: &str) -> String {
     } else {
         line
     }
-}
-
-/// The config's policy, narrowed by the Read Only the device was enrolled with.
-fn device_policy(
-    modules: &Modules,
-    config: &Config,
-    platform: Platform,
-    saved: &Saved,
-) -> DevicePolicy {
-    let mut policy = modules.policy(config, platform);
-    if saved.read_only {
-        policy.read_only = true;
-        policy.capabilities.clear();
-    }
-    policy
 }
 
 /// Takes values of fields outside `shared` out of `samples`, and samples left empty.
@@ -1303,12 +1308,7 @@ mod tests {
         let mut agent =
             Agent::start(config, modules, Timing::default(), Keys::builtin()).expect("start");
         agent.platform = Platform::OpenWrt;
-        agent.policy = device_policy(
-            &agent.modules,
-            &agent.config,
-            Platform::OpenWrt,
-            &agent.saved,
-        );
+        agent.policy = agent.modules.policy(&agent.config, agent.platform);
         agent
     }
 
@@ -1340,20 +1340,42 @@ mod tests {
     #[test]
     fn a_device_enrolled_as_read_only_takes_no_change_whatever_the_hub_says() {
         let allowed = owner(&[], &[CapabilityId::DnsServers]);
-        let mut agent = enrolled(json!({ "capabilities": ["dns.servers"] }), allowed, Ok(()));
-        agent.saved.read_only = true;
-        agent.policy = device_policy(
-            &agent.modules,
-            &agent.config,
-            Platform::OpenWrt,
-            &agent.saved,
+        let mut first = enrolled(json!({ "capabilities": ["dns.servers"] }), allowed, Ok(()));
+        first.saved.read_only = true;
+        first.store.save(&first.saved).expect("save enrollment");
+        let mut agent = Agent::start_with(
+            first.config,
+            |config| {
+                assert!(config.read_only);
+                first.modules
+            },
+            Timing::default(),
+            Keys::builtin(),
+        )
+        .expect("restart");
+        agent.platform = Platform::OpenWrt;
+        assert!(agent.modules.actuators.is_empty());
+        assert!(
+            agent
+                .modules
+                .capabilities(&agent.config, agent.platform)
+                .is_empty()
         );
+        assert!(agent.policy.read_only && agent.policy.capabilities.is_empty());
         assert_eq!(
             outcome(&mut agent, &change(1)),
             Some(Outcome::Refused {
                 reason: Refusal::ReadOnly
             })
         );
+        let update = Command::new(
+            Uuid::from_u128(2),
+            &Action::AgentUpdate(headquarter_protocol::Update {
+                version: "1.0.0".to_owned(),
+            }),
+        );
+        assert_eq!(agent.permit(&update), Err(Refusal::ReadOnly));
+        fs_cleanup(&state(&agent));
     }
 
     #[test]
@@ -1528,12 +1550,7 @@ mod tests {
             count: 200,
             reads: 0,
         }));
-        agent.policy = device_policy(
-            &agent.modules,
-            &agent.config,
-            Platform::OpenWrt,
-            &agent.saved,
-        );
+        agent.policy = agent.modules.policy(&agent.config, agent.platform);
         assert!(agent.policy.fields.contains(&FieldId::Logread));
         agent.read_logs();
         let lines = agent.logs.batch(usize::MAX, usize::MAX);

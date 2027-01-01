@@ -197,8 +197,8 @@ fn execute(path: PathBuf, command: Command) -> Result<(), String> {
     log::set(config.log);
     match command {
         Command::Run => {
-            let modules = Modules::builtin(&config);
-            let agent = Agent::start(config, modules, Timing::default(), Keys::builtin());
+            let agent =
+                Agent::start_with(config, Modules::builtin, Timing::default(), Keys::builtin());
             // Not a failure of the daemon, which launchd would start again and again (ADR-018).
             #[cfg(target_os = "macos")]
             if matches!(agent, Err(headquarter_agent::Failure::NotEnrolled)) {

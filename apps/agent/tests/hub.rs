@@ -270,19 +270,18 @@ struct Running {
 
 /// Starts the agent on its own thread, as the binary runs it.
 fn run(config: Config) -> Running {
-    let modules = config.clone();
-    run_with(config, move || Modules::builtin(&modules), Keys::builtin())
+    run_with(config, Modules::builtin, Keys::builtin())
 }
 
 fn run_with(
     config: Config,
-    modules: impl FnOnce() -> Modules + Send + 'static,
+    modules: impl FnOnce(&Config) -> Modules + Send + 'static,
     keys: Keys,
 ) -> Running {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let thread = thread::spawn(move || {
-        let mut agent = Agent::start(config, modules(), timing(), keys).expect("start");
+        let mut agent = Agent::start_with(config, modules, timing(), keys).expect("start");
         agent.run(&flag);
     });
     Running { stop, thread }
@@ -365,10 +364,20 @@ fn reads_local_firewall_status_on_the_held_poll_connection() {
         "hub": hub.address.to_string(),
         "state": directory.join("state"),
         "palladium_socket": socket,
+        "read_only": true,
     }));
     let enrolled = enroll(&config, &mut Modules::builtin(&config), hub.token()).expect("enrolled");
     hub.block_on(hub.devices.approve(&hub.admin, enrolled.device))
         .expect("approved");
+    assert!(hub.device(enrolled.device).supported.is_empty());
+    let management = hub.block_on(
+        hub.devices
+            .authorize_firewall_management(&hub.admin, enrolled.device),
+    );
+    assert_eq!(
+        management.expect_err("read-only device").code(),
+        "DEVICE_STATE"
+    );
     let running = run(config);
     let mut read = None;
     eventually("a live firewall poll", || {
@@ -579,7 +588,7 @@ fn previews_firewall_policy_over_the_live_agent_connection() {
     let enrolled = enroll(&config, &mut Modules::default(), hub.token()).expect("enrolled");
     hub.block_on(hub.devices.approve(&hub.admin, enrolled.device))
         .expect("approved");
-    let running = run_with(config, Modules::default, Keys::builtin());
+    let running = run_with(config, |_| Modules::default(), Keys::builtin());
     let authorize = || {
         hub.devices
             .authorize_firewall_management(&hub.admin, enrolled.device)
@@ -661,7 +670,7 @@ fn keeps_same_named_firewall_workloads_on_their_own_device_connections() {
             .expect("approved");
         (
             enrolled.device,
-            run_with(config, Modules::default, Keys::builtin()),
+            run_with(config, |_| Modules::default(), Keys::builtin()),
             daemon,
         )
     };
@@ -1021,8 +1030,7 @@ fn updates_through_the_hub_refuses_a_tampered_artifact_and_a_read_only_device() 
     hub.block_on(hub.devices.approve(&hub.admin, id))
         .expect("approved");
     let keys = hub.release_keys();
-    let modules = config.clone();
-    let running = run_with(config, move || Modules::builtin(&modules), keys.clone());
+    let running = run_with(config, Modules::builtin, keys.clone());
 
     let clock = Arc::new(SystemClock);
     let commands = CommandService::new(
@@ -1157,6 +1165,7 @@ fn read_only_from_enrollment_is_kept_on_the_device() {
     let config = write_config(serde_json::json!({
         "hub": hub.address.to_string(),
         "state": directory.join("state"),
+        "capabilities": ["agent.update"],
     }));
     let input = NewToken {
         name: Some("Server".to_owned()),
@@ -1175,6 +1184,20 @@ fn read_only_from_enrollment_is_kept_on_the_device() {
 
     let saved = config.store().expect("store").load().expect("saved");
     assert!(saved.expect("enrolled").read_only);
+
+    hub.block_on(hub.devices.approve(&hub.admin, id))
+        .expect("approved");
+    let running = run(config);
+    eventually("a read-only report", || {
+        hub.repository.readings(id).contains_key(&FieldId::Hostname)
+    });
+    let device = hub.device(id);
+    assert!(device.device_policy.read_only);
+    assert!(device.device_policy.capabilities.is_empty());
+    assert!(device.supported.is_empty());
+    running.stop.store(true, Ordering::Relaxed);
+    hub.polls.wake(id);
+    running.thread.join().expect("agent thread");
 
     drop(hub);
     fs::remove_dir_all(&directory).expect("cleanup");
