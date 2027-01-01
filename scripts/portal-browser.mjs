@@ -513,11 +513,14 @@ try {
     },
   };
   const siblingTarget = { kind: "container", id: "container-2" };
+  const newRuleTarget = { kind: "container", id: "container-3" };
   const dockerBinding = {
     ...policy.workloads[0],
     instance: "docker-system",
     ownerUid: 0,
     incarnation: "current-docker",
+    coverage: "unsupported",
+    reason: "firstPacketUnverified",
   };
   const podmanBinding = {
     ...dockerBinding,
@@ -533,11 +536,11 @@ try {
     ...policy,
     revisions: { ...policy.revisions, inventoryRevision: "inventory-1" },
     rules: [
-      ...policy.rules,
+      ...policy.rules.map((rule) => ({ ...rule, effectiveMode: null, coverage: "unsupported" })),
       {
         target: siblingTarget,
         savedMode: "limit",
-        effectiveMode: "except",
+        effectiveMode: null,
         coverage: "unsupported",
         pending: false,
       },
@@ -546,8 +549,16 @@ try {
       dockerBinding,
       {
         ...dockerBinding,
-        target: { kind: "container", id: "container-3" },
+        target: newRuleTarget,
         incarnation: "current-docker-3",
+        coverage: "unsupported",
+        reason: "firstPacketUnverified",
+      },
+      {
+        ...dockerBinding,
+        target: { kind: "container", id: "unbound-docker" },
+        incarnation: "unbound-incarnation",
+        reason: "unbound",
       },
       podmanBinding,
     ],
@@ -562,19 +573,6 @@ try {
     await option.waitFor({ state: "attached" });
     await targetSelect.selectOption({ label: await option.textContent() });
   };
-  await chooseRuntime(/Backup Worker.*Docker.*container-3/i);
-  await shows(firewall, /^No rule$/);
-  assert.equal(await firewall.getByRole("button", { name: /^Preview Rule for/ }).count(), 0);
-  await chooseRuntime(/Backup Worker.*Docker.*container-1/i);
-  await shows(firewall, "Saved mode");
-  await shows(firewall, /^Block$/);
-  await shows(firewall, /^Allow$/);
-  await shows(firewall, "Destination details are redacted in this policy view.");
-  await chooseRuntime(/Backup Worker.*Podman/i);
-  await shows(firewall, /^Limit$/);
-  await shows(firewall, /^Except$/);
-  assert.equal(await firewall.getByText("Allow", { exact: true }).count(), 0);
-
   const scopedPreviews = [];
   await firewall.route("**/firewall/policy/preview", (route) => {
     scopedPreviews.push(route.request().postDataJSON());
@@ -582,8 +580,35 @@ try {
       json: { data: { state: "available", preview: { can_activate: true } } },
     });
   });
-  await firewall.getByRole("button", { name: "Preview Rule for Backup Worker" }).click();
   const scopedPreview = firewall.getByRole("dialog", { name: "Preview Rule" });
+  await chooseRuntime(/Backup Worker.*Docker.*container-3/i);
+  assert.equal(await targetSelect.getByRole("option", { name: /unbound-docker/ }).count(), 0);
+  await shows(firewall, /^No rule$/);
+  await firewall.getByRole("button", { name: "Preview Rule for Backup Worker" }).click();
+  assert.equal(await scopedPreview.getByLabel("Mode").inputValue(), "allow");
+  await scopedPreview.getByRole("button", { name: "Preview", exact: true }).click();
+  await shows(firewall, "This rule can activate.");
+  assert.deepEqual(scopedPreviews.shift(), {
+    target: newRuleTarget,
+    expected_revision: containerPolicy.revisions.rulesRevision,
+    expected_incarnation: "current-docker-3",
+    rule: { mode: "allow", sites: [] },
+  });
+  await firewall.keyboard.press("Escape");
+  await scopedPreview.waitFor({ state: "hidden" });
+  await shows(firewall, /^No rule$/);
+
+  await chooseRuntime(/Backup Worker.*Docker.*container-1/i);
+  await shows(firewall, "Saved mode");
+  await shows(firewall, /^Block$/);
+  await shows(firewall, /^No rule$/);
+  await shows(firewall, "Destination details are redacted in this policy view.");
+  await chooseRuntime(/Backup Worker.*Podman/i);
+  await shows(firewall, /^Limit$/);
+  await shows(firewall, /^No rule$/);
+  assert.equal(await firewall.getByText("Allow", { exact: true }).count(), 0);
+
+  await firewall.getByRole("button", { name: "Preview Rule for Backup Worker" }).click();
   await scopedPreview.getByLabel("Sites").fill("example.com");
   await scopedPreview.getByRole("button", { name: "Preview", exact: true }).click();
   await shows(firewall, "This rule can activate.");
@@ -657,6 +682,19 @@ try {
   assert.equal(await firewall.evaluate(() => document.documentElement.scrollWidth), 390);
   await chooseRuntime(/Backup Worker.*Podman/i);
   await shows(firewall, /^Limit$/);
+
+  policies.set(device.id, {
+    ...containerPolicy,
+    revisions: { ...containerPolicy.revisions, inventoryRevision: "inventory-unbound" },
+    workloads: [
+      dockerBinding,
+      { ...podmanBinding, incarnation: "replacement-podman", reason: "unbound" },
+    ],
+  });
+  await firewall.getByRole("button", { name: "Refresh", exact: true }).click();
+  await shows(firewall, "The selected container is no longer verified. Select a container again.");
+  assert.equal(await firewall.getByRole("button", { name: /^Preview Rule for/ }).count(), 0);
+  assert.equal(await firewall.getByRole("button", { name: "View Container Traffic" }).count(), 0);
 
   const otherDevice = {
     ...linux,

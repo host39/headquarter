@@ -73,7 +73,7 @@ The browser loads a Policy snapshot to identify the rule. The preview uses the
 active rules revision and, for containers, the verified workload incarnation. The Agent
 returns its validation result without changing the device. Refresh Policy before previewing
 again after a revision or target change. In Containers, the same preview is available for an
-explicitly selected workload with a current verified binding and an eligible Policy rule.
+explicitly selected workload with a current eligible binding, including a container without a saved rule.
 
 ### Agent requirements
 

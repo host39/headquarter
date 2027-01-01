@@ -147,7 +147,7 @@ function Rules({
               const workload = workloads.get(key);
               const name = String(reveal(workload?.displayName || target.id));
               const preview =
-                showActions && previewTarget(policy.revisions.rulesRevision, rule, workload);
+                showActions && previewTarget(policy.revisions.rulesRevision, target, workload);
               return (
                 <li key={key} className={`grid gap-x-4 gap-y-2 px-4 py-3 text-sm ${columns}`}>
                   <div className="min-w-0">

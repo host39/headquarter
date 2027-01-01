@@ -12,23 +12,22 @@ export type PreviewTarget = {
 };
 
 type Policy = Extract<FirewallPolicyDto, { state: "available" }>["policy"];
-type Rule = Policy["rules"][number];
 type Workload = Policy["workloads"][number];
 
 export function previewTarget(
   revision: string,
-  rule: Rule,
+  target: PreviewTarget["target"],
   workload: Workload | undefined
 ): PreviewTarget | undefined {
   if (!revision) return undefined;
-  const { target } = rule;
   if (target.kind === "application") {
     return { target, expected_revision: revision, expected_incarnation: null };
   }
   // An unbound or offline workload has no current enforceable identity for a preview.
   if (
-    rule.coverage === "unsupported" &&
-    workload?.reason === "firstPacketUnverified" &&
+    workload?.target.kind === "container" &&
+    workload.target.id === target.id &&
+    workload.reason === "firstPacketUnverified" &&
     workload.coverage === "unsupported" &&
     workload.runtime &&
     workload.instance &&

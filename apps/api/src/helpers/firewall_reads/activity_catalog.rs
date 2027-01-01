@@ -159,7 +159,7 @@ mod tests {
                 owner, device_revision: 0, revision: 1, destinations: false, expires_at: None,
             },
         };
-        let snapshot = |incarnation| {
+        let snapshot = |incarnation, reason| {
             FirewallPolicyResult::Available(
             serde_json::from_value::<PolicySnapshot>(json!({
                 "revisions":{"rules_revision":"r1","status_revision":"s1","inventory_revision":"i1"},
@@ -167,7 +167,7 @@ mod tests {
                 "workloads":[{
                     "target":{"kind":"container","id":"job"},"display_name":"Job","runtime":"docker",
                     "instance":"system","owner_uid":0,"incarnation":incarnation,
-                    "coverage":"unsupported","reason":"first_packet_unverified"
+                    "coverage":"unsupported","reason":reason
                 }]
             })).unwrap(),
         )
@@ -178,7 +178,7 @@ mod tests {
             (scope.device, Some(scope)),
             enrollment,
             binding.policy,
-            &snapshot("first"),
+            &snapshot("first", "first_packet_unverified"),
             true,
             now,
         );
@@ -194,7 +194,7 @@ mod tests {
             (scope.device, None),
             enrollment,
             binding.policy,
-            &snapshot("second"),
+            &snapshot("second", "first_packet_unverified"),
             false,
             now,
         );
@@ -207,7 +207,7 @@ mod tests {
             (scope.device, Some(scope)),
             enrollment,
             binding.policy,
-            &snapshot("first"),
+            &snapshot("first", "first_packet_unverified"),
             true,
             now,
         );
@@ -215,6 +215,19 @@ mod tests {
             catalogs
                 .epoch(scope, enrollment, &binding, now, wall)
                 .is_some_and(|current| current != first)
+        );
+        catalogs.observe(
+            (scope.device, Some(scope)),
+            enrollment,
+            binding.policy,
+            &snapshot("first", "unbound"),
+            true,
+            now,
+        );
+        assert!(
+            catalogs
+                .epoch(scope, enrollment, &binding, now, wall)
+                .is_none()
         );
     }
 }

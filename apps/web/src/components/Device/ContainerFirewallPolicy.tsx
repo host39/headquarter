@@ -62,6 +62,8 @@ function verifiedContainers(workloads: Workload[], rules: Rule[]) {
     if (
       !stable ||
       !incarnation?.trim() ||
+      workload.coverage !== "unsupported" ||
+      workload.reason !== "firstPacketUnverified" ||
       workloadsById.get(target.id) !== workload ||
       rule === null
     ) {
@@ -232,7 +234,7 @@ function SelectedContainerPolicy({
   preview: PreviewAccess;
 }) {
   const { workload, rule, binding } = selected;
-  const target = rule && previewTarget(snapshot.revisions.rulesRevision, rule, workload);
+  const target = previewTarget(snapshot.revisions.rulesRevision, workload.target, workload);
   return (
     <>
       <ContainerPolicyDetails

@@ -4,7 +4,9 @@ use std::sync::Arc;
 use headquarter_protocol::firewall_activity::{
     ActivityEvent, ActivityRecord, ActivityTargetKind, FirewallActivityResult,
 };
-use headquarter_protocol::firewall_policy::{PolicyRuntime, PolicySnapshot, PolicyWorkload};
+use headquarter_protocol::firewall_policy::{
+    PolicyCoverage, PolicyCoverageReason, PolicyRuntime, PolicySnapshot, PolicyWorkload,
+};
 use serde::{Deserialize, Deserializer, de::Error};
 use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
@@ -132,13 +134,15 @@ impl ContainerBindings {
             };
         }
 
-        let mut target_counts = HashMap::new();
-        for row in &snapshot.workloads {
-            *target_counts.entry(row.target.id.as_str()).or_insert(0) += 1;
-        }
-        let bindings = snapshot
+        let containers = snapshot
             .workloads
             .iter()
+            .filter(|row| row.target.kind == ActivityTargetKind::Container);
+        let mut target_counts = HashMap::new();
+        for row in containers.clone() {
+            *target_counts.entry(row.target.id.as_str()).or_insert(0) += 1;
+        }
+        let bindings = containers
             .filter(|row| target_counts.get(row.target.id.as_str()) == Some(&1))
             .filter_map(workload_fingerprint)
             .collect();
@@ -171,7 +175,10 @@ fn valid_binding_text(text: &str, max_bytes: usize) -> bool {
 }
 
 fn workload_fingerprint(workload: &PolicyWorkload) -> Option<[u8; 32]> {
-    if workload.target.kind != ActivityTargetKind::Container {
+    if workload.target.kind != ActivityTargetKind::Container
+        || workload.coverage != Some(PolicyCoverage::Unsupported)
+        || workload.reason != Some(PolicyCoverageReason::FirstPacketUnverified)
+    {
         return None;
     }
     let runtime = match workload.runtime? {
@@ -220,9 +227,7 @@ mod tests {
         ActivityBlockReason, ActivityChange, ActivityChangePage, ActivityHistoryPage,
         ActivityTarget, ActivityTraffic,
     };
-    use headquarter_protocol::firewall_policy::{
-        PolicyCoverage, PolicyCoverageReason, PolicyRevisions,
-    };
+    use headquarter_protocol::firewall_policy::PolicyRevisions;
     use serde_json::json;
 
     use super::*;
@@ -271,6 +276,11 @@ mod tests {
         let mut policy = policy(&container);
         let bindings = ContainerBindings::from_policy(&policy);
         assert!(bindings.contains(&container));
+        policy.workloads[0].reason = Some(PolicyCoverageReason::Unbound);
+        assert!(policy.validate().is_ok());
+        assert!(!ContainerBindings::from_policy(&policy).contains(&container));
+        policy.workloads[0].reason = Some(PolicyCoverageReason::FirstPacketUnverified);
+
         for other in [
             ActivityContainer {
                 target_id: "other".into(),
@@ -295,6 +305,23 @@ mod tests {
         ] {
             assert!(!bindings.contains(&other));
         }
+
+        policy.workloads.push(PolicyWorkload {
+            target: ActivityTarget {
+                kind: ActivityTargetKind::Application,
+                id: container.target_id.clone(),
+            },
+            display_name: "Application with the same ID".into(),
+            runtime: None,
+            instance: None,
+            owner_uid: None,
+            incarnation: None,
+            coverage: None,
+            reason: None,
+        });
+        assert!(policy.validate().is_ok());
+        assert!(ContainerBindings::from_policy(&policy).contains(&container));
+        policy.workloads.pop();
 
         let mut duplicate = policy.workloads[0].clone();
         duplicate.incarnation = None;
