@@ -20,6 +20,7 @@ fn offer(query: ActivityQuery) -> FirewallActivityOffer {
         },
         view: VIEW,
         query,
+        replay: false,
     }
 }
 
@@ -254,4 +255,77 @@ fn callback_codecs_bound_the_complete_json_and_omit_absent_destination_details()
             .err(),
         Some(InvalidActivityReply::Oversized)
     );
+}
+
+#[test]
+fn only_complete_opted_in_first_pages_and_their_replays_carry_proof() {
+    use headquarter_protocol::firewall_activity::ActivityCacheStamp;
+    use headquarter_protocol::firewall_policy::PolicyCacheSettings;
+
+    let stamp = ActivityCacheStamp {
+        device: "palladium:one".to_owned(),
+        grant_generation: "grants:4".to_owned(),
+        cache: PolicyCacheSettings {
+            enabled: true,
+            generation: "cache:6".to_owned(),
+            status_ttl_seconds: 0,
+            rules_ttl_seconds: 0,
+            activity_ttl_seconds: 30,
+            max_memory_mb: 1,
+        },
+        activity_generation: "daemon:activity:12".to_owned(),
+        activity_sequence: "19".to_owned(),
+    };
+    let mut initial = start(None);
+    let mut history = reply(page(json!([blocked("27")]), false, true));
+    assert!(
+        serde_json::to_value(&history)
+            .unwrap()
+            .get("cache_proof")
+            .is_none()
+    );
+    history.cache_proof = Some(stamp.clone());
+    assert!(history.validate_for(&initial, PROJECTION).is_err());
+    initial.replay = true;
+    assert_eq!(history.validate_for(&initial, PROJECTION), Ok(()));
+    for (has_older, can_read_changes) in [(true, true), (false, false)] {
+        let mut history = reply(page(json!([blocked("27")]), has_older, can_read_changes));
+        history.cache_proof = Some(stamp.clone());
+        assert!(history.validate_for(&initial, PROJECTION).is_err());
+    }
+    let mut repeat = offer(ActivityQuery::RepeatFirst {});
+    assert!(repeat.validate().is_err());
+    repeat.replay = true;
+    assert_eq!(repeat.validate(), Ok(()));
+    let wire = serde_json::to_value(&repeat).unwrap();
+    assert_eq!(wire["replay"], true);
+    assert_eq!(wire["query"], json!({"op":"repeat_first"}));
+    let mut invalid_query = wire;
+    invalid_query["query"]["limit"] = json!(1);
+    assert!(serde_json::from_value::<FirewallActivityOffer>(invalid_query).is_err());
+
+    let mut unchanged = reply(json!({"state":"unchanged"}));
+    assert!(unchanged.validate_for(&repeat, PROJECTION).is_err());
+    unchanged.cache_proof = Some(stamp.clone());
+    assert_eq!(unchanged.validate_for(&repeat, PROJECTION), Ok(()));
+    assert!(unchanged.validate_for(&initial, PROJECTION).is_err());
+    assert!(history.validate_for(&repeat, PROJECTION).is_err());
+    let mut wrong_generation = stamp.clone();
+    wrong_generation.activity_generation = "daemon:activity:wrong".to_owned();
+    history.cache_proof = Some(wrong_generation);
+    assert!(history.validate_for(&initial, PROJECTION).is_err());
+
+    let edits: [fn(&mut ActivityCacheStamp); 5] = [
+        |stamp| stamp.cache.enabled = false,
+        |stamp| stamp.cache.activity_ttl_seconds = 0,
+        |stamp| stamp.cache.max_memory_mb = u64::MAX,
+        |stamp| stamp.device = "x".repeat(257),
+        |stamp| stamp.activity_sequence = "18446744073709551616".to_owned(),
+    ];
+    for edit in edits {
+        let mut unusable = stamp.clone();
+        edit(&mut unusable);
+        unchanged.cache_proof = Some(unusable);
+        assert!(unchanged.validate_for(&repeat, PROJECTION).is_err());
+    }
 }

@@ -5,8 +5,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use headquarter_protocol::firewall_activity::{
-    ACTIVITY_VIEW_SECONDS, ActivityChangePage, ActivityFilter as OwnedFilter, ActivityHistoryPage,
-    ActivityProjection, ActivityQuery, ActivityViewId, FirewallActivityOffer,
+    ACTIVITY_VIEW_SECONDS, ActivityCacheStamp, ActivityChangePage, ActivityFilter as OwnedFilter,
+    ActivityHistoryPage, ActivityProjection, ActivityQuery, ActivityViewId, FirewallActivityOffer,
     FirewallActivityReply, FirewallActivityResult as Reply, InvalidActivityReply,
 };
 
@@ -27,7 +27,15 @@ struct LiveView {
     expires: Instant,
     older: Option<ActivityPageCursor>,
     changes: Option<ActivityChangesCursor>,
+    replay: Option<FirstPageReplay>,
 }
+
+struct FirstPageReplay {
+    stamp: ActivityCacheStamp,
+    expires: Instant,
+}
+
+type ResultWithProof = (Reply, Option<ActivityCacheStamp>);
 
 #[derive(Default)]
 pub(crate) struct ActivityViews {
@@ -69,7 +77,7 @@ impl ActivityViews {
                 .get(&offer.view)
                 .map_or(ActivityProjection::Redacted, |view| view.projection),
         };
-        let mut result = self.execute(path, offer, deadline);
+        let (mut result, mut cache_proof) = self.execute(path, offer, deadline);
         if self
             .views
             .get(&offer.view)
@@ -77,20 +85,20 @@ impl ActivityViews {
         {
             self.discard(offer.view, deadline);
             result = Reply::CursorReset;
+            cache_proof = None;
         }
         let mut reply = FirewallActivityReply {
             nonce: offer.read.nonce,
             view: offer.view,
             result,
             sent: now(),
+            cache_proof,
         };
-        let body = match reply
-            .validate_for(offer, projection)
-            .and_then(|()| reply.to_wire())
-        {
+        let body = match encode_reply(&mut reply, offer, projection) {
             Ok(body) => body,
             Err(error) => {
                 self.discard(offer.view, deadline);
+                reply.cache_proof = None;
                 reply.result = match error {
                     InvalidActivityReply::Oversized => Reply::Oversized,
                     InvalidActivityReply::Projection => Reply::Denied,
@@ -108,7 +116,12 @@ impl ActivityViews {
         Some(body)
     }
 
-    fn execute(&mut self, path: &Path, offer: &FirewallActivityOffer, deadline: Instant) -> Reply {
+    fn execute(
+        &mut self,
+        path: &Path,
+        offer: &FirewallActivityOffer,
+        deadline: Instant,
+    ) -> ResultWithProof {
         if let ActivityQuery::Start {
             filter,
             projection,
@@ -116,37 +129,61 @@ impl ActivityViews {
         } = &offer.query
         {
             if self.discard(offer.view, deadline) {
-                return Reply::CursorReset;
+                return (Reply::CursorReset, None);
             }
             if self.views.len() == MAX_VIEWS {
-                return Reply::Unavailable;
+                return (Reply::Unavailable, None);
             }
-            return match LiveView::start(path, filter, *projection, *limit, deadline) {
+            return match LiveView::start(path, filter, *projection, *limit, offer.replay, deadline)
+            {
                 Ok((view, page)) => {
+                    let stamp = view.replay.as_ref().map(|replay| replay.stamp.clone());
                     self.views.insert(offer.view, view);
-                    Reply::Page(page)
+                    (Reply::Page(page), stamp)
                 }
-                Err(error) => read_error(error),
+                Err(error) => (read_error(error), None),
             };
         }
 
         let Some(mut view) = self.views.remove(&offer.view) else {
-            return Reply::CursorReset;
+            return (Reply::CursorReset, None);
         };
         if matches!(offer.query, ActivityQuery::Close {}) {
-            return match view.view.close(deadline) {
-                Ok(()) => Reply::Closed,
-                Err(error) => read_error(error),
+            return (
+                view.view
+                    .close(deadline)
+                    .map_or_else(read_error, |()| Reply::Closed),
+                None,
+            );
+        }
+        if matches!(offer.query, ActivityQuery::RepeatFirst {}) {
+            return match view.repeat_first(deadline) {
+                Ok(stamp) => {
+                    self.views.insert(offer.view, view);
+                    (Reply::Unchanged, Some(stamp))
+                }
+                Err(error) => {
+                    end(view.view, deadline);
+                    let result = if error == ReadError::PermissionDenied {
+                        Reply::Denied
+                    } else {
+                        Reply::CursorReset
+                    };
+                    (result, None)
+                }
             };
         }
+
+        // Even an empty incremental result completes an advancement of the view.
+        view.replay = None;
         match view.advance(&offer.query, deadline) {
             Ok(result) => {
                 self.views.insert(offer.view, view);
-                result
+                (result, None)
             }
             Err(error) => {
                 end(view.view, deadline);
-                read_error(error)
+                (read_error(error), None)
             }
         }
     }
@@ -172,16 +209,26 @@ impl LiveView {
         filter: &OwnedFilter,
         projection: ActivityProjection,
         limit: u16,
+        replay: bool,
         deadline: Instant,
     ) -> Result<(Self, ActivityHistoryPage), ReadError> {
-        let expires = Instant::now() + VIEW_LIFETIME;
+        let started = Instant::now();
+        let expires = started + VIEW_LIFETIME;
         let filter = (filter.kind.is_some() || filter.search.is_some()).then_some(ActivityFilter {
             kind: filter.kind,
             search: filter.search.as_deref(),
         });
-        let view = ActivityView::open(path, filter, projection, deadline.min(expires))?;
+        let (view, before) =
+            ActivityView::open_for_offer(path, filter, projection, replay, deadline.min(expires))?;
         let page = match view.read_page(None, limit, deadline.min(expires)) {
             Ok(page) => page,
+            Err(error) => {
+                end(view, deadline);
+                return Err(error);
+            }
+        };
+        let replay = match first_page_replay(&view, &page, before, started, deadline.min(expires)) {
+            Ok(replay) => replay,
             Err(error) => {
                 end(view, deadline);
                 return Err(error);
@@ -195,9 +242,21 @@ impl LiveView {
                 expires,
                 older,
                 changes,
+                replay,
             },
             payload,
         ))
+    }
+
+    fn repeat_first(&self, deadline: Instant) -> Result<ActivityCacheStamp, ReadError> {
+        let replay = self.replay.as_ref().ok_or(ReadError::CursorReset)?;
+        let cursor = self.changes.as_ref().ok_or(ReadError::CursorReset)?;
+        if replay.expires <= Instant::now() {
+            return Err(ReadError::CursorReset);
+        }
+        self.view
+            .verify_replay(cursor, &replay.stamp, deadline.min(replay.expires))?;
+        Ok(replay.stamp.clone())
     }
 
     fn advance(&mut self, query: &ActivityQuery, deadline: Instant) -> Result<Reply, ReadError> {
@@ -224,8 +283,52 @@ impl LiveView {
                     has_more: changes.has_more,
                 }))
             }
-            ActivityQuery::Start { .. } | ActivityQuery::Close {} => Err(ReadError::InvalidRequest),
+            ActivityQuery::Start { .. }
+            | ActivityQuery::RepeatFirst {}
+            | ActivityQuery::Close {} => Err(ReadError::InvalidRequest),
         }
+    }
+}
+
+fn first_page_replay(
+    view: &ActivityView,
+    page: &ActivityPage,
+    before: Option<ActivityCacheStamp>,
+    started: Instant,
+    deadline: Instant,
+) -> Result<Option<FirstPageReplay>, ReadError> {
+    let Some(stamp) = before.filter(|stamp| {
+        page.older_cursor.is_none()
+            && page.changes_cursor.is_some()
+            && page.generation == stamp.activity_generation
+    }) else {
+        return Ok(None);
+    };
+    let ttl = Duration::from_secs(stamp.cache.activity_ttl_seconds).min(VIEW_LIFETIME);
+    let expires = started + ttl;
+    let after = match view.cache_stamp(deadline) {
+        Ok(after) => after,
+        Err(ReadError::PermissionDenied) => return Err(ReadError::PermissionDenied),
+        Err(_) => return Ok(None),
+    };
+    Ok((after.as_ref() == Some(&stamp) && Instant::now() < expires)
+        .then_some(FirstPageReplay { stamp, expires }))
+}
+
+fn encode_reply(
+    reply: &mut FirewallActivityReply,
+    offer: &FirewallActivityOffer,
+    projection: ActivityProjection,
+) -> Result<Vec<u8>, InvalidActivityReply> {
+    reply.validate_for(offer, projection)?;
+    match reply.to_wire() {
+        // A valid page can still be delivered if just the optional proof exceeds the frame.
+        Err(InvalidActivityReply::Oversized)
+            if matches!(reply.result, Reply::Page(_)) && reply.cache_proof.take().is_some() =>
+        {
+            reply.to_wire()
+        }
+        result => result,
     }
 }
 
@@ -279,6 +382,7 @@ mod tests {
             },
             view: ActivityViewId::new([id; 16]),
             query,
+            replay: false,
         }
     }
 
@@ -295,6 +399,10 @@ mod tests {
     }
 
     fn run(views: &mut ActivityViews, path: &Path, offer: FirewallActivityOffer) -> Value {
+        run_wire(views, path, offer)["result"].clone()
+    }
+
+    fn run_wire(views: &mut ActivityViews, path: &Path, offer: FirewallActivityOffer) -> Value {
         let body = views
             .callback(path, &offer, Instant::now() + Duration::from_secs(2))
             .unwrap();
@@ -303,7 +411,7 @@ mod tests {
         assert_eq!(response.view, offer.view);
         let decoded: Value = serde_json::from_slice(&body).unwrap();
         assert!(!String::from_utf8(body).unwrap().contains("local-"));
-        decoded["result"].clone()
+        decoded
     }
 
     fn success(token: &str, request: Value, result: Value) -> (Value, Vec<u8>) {
@@ -344,6 +452,188 @@ mod tests {
 
     fn closed(token: &str) -> (Value, Vec<u8>) {
         success(token, json!({"op":"close_session"}), json!({"closed":true}))
+    }
+
+    fn replay_capabilities(token: &str, sequence: &str) -> (Value, Vec<u8>) {
+        success(
+            token,
+            json!({"op":"capabilities"}),
+            json!({
+                "version":2,"device":"fixture","grant_generation":"grants:1",
+                "permissions":["activity.read"],"operations":["activity","activity_changes"],
+                "revisions":{"activity_generation":GENERATION,"activity_sequence":sequence},
+                "cache":{"enabled":true,"generation":"fixture","status_ttl_seconds":0,
+                    "rules_ttl_seconds":0,"activity_ttl_seconds":30,"max_memory_mb":1}
+            }),
+        )
+    }
+
+    fn replay_start(
+        token: &str,
+        older: Option<&str>,
+        after: Option<&str>,
+    ) -> Vec<(Value, Vec<u8>)> {
+        let first = page("5", older, Some("local-changes"));
+        let [open, _, page] = opened(token, first);
+        let mut exchanges = vec![open, replay_capabilities(token, "42"), page];
+        if let Some(after) = after {
+            exchanges.push(replay_capabilities(token, after));
+        }
+        exchanges
+    }
+
+    fn replay_offer(query: ActivityQuery, nonce: u8) -> FirewallActivityOffer {
+        FirewallActivityOffer {
+            replay: true,
+            ..offer(1, nonce, query)
+        }
+    }
+
+    fn repeat_offer(nonce: u8) -> FirewallActivityOffer {
+        replay_offer(ActivityQuery::RepeatFirst {}, nonce)
+    }
+
+    fn opt_in_start() -> FirewallActivityOffer {
+        FirewallActivityOffer {
+            replay: true,
+            ..start(1)
+        }
+    }
+
+    fn probe(
+        token: &str,
+        next: &str,
+        upserts: Value,
+        deleted: Value,
+        has_more: bool,
+    ) -> (Value, Vec<u8>) {
+        success(
+            token,
+            json!({"op":"activity_changes","cursor":"local-changes","limit":1}),
+            json!({"generation":GENERATION,"upserts":upserts,"deleted":deleted,"changes_cursor":next,"has_more":has_more}),
+        )
+    }
+
+    #[test]
+    fn replays_only_the_original_complete_page_without_advancing_or_extending_it() {
+        let token = "local-session-1";
+        let mut exchanges = replay_start(token, None, Some("42"));
+        for _ in 0..2 {
+            exchanges.extend([
+                probe(token, "local-changes", json!([]), json!([]), false),
+                replay_capabilities(token, "42"),
+            ]);
+        }
+        exchanges.extend([
+            probe(token, "local-next", json!([]), json!([]), false),
+            closed(token),
+        ]);
+        with_exchanges(exchanges, |path| {
+            let mut views = ActivityViews::default();
+            let start = run_wire(&mut views, path, opt_in_start());
+            assert_eq!(start["result"]["state"], "page");
+            let stamp = &start["cache_proof"];
+            assert_eq!(stamp["activity_sequence"], "42");
+            let id = repeat_offer(5).view;
+            let expiry = views.next_expiry();
+            let replay_expiry = views.views[&id].replay.as_ref().unwrap().expires;
+            for nonce in [5, 6] {
+                let repeated = run_wire(&mut views, path, repeat_offer(nonce));
+                assert_eq!(repeated["result"], json!({"state":"unchanged"}));
+                assert_eq!(&repeated["cache_proof"], stamp);
+                assert_eq!(views.next_expiry(), expiry);
+                assert_eq!(
+                    views.views[&id].replay.as_ref().unwrap().expires,
+                    replay_expiry
+                );
+            }
+            let advanced = run_wire(
+                &mut views,
+                path,
+                replay_offer(ActivityQuery::Incremental { limit: 1 }, 7),
+            );
+            assert_eq!(advanced["result"]["state"], "changes");
+            assert!(advanced.get("cache_proof").is_none());
+            assert_eq!(
+                run(&mut views, path, repeat_offer(8))["state"],
+                "cursor_reset"
+            );
+            assert!(views.views.is_empty());
+        });
+    }
+
+    #[test]
+    fn replay_misses_discard_the_view_even_if_no_visible_rows_changed() {
+        let token = "local-session-1";
+        let stable = || probe(token, "local-changes", json!([]), json!([]), false);
+        for mut miss in [
+            vec![probe(token, "local-next", json!([]), json!([]), false)],
+            vec![probe(token, "local-next", json!([]), json!(["5"]), false)],
+            vec![probe(token, "local-next", json!([]), json!([]), true)],
+            vec![stable(), replay_capabilities(token, "43")],
+        ] {
+            let mut exchanges = replay_start(token, None, Some("42"));
+            exchanges.append(&mut miss);
+            exchanges.push(closed(token));
+            with_exchanges(exchanges, |path| {
+                let mut views = ActivityViews::default();
+                assert_eq!(
+                    run_wire(&mut views, path, opt_in_start())["cache_proof"]["activity_sequence"],
+                    "42"
+                );
+                let response = run_wire(&mut views, path, repeat_offer(5));
+                assert_eq!(response["result"]["state"], "cursor_reset");
+                assert!(response.get("cache_proof").is_none());
+                assert!(views.views.is_empty());
+            });
+        }
+    }
+
+    #[test]
+    fn legacy_partial_or_changed_first_pages_do_not_return_a_proof() {
+        let token = "local-session-1";
+        for (request, older, after) in [
+            (start(1), None, None),
+            (opt_in_start(), Some("local-older"), None),
+            (opt_in_start(), None, Some("43")),
+        ] {
+            let mut exchanges = replay_start(token, older, after);
+            exchanges.push(closed(token));
+            with_exchanges(exchanges, |path| {
+                let mut views = ActivityViews::default();
+                let response = run_wire(&mut views, path, request);
+                assert_eq!(response["result"]["state"], "page");
+                assert!(response.get("cache_proof").is_none());
+                assert_eq!(
+                    run(&mut views, path, repeat_offer(5))["state"],
+                    "cursor_reset"
+                );
+                assert!(views.views.is_empty());
+            });
+        }
+    }
+
+    #[test]
+    fn replay_with_revoked_local_access_returns_denied_and_closes_the_view() {
+        let token = "local-session-1";
+        let mut exchanges = replay_start(token, None, Some("42"));
+        exchanges.extend([
+            probe(token, "local-changes", json!([]), json!([]), false),
+            scoped(
+                token,
+                json!({"op":"capabilities"}),
+                json!({"ok":false,"error":{"code":"permission_denied"}}),
+            ),
+            closed(token),
+        ]);
+        with_exchanges(exchanges, |path| {
+            let mut views = ActivityViews::default();
+            assert_eq!(run(&mut views, path, opt_in_start())["state"], "page");
+            let result = run_wire(&mut views, path, repeat_offer(5));
+            assert_eq!(result["result"]["state"], "denied");
+            assert!(result.get("cache_proof").is_none());
+            assert!(views.views.is_empty());
+        });
     }
 
     #[test]

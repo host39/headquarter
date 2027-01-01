@@ -208,7 +208,7 @@ impl fmt::Debug for PolicyCacheStamp {
     }
 }
 
-#[cfg(feature = "firewall-policy-cache")]
+#[cfg(any(feature = "firewall-policy-cache", feature = "firewall-activity"))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyCacheSettings {

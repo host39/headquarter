@@ -666,6 +666,7 @@ impl Agent {
                 firewall_policy,
                 firewall_policy_conditional: firewall_policy,
                 firewall_activity,
+                firewall_activity_repeat: firewall_activity,
             };
             let reply: LivePollAnswer =
                 self.call(paths::POLL, encode(&message), timeout)

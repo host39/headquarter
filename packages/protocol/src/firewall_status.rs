@@ -29,6 +29,9 @@ pub struct LivePoll {
     #[cfg(feature = "firewall-activity")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub firewall_activity: bool,
+    #[cfg(feature = "firewall-activity")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub firewall_activity_repeat: bool,
 }
 
 /// A v1 answer carrying an offer only for a poll that opted in.

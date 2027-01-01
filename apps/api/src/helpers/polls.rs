@@ -73,7 +73,7 @@ impl Polls {
         stamp: DeviceStamp,
         status: ReadSupport,
         policy: ReadSupport,
-        activity: bool,
+        activity: ReadSupport,
     ) -> Option<HeldRead> {
         let slots = self.lock();
         let current = slots
