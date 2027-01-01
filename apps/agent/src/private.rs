@@ -64,9 +64,14 @@ pub fn open_regular(path: &Path) -> io::Result<File> {
 /// an error.
 #[cfg(any(feature = "update", feature = "router"))]
 pub fn bounded(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    read_bounded(open_regular(path)?, limit)
+}
+
+/// Reads at most `limit` bytes from a file already checked to be regular.
+#[cfg(any(feature = "update", feature = "router"))]
+pub(crate) fn read_bounded(file: File, limit: usize) -> io::Result<Vec<u8>> {
     use std::io::Read as _;
 
-    let file = open_regular(path)?;
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > limit {

@@ -407,16 +407,86 @@ pub struct Updater<'a> {
     pub health: Duration,
 }
 
+/// The spool is writable by the unprivileged agent. On Unix retain its directory descriptor
+/// so every read and removal stays relative to the directory the updater actually opened.
+struct Spool {
+    #[cfg(unix)]
+    directory: std::os::fd::OwnedFd,
+    #[cfg(not(unix))]
+    path: PathBuf,
+}
+
+impl Spool {
+    fn open(path: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use rustix::fs::{Mode, OFlags, open};
+
+            let directory = open(
+                path,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?;
+            Ok(Self { directory })
+        }
+        #[cfg(not(unix))]
+        {
+            if !fs::symlink_metadata(path)?.is_dir() {
+                return Err(io::Error::other("the spool is not a directory"));
+            }
+            Ok(Self {
+                path: path.to_owned(),
+            })
+        }
+    }
+
+    fn read(&self, name: &str, limit: usize) -> io::Result<Vec<u8>> {
+        if Path::new(name).file_name() != Some(std::ffi::OsStr::new(name)) {
+            return Err(io::Error::other("not a spool file name"));
+        }
+        #[cfg(unix)]
+        {
+            use rustix::fs::{Mode, OFlags, openat};
+
+            let file = fs::File::from(openat(
+                &self.directory,
+                name,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?);
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::other("not a regular spool file"));
+            }
+            private::read_bounded(file, limit)
+        }
+        #[cfg(not(unix))]
+        bounded(&self.path.join(name), limit)
+    }
+
+    fn remove(&self, name: &'static str) -> io::Result<()> {
+        debug_assert!(matches!(name, REQUEST | HEALTHY));
+        #[cfg(unix)]
+        let removed = rustix::fs::unlinkat(&self.directory, name, rustix::fs::AtFlags::empty())
+            .map_err(io::Error::from);
+        #[cfg(not(unix))]
+        let removed = fs::remove_file(self.path.join(name));
+        match removed {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+}
+
 impl Updater<'_> {
     /// Carries out the request in the spool, if there is one, and records the outcome for the
     /// agent. Returns the outcome.
     pub fn run(&mut self) -> io::Result<Option<Done>> {
-        // The agent owns the spool: it must be a real directory, not a link elsewhere. The updater
-        // reads from it and removes only its two fixed names, never a listing.
-        if fs::symlink_metadata(&self.paths.spool).is_ok_and(|meta| !meta.is_dir()) {
-            return Err(io::Error::other("the spool is not a directory"));
-        }
-        let request = match bounded(&self.paths.spool.join(REQUEST), SMALL_BYTES) {
+        let spool = match Spool::open(&self.paths.spool) {
+            Ok(spool) => spool,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let request = match spool.read(REQUEST, SMALL_BYTES) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
@@ -426,14 +496,14 @@ impl Updater<'_> {
         let done = match serde_json::from_slice::<Request>(&request) {
             Ok(request) => Done {
                 command: request.command,
-                outcome: match self.update(&request) {
+                outcome: match self.update(&spool, &request) {
                     Ok(()) => Outcome::Applied,
                     Err(reason) => Outcome::Failed { reason },
                 },
             },
             Err(error) => {
                 tracing::warn!(error = %error, "agent.update.request-invalid");
-                remove(&self.paths.spool.join(REQUEST));
+                spool.remove(REQUEST)?;
                 return Ok(None);
             }
         };
@@ -443,11 +513,11 @@ impl Updater<'_> {
         write(&self.paths.work.join(OUTCOME), &bytes, 0o644)?;
         // Removed last: while it exists the agent starts no other update, and once it is gone
         // the `.path` unit does not start the updater again.
-        remove(&self.paths.spool.join(REQUEST));
+        spool.remove(REQUEST)?;
         Ok(Some(done))
     }
 
-    fn update(&mut self, request: &Request) -> Result<(), String> {
+    fn update(&mut self, spool: &Spool, request: &Request) -> Result<(), String> {
         let signed = self
             .keys
             .verify(
@@ -461,7 +531,7 @@ impl Updater<'_> {
                 signed.version
             ));
         }
-        let (target, version) = self.take(&request.target)?;
+        let (target, version) = self.take(spool, &request.target)?;
         let previous = match &self.install {
             Install::File { binary } | Install::Exe { binary, .. } => {
                 let copy = self.paths.work.join(PREVIOUS);
@@ -474,7 +544,7 @@ impl Updater<'_> {
                     .current
                     .as_ref()
                     .ok_or("no copy of the running release to roll back to")?;
-                let (copy, current) = self.take(bundle)?;
+                let (copy, current) = self.take(spool, bundle)?;
                 if current != VERSION {
                     return Err(format!("the rollback copy is {current}, not {VERSION}"));
                 }
@@ -482,7 +552,9 @@ impl Updater<'_> {
             }
         };
         // The marker of an earlier run must not count for this one.
-        remove(&self.paths.spool.join(HEALTHY));
+        spool
+            .remove(HEALTHY)
+            .map_err(|error| format!("the previous health marker could not be removed: {error}"))?;
         tracing::info!(version, "agent.update.installing");
         if let Err(reason) = self.installer.install(&self.install, &target) {
             let reason = end_of(&reason, INSTALLER_BYTES);
@@ -491,7 +563,7 @@ impl Updater<'_> {
         }
         let deadline = Instant::now() + self.health;
         loop {
-            let marker = bounded(&self.paths.spool.join(HEALTHY), SMALL_BYTES).unwrap_or_default();
+            let marker = spool.read(HEALTHY, SMALL_BYTES).unwrap_or_default();
             if String::from_utf8_lossy(&marker).trim() == version {
                 return Ok(());
             }
@@ -521,7 +593,7 @@ impl Updater<'_> {
     /// Checks a bundle from the spool again and copies its artifact into the updater's own
     /// directory, so nothing the agent can change afterwards is installed. Returns the copy
     /// (the bare binary for a tarball) and the release version.
-    fn take(&self, bundle: &Bundle) -> Result<(PathBuf, String), String> {
+    fn take(&self, spool: &Spool, bundle: &Bundle) -> Result<(PathBuf, String), String> {
         let manifest = self
             .keys
             .verify(bundle.manifest.as_bytes(), &bundle.signature)
@@ -533,7 +605,9 @@ impl Updater<'_> {
                 bundle.file
             ));
         }
-        let bytes = read(&self.paths.spool.join(&artifact.file))?;
+        let bytes = spool
+            .read(&artifact.file, ARTIFACT_BYTES)
+            .map_err(|error| format!("{} is unreadable: {error}", artifact.file))?;
         check(artifact, &bytes)?;
         let (bytes, name) = match artifact.kind {
             Package::Tarball => (binary(&bytes)?, BINARY),
@@ -567,12 +641,6 @@ fn check(artifact: &Artifact, bytes: &[u8]) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-/// Reads a regular file of at most [`ARTIFACT_BYTES`], without following a symbolic link.
-fn read(path: &Path) -> Result<Vec<u8>, String> {
-    bounded(path, ARTIFACT_BYTES)
-        .map_err(|error| format!("{} is unreadable: {error}", path.display()))
 }
 
 /// The agent binary inside a release tarball (`headquarter-agent-<version>-<isa>/headquarter-agent`).
@@ -662,6 +730,34 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn updater_spool_reads_file_names_relative_to_the_open_directory() {
+        let fixture = setup();
+        fs::create_dir(&fixture.paths.spool).expect("spool directory");
+        fs::write(fixture.paths.spool.join(REQUEST), b"fixture request").expect("write fixture");
+        let spool = Spool::open(&fixture.paths.spool).expect("open spool");
+        #[cfg(unix)]
+        fs::rename(&fixture.paths.spool, fixture.directory.join("held-spool"))
+            .expect("move the fixture directory");
+        assert_eq!(
+            spool.read(REQUEST, SMALL_BYTES).expect("read"),
+            b"fixture request"
+        );
+        let invalid = spool
+            .read("nested/request.json", SMALL_BYTES)
+            .expect_err("only file names are accepted");
+        assert_eq!(invalid.to_string(), "not a spool file name");
+        spool.remove(REQUEST).expect("remove the fixture");
+        spool.remove(REQUEST).expect("already removed");
+        assert_eq!(
+            spool
+                .read(REQUEST, SMALL_BYTES)
+                .expect_err("removed")
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+    }
 
     /// A signing key and the releases it signed, as the hub would serve them.
     struct Releases {
