@@ -1366,6 +1366,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn firewall_policy_http_coalesces_the_same_session_and_keeps_refresh_separate() {
+        let (test, agent) = LiveFirewallTest::start(ReadKind::Policy).await;
+        let (mut agent, nonce, leader) = test.request(agent).await;
+        let follower = tokio::spawn(crate::helpers::testing::send(
+            test.app.clone(),
+            test.browser_request(&test.admin.token),
+        ));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while test.hub.polls.firewall.policy_readers(test.id) != 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("second browser request joined the outstanding device offer");
+
+        let mut refresh = test.browser_request(&test.admin.token);
+        *refresh.uri_mut() = format!("/api/v1/devices/{}/firewall/policy?refresh=true", test.id)
+            .parse()
+            .unwrap();
+        let busy = tokio::time::timeout(
+            Duration::from_secs(1),
+            crate::helpers::testing::send(test.app.clone(), refresh),
+        )
+        .await
+        .expect("a different refresh choice neither joined nor got another offer");
+        assert_eq!(busy.body["data"]["state"], "unavailable");
+
+        assert_eq!(
+            agent.post(test.callback(), &test.reply(nonce)).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let first = leader.await.unwrap();
+        let second = follower.await.unwrap();
+        for answer in [&first, &second] {
+            assert_eq!(answer.status, StatusCode::OK);
+            assert_eq!(answer.headers[CACHE_CONTROL], "no-store");
+            assert_eq!(answer.body["data"]["state"], "available");
+        }
+        assert_eq!(first.body, second.body);
+        assert_eq!(test.hub.polls.firewall.policy_readers(test.id), 0);
+    }
+
+    #[tokio::test]
     async fn live_firewall_policy_requires_the_owner_admin_and_originating_connection() {
         use crate::helpers::testing;
 
