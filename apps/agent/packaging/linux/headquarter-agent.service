@@ -11,6 +11,8 @@ ConditionPathExists=/var/lib/headquarter-agent/state.json
 
 [Service]
 Type=exec
+# Only the main agent reports a successful poll. Starting offline must still succeed.
+NotifyAccess=main
 ExecStart=/usr/bin/headquarter-agent run
 User=headquarter-agent
 Group=headquarter-agent
