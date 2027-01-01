@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use async_trait::async_trait;
 use headquarter_core::{
     ActivityQuery, Announcement, Audit, AuditAction, Device, DeviceQuery, DeviceRepository,
-    DeviceState, DomainError, DomainResult, Enrollment, EnrollmentToken, Forget, History, LogKey,
-    LogSettings, PaginatedResult,
+    DeviceState, DomainError, DomainResult, Enrollment, EnrollmentToken, FirewallGrantChange,
+    Forget, History, LogKey, LogSettings, PaginatedResult, StoredFirewallGrants,
 };
 use headquarter_protocol::{
     Background, CapabilityId, DevicePolicy, FieldId, KeyHash, Platform, Policy, TokenId,
@@ -18,6 +18,7 @@ use sqlx::types::Json;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::repositories::devices::sqlx_firewall_grants;
 use crate::types::DbPool;
 
 const DEVICE_COLUMNS: &str = "created_at, updated_at, last_seen_at, approved_at, archived_at, \
@@ -737,9 +738,15 @@ impl DeviceRepository for SqlxDeviceRepository {
         if !write(&mut tx, target, KEY).await? {
             return Ok(false);
         }
-        // The new installation holds no settings yet, so it must fetch them.
+        // The record is reused, but the new installation inherits neither grants nor settings.
+        sqlx::query("DELETE FROM firewall_read_grants WHERE device_id = $1")
+            .bind(target.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed(KEY))?;
         sqlx::query(
-            "UPDATE devices SET settings_version = settings_version + 1, settings_seen = 0 \
+            "UPDATE devices SET settings_version = settings_version + 1, settings_seen = 0, \
+             firewall_grant_revision = firewall_grant_revision + 1 \
              WHERE id = $1",
         )
         .bind(target.id)
@@ -773,6 +780,25 @@ impl DeviceRepository for SqlxDeviceRepository {
         record(&mut tx, std::slice::from_ref(audit), KEY).await?;
         commit(tx, KEY).await?;
         Ok(true)
+    }
+
+    async fn firewall_read_grants(
+        &self,
+        device: Uuid,
+        owner: Uuid,
+        grantee: Option<Uuid>,
+    ) -> DomainResult<Option<StoredFirewallGrants>> {
+        sqlx_firewall_grants::read(&self.pool, device, owner, grantee).await
+    }
+
+    async fn change_firewall_read_grant(
+        &self,
+        device: &Device,
+        expected_revision: i64,
+        change: FirewallGrantChange,
+        audit: &Audit,
+    ) -> DomainResult<Option<i64>> {
+        sqlx_firewall_grants::change(self, device, expected_revision, change, audit).await
     }
 
     async fn by_key(&self, key: KeyHash) -> DomainResult<Option<Device>> {
@@ -1439,6 +1465,193 @@ mod tests {
             .await?;
         let stored = setup.repository.get(device.id).await?.expect("kept");
         assert_eq!(stored.owner, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
+    async fn firewall_grants_are_revisioned_and_clear_after_transfer_or_replacement()
+    -> Result<(), BoxError> {
+        use headquarter_core::{FirewallReadGrantInput, FirewallReadScope};
+
+        let setup = setup().await?;
+        let owner_id = account(&setup.pool).await?;
+        let next_id = account(&setup.pool).await?;
+        let grantee = account(&setup.pool).await?;
+        let owner = Caller::Account {
+            id: owner_id,
+            level: Level::User,
+        };
+        let next_owner = Caller::Account {
+            id: next_id,
+            level: Level::User,
+        };
+        let token = setup.token(Some(owner_id), false).await?;
+        let device = setup.service.enroll(enroll(&token, key())).await?;
+        let grant = FirewallReadGrantInput {
+            grantee,
+            scope: FirewallReadScope {
+                policy: true,
+                activity: true,
+                destinations: true,
+            },
+            expires_at: None,
+        };
+        let revision = setup
+            .service
+            .set_firewall_read_grant(&owner, device.id, 0, grant)
+            .await?;
+        assert!(revision > 0);
+        let revoked = setup
+            .service
+            .revoke_firewall_read_grant(&owner, device.id, revision, grantee)
+            .await?;
+        assert!(revoked > revision);
+        let stale = setup
+            .service
+            .set_firewall_read_grant(&owner, device.id, revision, grant)
+            .await;
+        assert_eq!(
+            stale.expect_err("stale grant").code(),
+            "FIREWALL_GRANTS_CHANGED"
+        );
+        let issued = setup
+            .service
+            .set_firewall_read_grant(&owner, device.id, revoked, grant)
+            .await?;
+        assert!(issued > revoked);
+        assert_eq!(
+            setup
+                .actions(device.id)
+                .await?
+                .iter()
+                .filter(|action| *action == "firewall.read-granted")
+                .count(),
+            2
+        );
+
+        setup
+            .service
+            .update(
+                &setup.admin,
+                device.id,
+                DeviceUpdate {
+                    owner: Some(next_id),
+                    ..DeviceUpdate::default()
+                },
+            )
+            .await?;
+        assert!(
+            setup
+                .service
+                .firewall_read_grants(&owner, device.id)
+                .await
+                .is_err()
+        );
+        let transferred = setup
+            .service
+            .firewall_read_grants(&next_owner, device.id)
+            .await?;
+        assert!(transferred.entries.is_empty() && transferred.revision > issued);
+        let stale = setup
+            .repository
+            .change_firewall_read_grant(
+                &device,
+                transferred.revision,
+                FirewallGrantChange::Revoke(grantee),
+                &Audit {
+                    id: Uuid::now_v7(),
+                    at: Timestamp::now(),
+                    actor: Some(owner_id),
+                    device: Some(device.id),
+                    action: AuditAction::FirewallReadRevoked,
+                    details: serde_json::Value::Null,
+                },
+            )
+            .await?;
+        assert!(stale.is_none());
+        let renewed = setup
+            .service
+            .set_firewall_read_grant(&next_owner, device.id, transferred.revision, grant)
+            .await?;
+        let (replacement, _) = setup
+            .service
+            .create_token(
+                &setup.admin,
+                NewToken {
+                    replaces: Some(device.id),
+                    ..NewToken::default()
+                },
+            )
+            .await?;
+        let pending = setup.service.enroll(enroll(&replacement, key())).await?;
+        let replaced = setup.service.approve(&setup.admin, pending.id).await?;
+        assert_eq!(replaced.id, device.id);
+        let final_grants = setup
+            .service
+            .firewall_read_grants(&next_owner, device.id)
+            .await?;
+        assert!(final_grants.entries.is_empty() && final_grants.revision > renewed);
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
+    async fn firewall_grants_follow_account_cascades_and_device_revocation() -> Result<(), BoxError>
+    {
+        use headquarter_core::{FirewallReadGrantInput, FirewallReadScope};
+
+        let setup = setup().await?;
+        let owner_id = account(&setup.pool).await?;
+        let deleted = account(&setup.pool).await?;
+        let other = account(&setup.pool).await?;
+        let owner = Caller::Account {
+            id: owner_id,
+            level: Level::Manager,
+        };
+        let token = setup.token(Some(owner_id), false).await?;
+        let device = setup.service.enroll(enroll(&token, key())).await?;
+        let grant = |grantee| FirewallReadGrantInput {
+            grantee,
+            scope: FirewallReadScope {
+                policy: false,
+                activity: true,
+                destinations: true,
+            },
+            expires_at: None,
+        };
+        let first = setup
+            .service
+            .set_firewall_read_grant(&owner, device.id, 0, grant(deleted))
+            .await?;
+        let second = setup
+            .service
+            .set_firewall_read_grant(&owner, device.id, first, grant(other))
+            .await?;
+        sqlx::query("DELETE FROM auth.users WHERE id = $1")
+            .bind(deleted)
+            .execute(&setup.pool)
+            .await?;
+        let remaining = setup
+            .service
+            .firewall_read_grants(&owner, device.id)
+            .await?;
+        assert!(remaining.revision > second);
+        assert_eq!(
+            remaining
+                .entries
+                .iter()
+                .map(|grant| grant.grantee)
+                .collect::<Vec<_>>(),
+            [other]
+        );
+
+        setup.service.revoke(&setup.admin, device.id).await?;
+        let revoked = setup
+            .service
+            .firewall_read_grants(&owner, device.id)
+            .await?;
+        assert!(revoked.entries.is_empty() && revoked.revision > remaining.revision);
         Ok(())
     }
 

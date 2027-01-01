@@ -5,6 +5,8 @@
 //! Users see the devices they own; managers see every device without its details. The route
 //! guards check the same levels; the service checks them again, so no caller depends on wiring.
 
+mod firewall;
+
 use std::sync::Arc;
 
 use crate::shared::time::rfc3339;

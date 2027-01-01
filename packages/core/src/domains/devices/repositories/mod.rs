@@ -8,7 +8,9 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::domains::commands::CommandRepository;
-use crate::domains::devices::entities::{Audit, AuditAction, Device, EnrollmentToken, Forget};
+use crate::domains::devices::entities::{
+    Audit, AuditAction, Device, EnrollmentToken, FirewallReadGrant, FirewallReadGrants, Forget,
+};
 use crate::domains::releases::ReleaseRepository;
 use crate::shared::errors::DomainResult;
 use crate::shared::types::{PaginatedResult, PaginationOptions};
@@ -61,6 +63,24 @@ pub trait DeviceRepository: CommandRepository + ReleaseRepository {
     /// Deletes `device` (still at its revision) and retires its key; `false` when it changed.
     async fn delete(&self, device: &Device, audit: &Audit) -> DomainResult<bool>;
 
+    /// One device and grant snapshot. `owner` limits the result to that current device owner.
+    /// An optional grantee excludes other recipients' grants from the returned rows.
+    async fn firewall_read_grants(
+        &self,
+        device: Uuid,
+        owner: Uuid,
+        grantee: Option<Uuid>,
+    ) -> DomainResult<Option<StoredFirewallGrants>>;
+    /// Applies a grant change and its audit only while the device, owner and grant revision match.
+    /// An absent grant on revoke is a no-op that returns the current revision.
+    async fn change_firewall_read_grant(
+        &self,
+        device: &Device,
+        expected_revision: i64,
+        change: FirewallGrantChange,
+        audit: &Audit,
+    ) -> DomainResult<Option<i64>>;
+
     /// The device whose current or announced next key is `key`.
     async fn by_key(&self, key: KeyHash) -> DomainResult<Option<Device>>;
     /// Records a request authenticated with `key`, unless the record moved on to another key: last seen, address, and the settings version the agent
@@ -94,6 +114,17 @@ pub trait DeviceRepository: CommandRepository + ReleaseRepository {
     async fn note(&self, audit: &Audit) -> DomainResult<()>;
     /// Audit entries, newest first.
     async fn activity(&self, query: ActivityQuery) -> DomainResult<PaginatedResult<Audit>>;
+}
+
+pub struct StoredFirewallGrants {
+    pub device_revision: i32,
+    pub grants: FirewallReadGrants,
+}
+
+#[derive(Clone, Copy)]
+pub enum FirewallGrantChange {
+    Set(FirewallReadGrant),
+    Revoke(Uuid),
 }
 
 /// Which audit entries to list. Every filter narrows the list.
