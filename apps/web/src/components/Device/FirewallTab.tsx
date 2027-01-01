@@ -20,7 +20,8 @@ const MESSAGES = {
   denied: "You don’t have access to this firewall information.",
   incompatible: "This firewall service version is incompatible with Headquarter.",
   unsupportedAgent: "This device Agent does not support live firewall reads.",
-  unavailable: "The firewall did not respond. Try refreshing in a moment.",
+  unavailable: "Firewall information is currently unavailable. Try refreshing in a moment.",
+  timedOut: "The live firewall request timed out. Refresh to try again.",
   changed: "Firewall policy changed during the read. Refresh to see the current rules.",
   oversized: "This firewall policy is too large to display.",
 } satisfies Record<

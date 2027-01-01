@@ -97,7 +97,7 @@ An expired device heartbeat without a live local poll returns `offline`. A match
 {"target":{"kind":"container","id":"fixture-container"},"expected_revision":"rule:7","expected_incarnation":"instance:2","rule":{"mode":"limit","sites":["example.test"]}}
 ```
 
-`POST /api/v1/devices/{deviceId}/firewall/status?refresh=true` and `POST /api/v1/devices/{deviceId}/firewall/policy?refresh=true` request full reads. The response wraps the state and, when available, the `status` or `policy` payload in `data`. An available Status response looks like this.
+`POST /api/v1/devices/{deviceId}/firewall/status?refresh=true` and `POST /api/v1/devices/{deviceId}/firewall/policy?refresh=true` request full reads. The response wraps the state and, when available, the `status` or `policy` payload in `data`. The Hub returns `timedOut` when the live read exceeds its deadline and the caller still has access. An available Status response looks like this.
 
 ```json
 {"data":{"state":"available","status":{"on":true,"enforcing":true,"statusRevision":"fixture:status:1"}}}

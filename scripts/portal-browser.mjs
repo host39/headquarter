@@ -151,12 +151,16 @@ try {
   const firewall = await open(firewallAnswers);
   const calls = [];
   let denied = false;
+  let timeoutOperation;
   await firewall.route("**/firewall/*", (route) => {
     const request = route.request();
     assert.equal(request.method(), "POST");
     const { pathname, search } = new URL(request.url());
     const operation = pathname.split("/").at(-1);
     calls.push(operation + search);
+    if (operation === timeoutOperation) {
+      return route.fulfill({ json: { data: { state: "timedOut" } } });
+    }
     if (operation === "status") return route.fulfill({ json: { data: status } });
     if (calls.length === 2) {
       return route.fulfill({ json: { data: { state: "unavailable" } } });
@@ -181,8 +185,24 @@ try {
 
   await firewall.setViewportSize({ width: 390, height: 844 });
   assert.equal(await firewall.evaluate(() => document.documentElement.scrollWidth), 390);
-  denied = true;
   const refresh = firewall.getByRole("button", { name: "Refresh" });
+  const timedOut = "The live firewall request timed out. Refresh to try again.";
+  timeoutOperation = "status";
+  let before = calls.length;
+  await refresh.click();
+  await shows(firewall, timedOut);
+  assert.deepEqual(calls.slice(before), ["status?refresh=true"]);
+  await firewall.getByText("Backup Worker").waitFor({ state: "detached" });
+
+  timeoutOperation = "policy";
+  before = calls.length;
+  await refresh.click();
+  await shows(firewall, timedOut);
+  assert.deepEqual(calls.slice(before), ["status?refresh=true", "policy?refresh=true"]);
+  await shows(firewall, "Enforcing");
+
+  timeoutOperation = undefined;
+  denied = true;
   await refresh.focus();
   await refresh.press("Enter");
   await shows(firewall, "You don’t have access to this firewall information.");

@@ -71,6 +71,7 @@ pub enum FirewallStatusDto {
     Denied,
     Incompatible,
     Unavailable,
+    TimedOut,
     Offline,
     UnsupportedAgent,
 }

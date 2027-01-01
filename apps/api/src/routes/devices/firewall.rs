@@ -26,7 +26,7 @@ use headquarter_protocol::firewall_policy::{
 use crate::config::AppState;
 use crate::helpers::firewall_management;
 use crate::helpers::firewall_reads::{
-    ActivityReject, ActivityRequest, DeviceStamp, ReadUnavailable,
+    ActivityReject, ActivityRequest, DeviceStamp, LiveDelivery, ReadUnavailable,
 };
 use crate::routes::devices::parse;
 
@@ -115,12 +115,19 @@ pub(super) async fn policy(
         ) {
             Ok(read) => {
                 let delivery = read
-                    .response(async || matches!(authorize().await, Ok((Some(current), _)) if current == (stamp, authority)))
+                    .response_with_deadline(async || matches!(authorize().await, Ok((Some(current), _)) if current == (stamp, authority)))
                     .await;
                 if authorize().await?.0 == Some((stamp, authority)) {
-                    delivery
-                        .and_then(|delivery| delivery.into_policy_result(authority))
-                        .map_or(FirewallPolicyDto::Unavailable, firewall_policy_dto)
+                    match delivery.and_then(|delivery| {
+                        LiveDelivery::finish_before_deadline(delivery, |delivery| {
+                            delivery.into_policy_result(authority)
+                        })
+                    }) {
+                        Ok(result) => {
+                            result.map_or(FirewallPolicyDto::Unavailable, firewall_policy_dto)
+                        }
+                        Err(_) => FirewallPolicyDto::TimedOut,
+                    }
                 } else {
                     FirewallPolicyDto::Unavailable
                 }
