@@ -10,8 +10,8 @@ catalogs:
       specifier: 2.6.11
       version: 2.6.11
     '@tsconfig/node22':
-      specifier: ^22.0.7
-      version: 22.0.7
+      specifier: ^22.0.8
+      version: 22.0.8
     '@types/node':
       specifier: ^26.6.11
       version: 26.6.11
@@ -31,7 +31,7 @@ importers:
         version: 2.6.11
       '@tsconfig/node22':
         specifier: 'catalog:'
-        version: 22.0.7
+        version: 22.0.8
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
@@ -73,7 +73,7 @@ importers:
         version: https://codeload.github.com/atb00ker/rsauth/tar.gz/eca37a1d4fd8cdb7dda3ef893cd40819fc52505e#path:packages/contracts(zod@4.6.7)
       '@rsauth/vault':
         specifier: github:atb00ker/rsauth#eca37a1d4fd8cdb7dda3ef893cd40819fc52505e&path:packages/vault
-        version: https://codeload.github.com/atb00ker/rsauth/tar.gz/eca37a1d4fd8cdb7dda3ef893cd40819fc52505e#path:packages/vault
+        version: git+https://git@github.com:atb00ker/rsauth.git#eca37a1d4fd8cdb7dda3ef893cd40819fc52505e&path:packages/vault
       '@serenity-kit/opaque':
         specifier: ^1.1.0
         version: 1.1.0
@@ -736,8 +736,8 @@ packages:
     peerDependencies:
       zod: ^4.0.0
 
-  '@rsauth/vault@https://codeload.github.com/atb00ker/rsauth/tar.gz/eca37a1d4fd8cdb7dda3ef893cd40819fc52505e#path:packages/vault':
-    resolution: {path: packages/vault, tarball: https://codeload.github.com/atb00ker/rsauth/tar.gz/eca37a1d4fd8cdb7dda3ef893cd40819fc52505e}
+  '@rsauth/vault@git+https://git@github.com:atb00ker/rsauth.git#eca37a1d4fd8cdb7dda3ef893cd40819fc52505e&path:packages/vault':
+    resolution: {commit: eca37a1d4fd8cdb7dda3ef893cd40819fc52505e, path: packages/vault, repo: git@github.com:atb00ker/rsauth.git, type: git}
     version: 0.1.0
 
   '@rsbuild/core@2.3.10':
@@ -1102,8 +1102,8 @@ packages:
   '@tailwindcss/postcss@4.3.5':
     resolution: {integrity: sha512-FAV37Tlx9wBiT/hkfgVD0Q6CWsP2oUX3lf28nrfjW8+ksILjnpuFulUqWDfNR4/ZiEHHDRBX8DUTzD1Rys687A==}
 
-  '@tsconfig/node22@22.0.7':
-    resolution: {integrity: sha512-xnYM5q+HTeLm+jRBIB7Mu61OyOmNpgzPmJuhwPODSyITDPIWVK2TXxn/+O5fJ4n/P0u/gPsgSyPw/Dl3Cz/L4g==}
+  '@tsconfig/node22@22.0.8':
+    resolution: {integrity: sha512-l0JRIZDVOduDmdmT2785f5vjfJFggs3myL09gg+kH3m8TOM90Xk36kIpMEef6ZFYb4RmkeCEP600HuoGtZvHTA==}
 
   '@tybys/wasm-util@0.10.5':
     resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
@@ -3915,7 +3915,7 @@ snapshots:
     dependencies:
       zod: 4.6.7
 
-  '@rsauth/vault@https://codeload.github.com/atb00ker/rsauth/tar.gz/eca37a1d4fd8cdb7dda3ef893cd40819fc52505e#path:packages/vault': {}
+  '@rsauth/vault@git+https://git@github.com:atb00ker/rsauth.git#eca37a1d4fd8cdb7dda3ef893cd40819fc52505e&path:packages/vault': {}
 
   '@rsbuild/core@2.3.10':
     dependencies:
@@ -4260,7 +4260,7 @@ snapshots:
       postcss: 8.5.35
       tailwindcss: 4.3.5
 
-  '@tsconfig/node22@22.0.7': {}
+  '@tsconfig/node22@22.0.8': {}
 
   '@tybys/wasm-util@0.10.5':
     dependencies:
