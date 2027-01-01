@@ -10,20 +10,20 @@ host39/ztnet#22 asked for a way for an administrator to tell private network tra
 
 ## Decision
 
-- **No traffic logs.** The agent collects no per-connection, flow, conntrack, NetFlow or traffic logs from routers, servers, desktops or phones, and the hub stores and shows none. This is a permanent exclusion like call logs and browsing history ([ADR-010](./010-consent-and-permission-model.md)), not a field waiting to be added: the field catalog (`packages/protocol/src/catalog.rs`) gets no id for it, so it cannot travel.
+- **No traffic-log collection.** The agent collects no per-connection, flow, conntrack, NetFlow or traffic logs from routers, servers, desktops or phones. The field catalog (`packages/protocol/src/catalog.rs`) permanently excludes this telemetry, alongside call logs and browsing history ([ADR-010](./010-consent-and-permission-model.md)).
 - **Configuration and state stay.** Fields that describe how a device is set up remain: addresses, DNS, `net.tailnet` (which exit node, whether it is online), and on OpenWrt hosts, routes, DHCP leases, WireGuard peers (endpoint and last handshake, no byte counters) and firewall zone policies. None of them says what traffic passed.
-- **ZTNET firewall Activity is not collected.** The blocked attempts that ZTNET's per-app firewall keeps on the device stay there; the agent has no source for them.
+- **On-demand Palladium Activity.** [Headquarter #208](https://github.com/host39/headquarter/issues/208) adds a separate live read of firewall decisions that Palladium already retains on the connected device. The device opts in and Palladium grants the local agent access. Headquarter checks the current browser session and device authorization before dispatch and again before delivery. Destination details require the separate local grant. The firewall endpoint uses the enrolled live connection and serves responses with `Cache-Control: no-store`; Activity payloads stay out of durable hub and agent storage, logs and backups. The device's own retention policy determines how far back a person can read. See [Live Firewall Reads](../server-data.md#live-firewall-reads).
 
 ## Consequences
 
 ### Positive
 
-- An administrator cannot see what members browse or connect to through Headquarter, which keeps monitoring from turning into surveillance.
-- No traffic data to store, cap or secure on the hub or on small routers.
+- General device monitoring excludes members’ browsing and connections. Device-retained firewall decisions are available only in the opted-in, authorized live view.
+- The hub keeps no traffic history. Each device sets its own firewall Activity retention.
 
 ### Negative
 
-- Headquarter cannot answer which traffic left through an exit. Routing is checked by its configuration and state only.
+- Headquarter checks routing from its configuration and state. Its firewall view covers only decisions the connected device retained.
 
 ### Other Programs' Logs
 

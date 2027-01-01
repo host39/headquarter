@@ -269,7 +269,7 @@ pub async fn serve(
                 }
             }
             drop(lifetime);
-            firewall.leave_policy_connection(&id);
+            firewall.leave_status_and_policy_connection(&id);
             place.places.leave(place.id, key);
         });
     }

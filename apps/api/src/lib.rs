@@ -170,8 +170,11 @@ async fn forget_revoked_policy(
     let response = next.run(Request::from_parts(parts, body)).await;
     if response.status().is_success() {
         match session {
-            Some(session) => state.polls.firewall.sign_out_policy_session(session),
-            None => state.polls.firewall.invalidate_policy(None),
+            Some(session) => state
+                .polls
+                .firewall
+                .sign_out_status_and_policy_session(session),
+            None => state.polls.firewall.invalidate_status_and_policy(None),
         }
     }
     response

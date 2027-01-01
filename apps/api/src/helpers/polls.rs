@@ -86,7 +86,7 @@ impl Polls {
 
     /// Wakes the held poll of `device`.
     pub fn wake(&self, device: Uuid) {
-        self.firewall.invalidate_policy(Some(device));
+        self.firewall.invalidate_status_and_policy(Some(device));
         if let Some(slot) = self.lock().get(&device) {
             slot.notify.notify_waiters();
         }
@@ -94,7 +94,7 @@ impl Polls {
 
     /// Wakes every held poll, after a change that concerns all devices.
     pub fn wake_all(&self) {
-        self.firewall.invalidate_policy(None);
+        self.firewall.invalidate_status_and_policy(None);
         for slot in self.lock().values() {
             slot.notify.notify_waiters();
         }
