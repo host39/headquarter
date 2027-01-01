@@ -16,6 +16,7 @@ use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::firewall_policy::PolicyCacheSettings;
 pub use crate::firewall_policy::{
     PolicyTarget as ActivityTarget, PolicyTargetKind as ActivityTargetKind,
 };
@@ -48,6 +49,9 @@ pub struct FirewallActivityOffer {
     pub read: FirewallRead,
     pub view: ActivityViewId,
     pub query: ActivityQuery,
+    /// This offer supports a proof for a complete first page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replay: bool,
 }
 
 impl fmt::Debug for FirewallActivityOffer {
@@ -63,6 +67,9 @@ impl FirewallActivityOffer {
         self.read.validate()?;
         if self.view.0 == self.read.nonce {
             return Err(Invalid::Range("activity view id"));
+        }
+        if matches!(&self.query, ActivityQuery::RepeatFirst {}) && !self.replay {
+            return Err(Invalid::Range("activity replay"));
         }
         if let ActivityQuery::Start { filter, .. } = &self.query
             && !filter.valid()
@@ -96,6 +103,8 @@ pub enum ActivityQuery {
     Incremental {
         limit: u16,
     },
+    /// Confirm the original complete first page without advancing the view.
+    RepeatFirst {},
     Close {},
 }
 
@@ -105,7 +114,7 @@ impl ActivityQuery {
             Self::Start { limit, .. } | Self::OlderPage { limit } | Self::Incremental { limit } => {
                 Some(*limit)
             }
-            Self::Close {} => None,
+            Self::RepeatFirst {} | Self::Close {} => None,
         }
     }
 }
@@ -149,6 +158,60 @@ pub struct FirewallActivityReply {
     pub view: ActivityViewId,
     pub result: FirewallActivityResult,
     pub sent: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_proof: Option<ActivityCacheStamp>,
+}
+
+/// Local evidence for reuse of one complete first page of Activity.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivityCacheStamp {
+    pub device: String,
+    pub grant_generation: String,
+    pub cache: PolicyCacheSettings,
+    pub activity_generation: String,
+    pub activity_sequence: String,
+}
+
+impl fmt::Debug for ActivityCacheStamp {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ActivityCacheStamp")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ActivityCacheStamp {
+    /// Consumers apply independent session, age, and memory bounds before reuse.
+    pub fn can_reuse(&self) -> bool {
+        let cache = &self.cache;
+        cache.enabled
+            && cache.activity_ttl_seconds > 0
+            && cache.max_memory_mb > 0
+            && cache.max_memory_mb.checked_mul(1024 * 1024).is_some()
+            && [
+                cache.status_ttl_seconds,
+                cache.rules_ttl_seconds,
+                cache.activity_ttl_seconds,
+            ]
+            .into_iter()
+            .all(|ttl| i64::try_from(ttl).is_ok())
+            && [
+                &self.device,
+                &self.grant_generation,
+                &cache.generation,
+                &self.activity_generation,
+            ]
+            .into_iter()
+            .all(|value| valid_identifier(value))
+            && !self.activity_sequence.is_empty()
+            && self.activity_sequence.len() <= 20
+            && self
+                .activity_sequence
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
+            && self.activity_sequence.parse::<u64>().is_ok()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -161,6 +224,7 @@ pub struct FirewallActivityReply {
 pub enum FirewallActivityResult {
     Page(ActivityHistoryPage),
     Changes(ActivityChangePage),
+    Unchanged,
     Closed,
     CursorReset,
     Denied,
@@ -293,8 +357,21 @@ impl FirewallActivityReply {
         {
             return Err(InvalidActivityReply::Projection);
         }
-        use ActivityQuery::{Close, Incremental, OlderPage, Start};
+        use ActivityQuery::{Close, Incremental, OlderPage, RepeatFirst, Start};
         use FirewallActivityResult as Reply;
+        if let Some(proof) = &self.cache_proof {
+            if !offer.replay || !proof.can_reuse() {
+                return Err(InvalidActivityReply::Invalid);
+            }
+            match (&offer.query, &self.result) {
+                (Start { .. }, Reply::Page(page))
+                    if !page.has_older
+                        && page.can_read_changes
+                        && page.generation == proof.activity_generation => {}
+                (RepeatFirst {}, Reply::Unchanged) => {}
+                _ => return Err(InvalidActivityReply::Mismatched),
+            }
+        }
         match (&offer.query, &self.result) {
             (Start { limit, .. }, Reply::Page(page)) => page.validate(*limit, projection),
             (OlderPage { limit }, Reply::Page(page)) if !page.can_read_changes => {
@@ -307,8 +384,9 @@ impl FirewallActivityReply {
                 *limit,
                 projection,
             ),
+            (RepeatFirst {}, Reply::Unchanged) if self.cache_proof.is_some() => Ok(()),
             (Close {}, Reply::Closed) => Ok(()),
-            (_, Reply::Page(_) | Reply::Changes(_) | Reply::Closed) => {
+            (_, Reply::Page(_) | Reply::Changes(_) | Reply::Closed | Reply::Unchanged) => {
                 Err(InvalidActivityReply::Mismatched)
             }
             (

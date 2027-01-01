@@ -154,6 +154,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
             firewall_policy_conditional: false,
             #[cfg(feature = "firewall-activity")]
             firewall_activity: false,
+            #[cfg(feature = "firewall-activity")]
+            firewall_activity_repeat: false,
         }
     );
     assert_eq!(round_trip(&compatible), old);
@@ -171,6 +173,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         firewall_policy_conditional: false,
         #[cfg(feature = "firewall-activity")]
         firewall_activity: false,
+        #[cfg(feature = "firewall-activity")]
+        firewall_activity_repeat: false,
     });
     assert_eq!(opted_in["firewall_status"], true);
     assert_eq!(serde_json::from_value::<Poll>(opted_in).unwrap(), poll);
@@ -184,6 +188,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         firewall_policy_conditional: false,
         #[cfg(feature = "firewall-activity")]
         firewall_activity: false,
+        #[cfg(feature = "firewall-activity")]
+        firewall_activity_repeat: false,
     });
     assert_eq!(policy_only["firewall_policy"], true);
     assert!(policy_only.get("firewall_status").is_none());
@@ -271,6 +277,8 @@ fn activity_poll_extensions_require_explicit_opt_in() {
         #[cfg(feature = "firewall-policy-cache")]
         firewall_policy_conditional: false,
         firewall_activity: true,
+        #[cfg(feature = "firewall-activity")]
+        firewall_activity_repeat: false,
     });
     assert_eq!(activity_only["firewall_activity"], true);
     assert!(activity_only.get("firewall_policy").is_none());
@@ -287,6 +295,7 @@ fn activity_poll_extensions_require_explicit_opt_in() {
             budget_ms: 1000,
         },
         view: ActivityViewId::new([1; 16]),
+        replay: false,
         query: ActivityQuery::Start {
             filter: ActivityFilter {
                 kind: None,

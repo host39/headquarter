@@ -8,6 +8,7 @@ use headquarter_protocol::firewall_activity::{
 };
 use jiff::Timestamp;
 
+use crate::helpers::firewall_reads::cache::ReadCache;
 use crate::helpers::firewall_reads::{
     ConnectionId, DeviceStamp, Duration, FirewallRead, Instant, Scope, Secret, Slots, Uuid,
     authority_current, random_secret,
@@ -37,6 +38,7 @@ impl ActivityRequest {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ActivityReject {
     Unavailable,
+    ReplayMiss,
     Reset,
     Invalid,
     Denied,
@@ -45,11 +47,12 @@ pub enum ActivityReject {
 #[derive(Clone)]
 pub(super) struct ActivityView {
     pub(super) scope: Scope,
-    stamp: DeviceStamp,
+    pub(super) stamp: DeviceStamp,
     pub(super) authority: FirewallReadAuthorization,
     pub(super) connection: ConnectionId,
-    id: ActivityViewId,
-    expires: Instant,
+    pub(super) id: ActivityViewId,
+    pub(super) opened: Instant,
+    pub(super) expires: Instant,
     projection: ActivityProjection,
     generation: Option<String>,
     has_older: bool,
@@ -60,6 +63,7 @@ pub(super) struct PendingActivity {
     pub(super) previous: Option<Secret>,
     pub(super) offer: FirewallActivityOffer,
     pub(super) view: ActivityView,
+    pub(super) may_cache: bool,
 }
 
 pub struct ActivityDelivery {
@@ -111,6 +115,7 @@ impl Slots {
         connection: &ConnectionId,
         read: FirewallRead,
         request: ActivityRequest,
+        replay: bool,
     ) -> Result<PendingActivity, ActivityReject> {
         let now = Instant::now();
         let wall = self.clock.now();
@@ -138,17 +143,28 @@ impl Slots {
                 {
                     return Err(ActivityReject::Reset);
                 }
+                if matches!(query, ActivityQuery::RepeatFirst {})
+                    && (!replay || !self.cache.has_activity(view, now))
+                {
+                    return Err(ActivityReject::ReplayMiss);
+                }
                 view.clone()
             }
         };
         let offer = FirewallActivityOffer {
             read,
             view: view.id,
+            replay: replay
+                && matches!(
+                    request.query,
+                    ActivityQuery::Start { .. } | ActivityQuery::RepeatFirst {}
+                ),
             query: request.query,
         };
         offer.validate().map_err(|_| ActivityReject::Invalid)?;
         Ok(PendingActivity {
             previous: request.receipt,
+            may_cache: offer.replay,
             offer,
             view,
         })
@@ -179,6 +195,7 @@ impl Slots {
         let id = random_secret()
             .map(|secret| ActivityViewId::new(secret.0))
             .ok_or(ActivityReject::Unavailable)?;
+        let opened = Instant::now();
         Ok(ActivityView {
             scope,
             stamp,
@@ -186,7 +203,8 @@ impl Slots {
             connection: connection.clone(),
             id,
             projection,
-            expires: Instant::now() + VIEW_LIFETIME,
+            opened,
+            expires: opened + VIEW_LIFETIME,
             generation: None,
             has_older: false,
             incremental: false,
@@ -230,10 +248,39 @@ impl PendingActivity {
 
     pub(super) fn deliver(
         &self,
-        result: FirewallActivityResult,
+        reply: FirewallActivityReply,
         views: &mut std::collections::HashMap<Secret, ActivityView>,
+        cache: &mut ReadCache,
+        now: Instant,
     ) -> Option<ActivityDelivery> {
         let mut view = self.view.clone();
+        let FirewallActivityReply {
+            result,
+            cache_proof,
+            ..
+        } = reply;
+        let result = if matches!(result, FirewallActivityResult::Unchanged) {
+            let Some(page) = cache_proof.and_then(|proof| cache.repeat_activity(&view, proof, now))
+            else {
+                cache.forget_activity(&view);
+                return Some(ActivityDelivery {
+                    receipt: None,
+                    result: FirewallActivityResult::CursorReset,
+                });
+            };
+            FirewallActivityResult::Page(page)
+        } else {
+            if self.may_cache
+                && let (
+                    ActivityQuery::Start { .. },
+                    FirewallActivityResult::Page(page),
+                    Some(proof),
+                ) = (&self.offer.query, &result, cache_proof)
+            {
+                cache.remember_activity(&view, proof, page, now);
+            }
+            result
+        };
         match &result {
             FirewallActivityResult::Page(page) => {
                 view.generation = Some(page.generation.clone());
@@ -242,6 +289,7 @@ impl PendingActivity {
             }
             FirewallActivityResult::Changes(_) => {}
             _ => {
+                cache.forget_activity(&view);
                 return Some(ActivityDelivery {
                     receipt: None,
                     result,
@@ -270,6 +318,7 @@ impl ActivityView {
             ActivityQuery::Start { .. } => false,
             ActivityQuery::OlderPage { .. } => self.has_older,
             ActivityQuery::Incremental { .. } => !self.has_older && self.incremental,
+            ActivityQuery::RepeatFirst {} => !self.has_older && self.incremental,
             ActivityQuery::Close {} => true,
         }
     }
@@ -279,10 +328,180 @@ impl ActivityView {
 mod tests {
     use std::sync::Arc;
 
-    use headquarter_protocol::firewall_activity::{ActivityFilter, ActivityHistoryPage};
+    use headquarter_protocol::firewall_activity::{
+        ActivityCacheStamp, ActivityFilter, ActivityHistoryPage,
+    };
+    use headquarter_protocol::firewall_policy::PolicyCacheSettings;
 
     use super::*;
     use crate::helpers::firewall_reads::{FirewallReads, ReadSupport};
+
+    fn proof(ttl: u64) -> ActivityCacheStamp {
+        ActivityCacheStamp {
+            device: "palladium:device".to_owned(),
+            grant_generation: "grant:1".to_owned(),
+            cache: PolicyCacheSettings {
+                enabled: true,
+                generation: "cache:1".to_owned(),
+                status_ttl_seconds: 0,
+                rules_ttl_seconds: 0,
+                activity_ttl_seconds: ttl,
+                max_memory_mb: 1,
+            },
+            activity_generation: "activity:1".to_owned(),
+            activity_sequence: "7".to_owned(),
+        }
+    }
+
+    fn page() -> ActivityHistoryPage {
+        ActivityHistoryPage {
+            generation: "activity:1".to_owned(),
+            entries: Vec::new(),
+            has_older: false,
+            can_read_changes: true,
+        }
+    }
+
+    #[test]
+    fn repeated_activity_pages_keep_the_earlier_of_cache_and_view_expiry() {
+        let mut slots = Slots::default();
+        let lifetime = Arc::new(());
+        let connection = ConnectionId::new(&lifetime);
+        let (device, authority) = DeviceStamp::test_authority();
+        let scope = Scope {
+            device: Uuid::now_v7(),
+            caller: Uuid::now_v7(),
+            session: Uuid::now_v7(),
+        };
+        let now = Instant::now();
+        for (ttl, expiry) in [(1, 1), (60, 2)] {
+            let mut view = slots
+                .new_activity(
+                    scope,
+                    device,
+                    &connection,
+                    authority,
+                    ActivityProjection::Redacted,
+                )
+                .unwrap();
+            view.opened = now;
+            view.expires = now + Duration::from_secs(2);
+            let proof = proof(ttl);
+            let page = page();
+            slots.cache.remember_activity(
+                &view,
+                proof.clone(),
+                &page,
+                now + Duration::from_millis(500),
+            );
+            let deadline = now + Duration::from_secs(expiry);
+            assert!(
+                slots
+                    .cache
+                    .repeat_activity(&view, proof.clone(), deadline - Duration::from_millis(1))
+                    .is_some()
+            );
+            assert!(
+                slots
+                    .cache
+                    .repeat_activity(&view, proof, deadline)
+                    .is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn activity_capability_downgrade_keeps_the_view_closable_without_retaining_its_page() {
+        let broker = Arc::new(FirewallReads::default());
+        let lifetime = Arc::new(());
+        let connection = ConnectionId::new(&lifetime);
+        let (stamp, authority) = DeviceStamp::test_authority();
+        let (device, caller, session) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let hold = || {
+            broker.hold_reads(
+                device,
+                connection.clone(),
+                stamp,
+                ReadSupport::None,
+                ReadSupport::None,
+                ReadSupport::Conditional,
+            )
+        };
+        let request = |receipt, query| ActivityRequest {
+            caller,
+            session,
+            authority,
+            receipt,
+            query,
+        };
+        let mut held = hold();
+        let read = broker
+            .start_activity(
+                device,
+                stamp,
+                request(
+                    None,
+                    ActivityQuery::Start {
+                        filter: ActivityFilter::default(),
+                        projection: ActivityProjection::Redacted,
+                        limit: 1,
+                    },
+                ),
+            )
+            .unwrap();
+        let nonce = (&mut held.offer).await.unwrap().read.nonce;
+        broker.lock().pending.get_mut(&device).unwrap().approved = true;
+        let offer = broker
+            .for_dispatch(device, &connection, stamp, nonce)
+            .unwrap()
+            .activity
+            .unwrap();
+        assert!(offer.replay);
+
+        broker.observe_activity(device, &connection, ReadSupport::Basic, Some(stamp));
+        assert!(broker.complete_activity(
+            device,
+            &connection,
+            stamp,
+            FirewallActivityReply {
+                nonce,
+                view: offer.view,
+                result: FirewallActivityResult::Page(page()),
+                cache_proof: Some(proof(30)),
+                sent: 1,
+            }
+        ));
+        let receipt = read
+            .response(async || true)
+            .await
+            .unwrap()
+            .into_activity_result(authority)
+            .unwrap()
+            .receipt
+            .unwrap();
+        drop(held);
+        let _held = hold();
+        assert_eq!(
+            broker
+                .start_activity(
+                    device,
+                    stamp,
+                    request(Some(receipt), ActivityQuery::RepeatFirst {})
+                )
+                .err(),
+            Some(ActivityReject::ReplayMiss),
+        );
+        assert!(broker.has_activity_receipt(device, stamp, caller, session, receipt, authority));
+        assert!(
+            broker
+                .start_activity(
+                    device,
+                    stamp,
+                    request(Some(receipt), ActivityQuery::Close {})
+                )
+                .is_ok()
+        );
+    }
 
     #[tokio::test]
     async fn continuation_reserves_without_spending_until_dispatch() {
@@ -299,7 +518,7 @@ mod tests {
             stamp,
             ReadSupport::None,
             ReadSupport::None,
-            true,
+            ReadSupport::Basic,
         );
         let initial = broker
             .start_activity(
@@ -330,6 +549,7 @@ mod tests {
             &connection,
             stamp,
             FirewallActivityReply {
+                cache_proof: None,
                 nonce: first.read.nonce,
                 view: activity.view,
                 sent: 1,
@@ -357,7 +577,7 @@ mod tests {
             stamp,
             ReadSupport::None,
             ReadSupport::None,
-            true,
+            ReadSupport::Basic,
         );
         let request = |session| ActivityRequest {
             caller,
@@ -390,7 +610,7 @@ mod tests {
             stamp,
             ReadSupport::None,
             ReadSupport::None,
-            true,
+            ReadSupport::Basic,
         );
         let dispatched = broker
             .start_activity(device, stamp, request(session))

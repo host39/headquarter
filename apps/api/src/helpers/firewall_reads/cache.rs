@@ -1,16 +1,21 @@
-//! Volatile Status and Policy snapshots. A candidate is only an offer to ask the same live device to confirm
+//! Volatile firewall snapshots. A candidate is only an offer to ask the same live device to confirm
 //! its revision and grant. Only a fresh, matching reply can release an entry to an authorized caller.
 
 use std::collections::HashMap;
 
 use headquarter_core::FirewallReadAuthorization;
+use headquarter_protocol::firewall_activity::{
+    ActivityCacheStamp, ActivityHistoryPage, ActivityViewId,
+};
 use headquarter_protocol::firewall_policy::{
-    FirewallPolicyResult, PolicyCacheProof, PolicyCacheStamp, PolicyConditional, PolicySnapshot,
+    FirewallPolicyResult, PolicyCacheProof, PolicyCacheSettings, PolicyCacheStamp,
+    PolicyConditional, PolicySnapshot,
 };
 use headquarter_protocol::firewall_status::{StatusCacheStamp, StatusConditional};
 use headquarter_protocol::{FirewallStatus, FirewallStatusReply, FirewallStatusResult};
 use jiff::Timestamp;
 
+use crate::helpers::firewall_reads::activity::ActivityView;
 use crate::helpers::firewall_reads::{
     ConnectionId, DeviceStamp, Duration, Instant, Scope, Uuid, authority_current,
 };
@@ -43,12 +48,14 @@ pub(super) struct StatusRead {
 pub(super) enum CacheKind {
     Policy,
     Status,
+    Activity,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct CacheKey {
     scope: Scope,
     kind: CacheKind,
+    view: Option<ActivityViewId>,
 }
 
 impl CacheKey {
@@ -56,6 +63,7 @@ impl CacheKey {
         Self {
             scope,
             kind: CacheKind::Policy,
+            view: None,
         }
     }
 
@@ -63,6 +71,15 @@ impl CacheKey {
         Self {
             scope,
             kind: CacheKind::Status,
+            view: None,
+        }
+    }
+
+    fn activity(view: &ActivityView) -> Self {
+        Self {
+            scope: view.scope,
+            kind: CacheKind::Activity,
+            view: Some(view.id),
         }
     }
 }
@@ -71,33 +88,46 @@ impl CacheKey {
 enum Stamp {
     Policy(PolicyCacheStamp),
     Status(StatusCacheStamp),
+    Activity(ActivityCacheStamp),
 }
 
 impl Stamp {
     fn policy(&self) -> Option<&PolicyCacheStamp> {
         match self {
             Self::Policy(stamp) => Some(stamp),
-            Self::Status(_) => None,
+            _ => None,
         }
     }
 
     fn status(&self) -> Option<&StatusCacheStamp> {
         match self {
             Self::Status(stamp) => Some(stamp),
-            Self::Policy(_) => None,
+            _ => None,
+        }
+    }
+
+    fn context(&self) -> (&str, &str, &PolicyCacheSettings) {
+        match self {
+            Self::Policy(stamp) => (&stamp.device, &stamp.grant_generation, &stamp.cache),
+            Self::Status(stamp) => (&stamp.device, &stamp.grant_generation, &stamp.cache),
+            Self::Activity(stamp) => (&stamp.device, &stamp.grant_generation, &stamp.cache),
         }
     }
 
     fn agrees_with(&self, other: &Self) -> bool {
+        let context = self.context();
+        let other_context = other.context();
         match (self, other) {
+            (Self::Policy(_), Self::Policy(_))
+            | (Self::Status(_), Self::Status(_))
+            | (Self::Activity(_), Self::Activity(_)) => self == other,
             (Self::Policy(policy), Self::Status(status))
             | (Self::Status(status), Self::Policy(policy)) => {
-                policy.device != status.device
-                    || (policy.cache == status.cache
-                        && policy.grant_generation == status.grant_generation
+                context.0 != other_context.0
+                    || (context == other_context
                         && policy.revisions.status_revision == status.status_revision)
             }
-            _ => self == other,
+            _ => context.0 != other_context.0 || context == other_context,
         }
     }
 }
@@ -168,6 +198,90 @@ impl ReadCache {
     pub(super) fn invalidate_kind(&mut self, device: Uuid, kind: CacheKind) {
         self.entries
             .retain(|key, _| key.scope.device != device || key.kind != kind);
+    }
+
+    pub(super) fn invalidate_stateless(&mut self, device: Option<Uuid>) {
+        self.entries.retain(|key, _| {
+            key.kind == CacheKind::Activity || device.is_some_and(|id| id != key.scope.device)
+        });
+    }
+
+    pub(super) fn forget_activity(&mut self, view: &ActivityView) {
+        self.entries.remove(&CacheKey::activity(view));
+    }
+
+    pub(super) fn has_activity(&self, view: &ActivityView, now: Instant) -> bool {
+        self.activity_entry(view, now).is_some()
+    }
+
+    fn activity_entry(&self, view: &ActivityView, now: Instant) -> Option<&Entry> {
+        self.entry(
+            CacheKey::activity(view),
+            &view.connection,
+            view.stamp,
+            Some(view.authority),
+            now,
+        )
+    }
+
+    pub(super) fn remember_activity(
+        &mut self,
+        view: &ActivityView,
+        proof: ActivityCacheStamp,
+        page: &ActivityHistoryPage,
+        now: Instant,
+    ) {
+        if !proof.can_reuse()
+            || page.has_older
+            || !page.can_read_changes
+            || page.generation != proof.activity_generation
+        {
+            return;
+        }
+        let Ok(bytes) = serde_json::to_vec(page) else {
+            return;
+        };
+        let ttl = proof.cache.activity_ttl_seconds;
+        let expiry = expires(view.opened, ttl).min(view.expires);
+        if now >= expiry {
+            return;
+        }
+        let limit = memory_limit(proof.cache.max_memory_mb);
+        let stamp = Stamp::Activity(proof);
+        self.observe_proof(view.scope.device, &stamp);
+        let id = self.next();
+        self.store(
+            CacheKey::activity(view),
+            Entry {
+                id,
+                connection: view.connection.clone(),
+                device: view.stamp,
+                authority: Some(view.authority),
+                stamp,
+                limit,
+                bytes: bytes.into_boxed_slice(),
+                expiry,
+                accessed: id,
+            },
+            now,
+        );
+    }
+
+    pub(super) fn repeat_activity(
+        &mut self,
+        view: &ActivityView,
+        proof: ActivityCacheStamp,
+        now: Instant,
+    ) -> Option<ActivityHistoryPage> {
+        let stamp = Stamp::Activity(proof);
+        self.observe_proof(view.scope.device, &stamp);
+        if self.activity_entry(view, now)?.stamp != stamp {
+            return None;
+        }
+        let access = self.next();
+        let entry = self.entries.get_mut(&CacheKey::activity(view))?;
+        entry.accessed = access;
+        serde_json::from_slice(&entry.bytes).ok()
     }
 
     fn observe_proof(&mut self, device: Uuid, stamp: &Stamp) {

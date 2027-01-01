@@ -308,6 +308,7 @@ pub(super) async fn activity(
         return Err(destinations_denied().into());
     }
     let receipt = input.receipt;
+    let repeat = matches!(input.query, ActivityQuery::RepeatFirst {});
     let read = state.polls.firewall.start_activity(
         id,
         stamp,
@@ -332,6 +333,12 @@ pub(super) async fn activity(
         }
         Err(ActivityReject::Reset) => {
             return Ok(activity_response(None, FirewallActivityResult::CursorReset));
+        }
+        Err(ActivityReject::ReplayMiss) => {
+            return Ok(activity_response(
+                receipt,
+                FirewallActivityResult::Unavailable,
+            ));
         }
         Err(ActivityReject::Unavailable) => {
             return Ok(activity_response(None, FirewallActivityResult::Unavailable));
@@ -359,7 +366,10 @@ pub(super) async fn activity(
     } else {
         FirewallActivityResult::Unavailable
     };
-    Ok(activity_response(None, result))
+    Ok(activity_response(
+        receipt.filter(|_| repeat && !lost),
+        result,
+    ))
 }
 
 fn destinations_denied() -> DomainError {

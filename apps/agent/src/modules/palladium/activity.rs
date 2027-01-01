@@ -5,12 +5,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use headquarter_protocol::firewall_activity::ActivityFilter as OwnedFilter;
 pub use headquarter_protocol::firewall_activity::{
     ActivityBlockReason, ActivityChange, ActivityEvent, ActivityProjection, ActivityRecord,
     ActivityTarget, ActivityTargetKind, ActivityTraffic,
 };
+use headquarter_protocol::firewall_activity::{ActivityCacheStamp, ActivityFilter as OwnedFilter};
+use headquarter_protocol::firewall_policy::PolicyCacheSettings;
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::modules::palladium::{
     ActivityFilter, ActivitySession, MAX_WAIT, ReadError, ReadQuery, SESSION_LIFETIME,
@@ -85,39 +87,76 @@ impl ActivityView {
         projection: ActivityProjection,
         deadline: Instant,
     ) -> Result<Self, ReadError> {
+        Self::open_for_offer(path, filter, projection, false, deadline).map(|(view, _)| view)
+    }
+
+    pub(crate) fn open_for_offer(
+        path: &Path,
+        filter: Option<ActivityFilter<'_>>,
+        projection: ActivityProjection,
+        replay: bool,
+        deadline: Instant,
+    ) -> Result<(Self, Option<ActivityCacheStamp>), ReadError> {
         validate_activity_filter(filter)?;
         let now = Instant::now();
         let deadline = deadline.min(now + MAX_WAIT);
         let close_budget =
             (deadline.saturating_duration_since(now) / 4).min(Duration::from_millis(250));
         let read_deadline = deadline - close_budget;
-        let grants: &[&str] = match projection {
-            ActivityProjection::Redacted => &[ACTIVITY_READ],
-            ActivityProjection::WithDestinations => &[ACTIVITY_READ, DESTINATIONS_READ],
-        };
+        let grants = grants_for(projection);
         let token = open_scoped_session(path, grants, read_deadline)?;
         let session = ActivitySession {
             socket_path: path.to_owned(),
             token,
             expires: now + SESSION_LIFETIME,
         };
-        let incremental = match negotiate(&session, grants, read_deadline) {
-            Ok(incremental) => incremental,
+        let (incremental, stamp) = match negotiate(&session, grants, replay, read_deadline) {
+            Ok(capabilities) => capabilities,
             Err(error) => {
                 let _ = session.close(deadline);
                 return Err(error);
             }
         };
-        Ok(Self {
-            identity: Arc::new(()),
-            session,
-            filter: filter.map(|filter| OwnedFilter {
-                kind: filter.kind,
-                search: filter.search.map(str::to_owned),
-            }),
-            projection,
-            incremental,
-        })
+        Ok((
+            Self {
+                identity: Arc::new(()),
+                session,
+                filter: filter.map(|filter| OwnedFilter {
+                    kind: filter.kind,
+                    search: filter.search.map(str::to_owned),
+                }),
+                projection,
+                incremental,
+            },
+            stamp,
+        ))
+    }
+
+    pub(crate) fn cache_stamp(
+        &self,
+        deadline: Instant,
+    ) -> Result<Option<ActivityCacheStamp>, ReadError> {
+        let (_, stamp) = negotiate(&self.session, grants_for(self.projection), true, deadline)?;
+        Ok(stamp)
+    }
+
+    pub(crate) fn verify_replay(
+        &self,
+        cursor: &ActivityChangesCursor,
+        expected: &ActivityCacheStamp,
+        deadline: Instant,
+    ) -> Result<(), ReadError> {
+        // This is a probe, not the view's next incremental read.
+        let changes = self.read_changes(cursor, 1, deadline)?;
+        if changes.changes_cursor.0.value != cursor.0.value
+            || changes.has_more
+            || !changes.upserts.is_empty()
+            || !changes.deleted.is_empty()
+            || self.cache_stamp(deadline)?.as_ref() != Some(expected)
+        {
+            return Err(ReadError::CursorReset);
+        }
+        Ok(())
     }
 
     pub fn read_page(
@@ -253,18 +292,27 @@ impl ActivityView {
     }
 }
 
+fn grants_for(projection: ActivityProjection) -> &'static [&'static str] {
+    match projection {
+        ActivityProjection::Redacted => &[ACTIVITY_READ],
+        ActivityProjection::WithDestinations => &[ACTIVITY_READ, DESTINATIONS_READ],
+    }
+}
+
 fn negotiate(
     session: &ActivitySession,
     grants: &[&str],
+    replay: bool,
     deadline: Instant,
-) -> Result<bool, ReadError> {
-    let reply: Capabilities = serde_json::from_value(read_query(
+) -> Result<(bool, Option<ActivityCacheStamp>), ReadError> {
+    session.check_lifetime()?;
+    let value = read_query(
         &session.socket_path,
         ReadQuery::Capabilities,
         Some(&session.token),
-        deadline,
-    )?)
-    .map_err(|_| ReadError::Incompatible)?;
+        deadline.min(session.expires),
+    )?;
+    let reply = Capabilities::deserialize(&value).map_err(|_| ReadError::Incompatible)?;
     if reply.permissions.len() != grants.len()
         || !grants
             .iter()
@@ -276,7 +324,26 @@ fn negotiate(
         return Err(ReadError::Unsupported);
     }
     remaining(deadline)?;
-    Ok(reply.operations.iter().any(|op| op == "activity_changes"))
+    let incremental = reply.operations.iter().any(|op| op == "activity_changes");
+    let stamp = if replay && incremental {
+        cache_stamp(&value)
+    } else {
+        None
+    };
+    Ok((incremental, stamp))
+}
+
+fn cache_stamp(value: &Value) -> Option<ActivityCacheStamp> {
+    let stamp = ActivityCacheStamp {
+        device: value["device"].as_str()?.to_owned(),
+        grant_generation: value["grant_generation"].as_str()?.to_owned(),
+        cache: PolicyCacheSettings::deserialize(value.get("cache")?).ok()?,
+        activity_generation: value["revisions"]["activity_generation"]
+            .as_str()?
+            .to_owned(),
+        activity_sequence: value["revisions"]["activity_sequence"].as_str()?.to_owned(),
+    };
+    stamp.can_reuse().then_some(stamp)
 }
 
 #[cfg(test)]
