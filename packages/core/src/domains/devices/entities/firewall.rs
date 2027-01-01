@@ -1,4 +1,4 @@
-//! Owner-issued, read-only firewall consent on one enrolled device.
+//! Owner-issued firewall consent on one enrolled device.
 
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -15,6 +15,8 @@ pub struct FirewallReadScope {
     pub activity: bool,
     /// Owner consent for Activity destinations. The local firewall must independently authorize it.
     pub destinations: bool,
+    /// Independent owner consent for management. Read authorization uses only the read scopes.
+    pub management: bool,
 }
 
 impl FirewallReadScope {

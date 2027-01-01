@@ -48,9 +48,10 @@ impl DeviceService {
             scope,
             expires_at,
         } = input;
-        if !scope.policy && !scope.activity {
+        if !scope.policy && !scope.activity && !scope.management {
             return Err(
-                DomainError::validation("Choose policy or Activity access.").with_field("scope")
+                DomainError::validation("Choose policy, Activity, or management access.")
+                    .with_field("scope"),
             );
         }
         if scope.destinations && !scope.activity {
@@ -100,6 +101,7 @@ impl DeviceService {
                 "policy": scope.policy,
                 "activity": scope.activity,
                 "destinations": scope.destinations,
+                "management": scope.management,
                 "expiresAt": expires_at.map(rfc3339),
             }),
         );
@@ -320,6 +322,7 @@ mod tests {
                     policy,
                     activity,
                     destinations,
+                    management: false,
                 },
                 expires_at: None,
             }
@@ -395,6 +398,33 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn management_only_consent_neither_reads_nor_exposes_destinations() {
+        let setup = Setup::new();
+        let initial = setup.set(0, setup.input(true, true, true)).await.unwrap();
+        let expires_at = setup.clock.now() + SignedDuration::from_secs(60);
+        let mut input = setup.input(false, false, false);
+        input.scope.management = true;
+        input.expires_at = Some(expires_at);
+
+        let mut invalid = input;
+        invalid.scope.destinations = true;
+        assert!(setup.set(initial, invalid).await.is_err());
+        let revision = setup.set(initial, input).await.unwrap();
+        assert!(revision > initial);
+        for kind in [FirewallReadKind::Policy, FirewallReadKind::Activity] {
+            assert!(setup.access(kind).await.is_err());
+        }
+        let stored = setup
+            .service
+            .firewall_read_grants(&setup.owner, setup.device)
+            .await
+            .unwrap();
+        assert_eq!(stored.revision, revision);
+        assert_eq!(stored.entries[0].scope, input.scope);
+        assert_eq!(stored.entries[0].expires_at, Some(expires_at));
     }
 
     #[tokio::test]

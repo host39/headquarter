@@ -10,6 +10,9 @@ pub struct FirewallReadScopeDto {
     pub policy: bool,
     pub activity: bool,
     pub destinations: bool,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional, as = "Option<_>"))]
+    pub management: bool,
 }
 
 /// The owner edits grants using the decimal revision from their latest list.
@@ -52,6 +55,8 @@ pub enum FirewallPolicyDto {
     Incompatible,
     Oversized,
     Unavailable,
+    Offline,
+    UnsupportedAgent,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]

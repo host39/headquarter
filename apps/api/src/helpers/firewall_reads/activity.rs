@@ -10,8 +10,8 @@ use jiff::Timestamp;
 
 use crate::helpers::firewall_reads::cache::ReadCache;
 use crate::helpers::firewall_reads::{
-    ConnectionId, DeviceStamp, Duration, FirewallRead, Instant, Scope, Secret, Slots, Uuid,
-    authority_current, random_secret,
+    ConnectionId, DeviceStamp, Duration, FirewallRead, Instant, ReadUnavailable, Scope, Secret,
+    Slots, Uuid, authority_current, random_secret,
 };
 
 const VIEW_LIFETIME: Duration = Duration::from_secs(45);
@@ -37,11 +37,26 @@ impl ActivityRequest {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ActivityReject {
-    Unavailable,
+    Read(ReadUnavailable),
     ReplayMiss,
     Reset,
     Invalid,
     Denied,
+}
+
+impl From<ReadUnavailable> for ActivityReject {
+    fn from(error: ReadUnavailable) -> Self {
+        Self::Read(error)
+    }
+}
+
+impl ActivityReject {
+    pub(super) fn availability(self) -> ReadUnavailable {
+        match self {
+            Self::Read(error) => error,
+            _ => ReadUnavailable::Unavailable,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -190,11 +205,11 @@ impl Slots {
             })
             .count();
         if self.activity.len() + initializing >= MAX_VIEWS {
-            return Err(ActivityReject::Unavailable);
+            return Err(ReadUnavailable::Unavailable.into());
         }
         let id = random_secret()
             .map(|secret| ActivityViewId::new(secret.0))
-            .ok_or(ActivityReject::Unavailable)?;
+            .ok_or(ReadUnavailable::Unavailable)?;
         let opened = Instant::now();
         Ok(ActivityView {
             scope,

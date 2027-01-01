@@ -274,21 +274,20 @@ async fn poll(
     let hub = device.wait(state.agent.wait());
     let wait = message.wait.map_or(hub, |wait| wait.min(hub));
     let wait = Duration::from_secs(u64::from(wait));
-    let mut firewall =
-        if (firewall_status || firewall_policy || firewall_activity) && !wait.is_zero() {
-            DeviceStamp::eligible(&device).and_then(|stamp| {
-                state.polls.hold_firewall(
-                    &hold,
-                    peer.connection.clone(),
-                    stamp,
-                    status,
-                    policy,
-                    activity,
-                )
-            })
-        } else {
-            None
-        };
+    let mut firewall = if wait.is_zero() {
+        None
+    } else {
+        stamp.and_then(|stamp| {
+            state.polls.hold_firewall(
+                &hold,
+                peer.connection.clone(),
+                stamp,
+                status,
+                policy,
+                activity,
+            )
+        })
+    };
     let offer = tokio::select! {
         () = woken => None,
         () = tokio::time::sleep(wait) => return Ok(poll_reply(answer, None)),
@@ -983,6 +982,12 @@ mod tests {
             assert_eq!(first.body["state"], "active");
             let mut services = testing::services();
             services.devices = hub.devices.clone();
+            services.telemetry = TelemetryService::new(
+                hub.repository.clone(),
+                hub.repository.clone(),
+                hub.clock.clone(),
+                1,
+            );
             let app = testing::with_services_and_polls(
                 testing::config(),
                 auth.clone(),
@@ -1005,7 +1010,11 @@ mod tests {
         }
 
         fn browser_request(&self, token: &str) -> Request<axum::body::Body> {
-            let route = match self.kind {
+            self.browser_request_for(self.kind, token)
+        }
+
+        fn browser_request_for(&self, kind: ReadKind, token: &str) -> Request<axum::body::Body> {
+            let route = match kind {
                 ReadKind::Status => "status",
                 ReadKind::Policy => "policy",
                 ReadKind::Activity => unreachable!("Activity uses its own request body"),
@@ -1263,6 +1272,15 @@ mod tests {
             .unwrap();
         respond(&mut wrong, &initial, history.clone()).await;
         assert!(!browser.is_finished());
+        let lost = crate::helpers::testing::send(
+            test.app.clone(),
+            request(
+                json!({"receipt":headquarter_protocol::Secret([99; 16]),"query":{"op":"close"}}),
+            ),
+        )
+        .await;
+        assert_eq!(lost.body["data"]["result"]["state"], "cursor_reset");
+
         respond(&mut agent, &initial, history).await;
         let answer = browser.await.unwrap();
         assert_eq!(answer.headers[CACHE_CONTROL], "no-store");
@@ -1457,6 +1475,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn firewall_http_distinguishes_recent_no_poll_offline_and_unsupported_agent() {
+        use crate::helpers::testing::send;
+
+        let (test, mut agent) = LiveFirewallTest::start(ReadKind::Status).await;
+        let reads = async |expected: &str, activity_expected: &str| {
+            let status = test.browser_request_for(ReadKind::Status, &test.admin.token);
+            let policy = test.browser_request_for(ReadKind::Policy, &test.admin.token);
+            let activity = test.activity_request(json!({
+                "query":{"op":"start","projection":"redacted","limit":2}
+            }));
+            let (status, policy, activity) = tokio::join!(
+                send(test.app.clone(), status),
+                send(test.app.clone(), policy),
+                send(test.app.clone(), activity),
+            );
+            for response in [&status, &policy, &activity] {
+                assert_eq!(response.status, StatusCode::OK);
+                assert_eq!(response.headers[CACHE_CONTROL], "no-store");
+            }
+            assert_eq!(status.body["data"]["state"], expected);
+            assert_eq!(policy.body["data"]["state"], expected);
+            assert_eq!(activity.body["data"]["result"]["state"], activity_expected);
+            assert!(activity.body["data"]["receipt"].is_null());
+        };
+        reads("unavailable", "unavailable").await;
+        // The fixture uses a one-second Linux wait, so its heartbeat window is 17 seconds.
+        test.hub.clock.advance(jiff::SignedDuration::from_secs(18));
+        reads("offline", "offline").await;
+
+        let settings = test.settings;
+        let waiting = tokio::spawn(async move {
+            agent
+                .post(paths::POLL, &json!({"settings":settings,"sent":2}))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !test.hub.polls.firewall.is_held(test.id) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("held poll without firewall opt-in");
+        reads("unsupportedAgent", "unsupported_agent").await;
+        let reply = waiting.await.unwrap();
+        assert_eq!(reply.status, StatusCode::OK);
+        assert!(reply.body.get("firewall_status").is_none());
+        assert!(reply.body.get("firewall_policy").is_none());
+        assert!(reply.body.get("firewall_activity").is_none());
+    }
+
+    #[tokio::test]
     async fn live_firewall_status_returns_only_from_the_held_tls_connection() {
         let (test, agent) = LiveFirewallTest::start(ReadKind::Status).await;
         let agent = test.successful_read(agent).await;
@@ -1507,6 +1576,7 @@ mod tests {
                             policy: true,
                             activity,
                             destinations,
+                            management: false,
                         },
                         expires_at: None,
                     },

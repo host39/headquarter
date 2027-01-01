@@ -165,7 +165,30 @@ async fn a_device_owner_can_grant_and_revoke_with_the_current_revision() {
     assert_eq!(listed.body["data"]["revision"], revision);
     let entry = &listed.body["data"]["grants"][0];
     assert_eq!(entry["accountId"], reader.id.to_string());
-    assert_eq!(entry["scope"], grant_input("0")["scope"]);
+    let mut default_scope = grant_input("0")["scope"].clone();
+    default_scope["management"] = json!(false);
+    assert_eq!(entry["scope"], default_scope);
+
+    let management =
+        json!({"policy": false, "activity": false, "destinations": false, "management": true});
+    let replaced = send(
+        app.clone(),
+        build(
+            "PUT",
+            &grant,
+            Some(&owner),
+            Some(json!({
+                "revision": revision, "scope": management, "expiresAt": null
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(replaced.status, StatusCode::OK);
+    let revision = replaced.body["data"]
+        .as_str()
+        .expect("replacement revision");
+    let listed = send(app.clone(), build("GET", &grants, Some(&owner), None)).await;
+    assert_eq!(listed.body["data"]["grants"][0]["scope"], management);
 
     let revoke = format!("{grant}?revision={revision}");
     let revoked = send(app.clone(), build("DELETE", &revoke, Some(&owner), None)).await;

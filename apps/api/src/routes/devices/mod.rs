@@ -37,7 +37,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::config::AppState;
-use crate::helpers::firewall_reads::DeviceStamp;
+use crate::helpers::firewall_reads::{DeviceStamp, ReadUnavailable};
 use crate::routes::devices::firewall::ReadRefresh;
 use crate::routes::devices::serializer::{expiry, id, to_platform};
 
@@ -268,32 +268,47 @@ async fn firewall_status(
             return Err(DomainError::forbidden("Administrator access is required."));
         }
         let device = state.devices.get(&caller, id).await?;
-        Ok(DeviceStamp::eligible(&device))
+        Ok((
+            DeviceStamp::eligible(&device),
+            state.telemetry.online(&device),
+        ))
     };
-    let status = if let Some(stamp) = authorize().await?
-        && let Some(read) = match (binding, caller.id()) {
-            (Some((_, session)), Some(caller)) => {
-                state
-                    .polls
-                    .firewall
-                    .start_session_status(id, stamp, caller, session, query.refresh)
+    let (stamp, online) = authorize().await?;
+    let data = if let Some(stamp) = stamp {
+        let session =
+            binding.and_then(|(_, session)| caller.id().map(|account| (account, session)));
+        match state
+            .polls
+            .firewall
+            .start_status(id, stamp, session, query.refresh)
+        {
+            Ok(read) => {
+                let delivery = read
+                    .response(async || matches!(authorize().await, Ok((Some(current), _)) if current == stamp))
+                    .await;
+                if authorize().await?.0 == Some(stamp) {
+                    delivery
+                        .and_then(|delivery| delivery.into_fresh_result())
+                        .map_or(FirewallStatusDto::Unavailable, firewall_status_dto)
+                } else {
+                    FirewallStatusDto::Unavailable
+                }
             }
-            _ => state.polls.firewall.start(id, stamp),
-        } {
-        let delivery = read
-            .response(async || matches!(authorize().await, Ok(Some(current)) if current == stamp))
-            .await;
-        if authorize().await? == Some(stamp) {
-            delivery
-                .and_then(|delivery| delivery.into_fresh_result())
-                .unwrap_or(FirewallStatusResult::Unavailable)
-        } else {
-            FirewallStatusResult::Unavailable
+            Err(ReadUnavailable::UnsupportedAgent) => FirewallStatusDto::UnsupportedAgent,
+            Err(ReadUnavailable::NoLocalPoll) if !online => FirewallStatusDto::Offline,
+            Err(_) => FirewallStatusDto::Unavailable,
         }
     } else {
-        FirewallStatusResult::Unavailable
+        FirewallStatusDto::Unavailable
     };
-    let data = match status {
+    Ok((
+        [(CACHE_CONTROL, "no-store")],
+        Json(DetailsResponse { data }),
+    ))
+}
+
+fn firewall_status_dto(status: FirewallStatusResult) -> FirewallStatusDto {
+    match status {
         FirewallStatusResult::Available(status) => {
             FirewallStatusDto::Available(FirewallStatusDetailsDto {
                 on: status.on,
@@ -307,11 +322,7 @@ async fn firewall_status(
         FirewallStatusResult::Unavailable | FirewallStatusResult::Unchanged => {
             FirewallStatusDto::Unavailable
         }
-    };
-    Ok((
-        [(CACHE_CONTROL, "no-store")],
-        Json(DetailsResponse { data }),
-    ))
+    }
 }
 
 #[utoipa::path(

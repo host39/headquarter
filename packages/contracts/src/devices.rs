@@ -71,6 +71,8 @@ pub enum FirewallStatusDto {
     Denied,
     Incompatible,
     Unavailable,
+    Offline,
+    UnsupportedAgent,
 }
 
 /// How long a new token stays valid.
