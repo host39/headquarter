@@ -198,12 +198,15 @@ try {
   await firewall.setViewportSize({ width: 1440, height: 900 });
   await firewall.goto(devicePage);
   await shows(firewall, "workstation");
-  assert.equal(await firewall.getByRole("link", { name: "Firewall" }).count(), 0);
+  assert.equal(await firewall.getByRole("link", { name: "Firewall", exact: true }).count(), 0);
   assert.equal(await firewall.getByRole("link", { name: "Open Palladium" }).count(), 0);
   assert.deepEqual(calls, []);
   firewallAnswers[deviceApi] = { data: linux };
   await firewall.clock.runFor(31_000);
-  await firewall.getByRole("link", { name: "Firewall" }).click();
+  await shows(firewall, "Enforcing");
+  assert.deepEqual(calls, ["status"]);
+  calls.length = 0;
+  await firewall.getByRole("link", { name: "Open Firewall", exact: true }).click();
   await shows(firewall, "Backup Worker");
   await shows(firewall, "Enforcing");
   await shows(firewall, "Saved Block");
@@ -469,7 +472,7 @@ try {
   assert.equal(externalRequests[0].headers.authorization, undefined);
   await popup.close();
   firewallAvailability = "offline";
-  await firewall.getByRole("link", { name: "Firewall" }).click();
+  await firewall.getByRole("link", { name: "Firewall", exact: true }).click();
   await shows(firewall, /Device offline. Firewall rules and network activity/);
   assert.equal(await openPalladium.count(), 0);
   firewallAnswers[deviceApi] = { data: { ...linked, online: false } };
