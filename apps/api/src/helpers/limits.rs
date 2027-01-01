@@ -122,6 +122,16 @@ impl Network {
         }
     }
 
+    /// A single trusted proxy address or a CIDR range.
+    pub(crate) fn proxy(entry: &str) -> Option<Self> {
+        if entry.contains('/') {
+            return entry.parse().ok();
+        }
+        let address = entry.parse::<IpAddr>().ok()?.to_canonical();
+        let prefix = if address.is_ipv4() { 32 } else { 128 };
+        Some(Self { address, prefix })
+    }
+
     /// Parses a comma-separated list; `None` when an entry is not a range.
     pub fn list(value: &str) -> Option<Vec<Self>> {
         value
