@@ -123,6 +123,7 @@ impl Hub {
                 socket,
                 tls,
                 networks,
+                Arc::from([]),
                 Default::default(),
                 app,
                 firewall,
