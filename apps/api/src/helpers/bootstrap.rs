@@ -68,6 +68,7 @@ impl Accounts {
         let env = Env::load();
         let config = AppConfig::parse(&env)?;
         let auth_config = AuthConfig::parse(env.as_ref())?;
+        crate::config::account_keys(&auth_config)?;
         let smtp = account_mail(&env, config.environment, &auth_config)?;
         headquarter_logger::init(LoggerOptions {
             environment: config.environment,

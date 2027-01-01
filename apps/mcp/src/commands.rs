@@ -64,7 +64,7 @@ pub async fn login(store: &Store, name: &str, options: Login) -> McpResult<()> {
                 signin::verify_code(&server, &challenge, &code, AGENT).await?
             }
             signin::PasswordStep::Portal => return Err(McpError::Usage(
-                "Complete authenticator setup in the Headquarter portal, then sign in here again."
+                "In the Headquarter portal, set up an authenticator or generate recovery codes in Account Settings, then sign in here again."
                     .into(),
             )),
         }

@@ -37,7 +37,11 @@ export const PeopleSection: FC = () => {
   const [inviting, setInviting] = useState(false);
   const [asking, setAsking] = useState<Asking>();
   /** The token of a link that sets a password. It is shown once. */
-  const [enrollment, setEnrollment] = useState<{ enrollment: string; signInEmail?: string }>();
+  const [enrollment, setEnrollment] = useState<{
+    enrollment: string;
+    signInEmail?: string;
+    passkeysEnded?: number;
+  }>();
   const change = useChange(
     ({ id, ...changes }: { id: string; role?: UserRole; disabled?: boolean }) =>
       changePerson(id, changes),
@@ -162,6 +166,12 @@ export const PeopleSection: FC = () => {
           {enrollment.signInEmail && (
             <p className="mt-3 text-[13px] text-muted">
               {enrollment.signInEmail} can still sign in by email after this reset.
+            </p>
+          )}
+          {Boolean(enrollment.passkeysEnded) && (
+            <p className="mt-3 text-[13px] text-muted">
+              This reset revoked sign-in passkeys. The account holder can register replacements
+              after signing in.
             </p>
           )}
         </Dialog>

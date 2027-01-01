@@ -9,6 +9,7 @@ export type Topic =
   | "alerts"
   | "commands"
   | "tokens"
+  | "passkeys"
   | "hub-key"
   | "apps"
   | "people"

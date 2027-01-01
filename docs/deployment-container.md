@@ -58,6 +58,8 @@ People confirm a sign-in address in Settings under Account. The portal uses the 
 
 To enable two-factor sign-in, set `AUTH_MFA=true` and generate a separate `AUTH_MFA_KEY` using the command for `AUTH_ENCRYPTION_KEY`. When replacing it, keep the old key in `AUTH_MFA_KEY_PREVIOUS` until existing factors are resealed or re-enrolled. Accounts in `AUTH_MFA_REQUIRED_ROLES` set up an authenticator in the portal at sign-in. People can save single-use sign-in recovery codes in Account Settings. The `headquarter-mcp login` command prompts for an authenticator or recovery code on an enrolled account. Complete first enrollment in the portal.
 
+To enable security keys, also set `AUTH_MFA_WEBAUTHN=true`, choose a stable `AUTH_WEBAUTHN_RP_ID`, and include the hub's public HTTPS origin in `AUTH_WEBAUTHN_ORIGINS`. Add `passkey` to `AUTH_METHODS` alongside `password` to allow passkey sign-in. Account Settings distinguishes sign-in passkeys from keys used for the second step. Keep an authenticator or recovery codes available before removing a lost key. Password recovery can revoke registered sign-in passkeys. Register replacements after signing in again.
+
 In **Account**, add an email address and confirm it with the mailed code. Confirmed addresses can use a mailed code or link to sign in and can recover a forgotten password. Recovery keeps the account's existing second factor. Account mail and alert email use separate SMTP settings. See the [RSAuth recovery contract](https://github.com/atb00ker/rsauth/blob/6c0ee40/docs/account-recovery.md).
 
 ### The Hub's Own Agent

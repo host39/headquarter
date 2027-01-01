@@ -39,6 +39,9 @@ export function describe(error: unknown): string {
   }
   // `fetch` throws a `TypeError` when no answer comes.
   if (error instanceof TypeError) return "Headquarter cannot be reached.";
+  if (error instanceof DOMException && error.name === "NotAllowedError") {
+    return "The security key prompt was canceled or timed out. Try again.";
+  }
   return error instanceof Error ? error.message : "Something went wrong.";
 }
 
