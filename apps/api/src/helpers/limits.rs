@@ -8,14 +8,20 @@ use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Buckets kept before full ones are dropped.
-const PRUNE_ABOVE: usize = 4096;
+/// Bound the number of tracked keys and the work of reclaiming idle buckets.
+const MAX_BUCKETS: usize = 4096;
+const PRUNE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// A token bucket per key: `capacity` requests at once, one more every `every`.
 pub struct Buckets<K> {
     capacity: f64,
     every: Duration,
-    buckets: Mutex<HashMap<K, Bucket>>,
+    state: Mutex<BucketState<K>>,
+}
+
+struct BucketState<K> {
+    buckets: HashMap<K, Bucket>,
+    last_prune: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -29,17 +35,33 @@ impl<K: Copy + Eq + Hash> Buckets<K> {
         Self {
             capacity: f64::from(capacity),
             every,
-            buckets: Mutex::new(HashMap::new()),
+            state: Mutex::new(BucketState {
+                buckets: HashMap::new(),
+                last_prune: None,
+            }),
         }
     }
 
-    /// Takes a token for `key`, or returns how long until the next one.
+    /// Takes a token for `key`, or returns how long to wait before retrying.
     pub fn take(&self, key: K, now: Instant) -> Result<(), Duration> {
-        let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
-        if buckets.len() > PRUNE_ABOVE {
-            buckets.retain(|_, bucket| self.level(*bucket, now) < self.capacity);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.buckets.len() >= MAX_BUCKETS && !state.buckets.contains_key(&key) {
+            if let Some(last) = state.last_prune {
+                let elapsed = now.saturating_duration_since(last);
+                if elapsed < PRUNE_INTERVAL {
+                    return Err(PRUNE_INTERVAL - elapsed);
+                }
+            }
+            // Only a fully replenished bucket has the same budget as a new one.
+            state.last_prune = Some(now);
+            state
+                .buckets
+                .retain(|_, bucket| self.level(*bucket, now) < self.capacity);
+            if state.buckets.len() >= MAX_BUCKETS {
+                return Err(PRUNE_INTERVAL);
+            }
         }
-        let bucket = buckets.entry(key).or_insert(Bucket {
+        let bucket = state.buckets.entry(key).or_insert(Bucket {
             tokens: self.capacity,
             at: now,
         });
@@ -154,6 +176,36 @@ mod tests {
             .take(1, start + Duration::from_secs(15))
             .expect_err("empty");
         assert_eq!(wait, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_full_map_keeps_active_budgets_and_reclaims_only_full_buckets() {
+        let every = Duration::from_secs(10);
+        let buckets = Buckets::new(2, every);
+        let start = Instant::now();
+        for key in 0..MAX_BUCKETS {
+            assert_eq!(buckets.take(key, start), Ok(()));
+        }
+
+        assert_eq!(buckets.take(MAX_BUCKETS, start), Err(PRUNE_INTERVAL));
+        assert_eq!(buckets.take(0, start), Ok(()));
+        assert_eq!(buckets.take(0, start), Err(every));
+        let delay = PRUNE_INTERVAL / 4;
+        assert_eq!(
+            buckets.take(MAX_BUCKETS + 1, start + delay),
+            Err(PRUNE_INTERVAL - delay)
+        );
+        assert_eq!(
+            buckets.state.lock().expect("lock").buckets.len(),
+            MAX_BUCKETS
+        );
+        // A known key does not start a scan just before the others replenish.
+        let ready = start + every;
+        assert_eq!(buckets.take(1, ready - delay), Ok(()));
+        assert_eq!(buckets.take(MAX_BUCKETS, ready), Ok(()));
+        assert_eq!(buckets.state.lock().expect("lock").buckets.len(), 3);
+        assert_eq!(buckets.take(0, ready), Ok(()));
+        assert_eq!(buckets.take(0, ready), Err(every));
     }
 
     #[test]
