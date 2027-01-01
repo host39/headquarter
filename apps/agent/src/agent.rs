@@ -662,6 +662,7 @@ impl Agent {
             let message = LivePoll {
                 poll: message,
                 firewall_status,
+                firewall_status_conditional: firewall_status,
                 firewall_policy,
                 firewall_policy_conditional: firewall_policy,
                 firewall_activity,
@@ -684,13 +685,16 @@ impl Agent {
             .filter(|present| *present)
             .count()
                 == 1
+                && (reply.firewall_status_conditional.is_none()
+                    || (firewall_status && reply.firewall_status.is_some()))
                 && (reply.firewall_policy_conditional.is_none()
                     || (firewall_policy && reply.firewall_policy.is_some()));
             (
                 reply.answer,
                 reply
                     .firewall_status
-                    .filter(|_| firewall_status && one_offer),
+                    .filter(|_| firewall_status && one_offer)
+                    .map(|read| (read, reply.firewall_status_conditional)),
                 reply
                     .firewall_policy
                     .filter(|_| firewall_policy && one_offer)
@@ -722,8 +726,8 @@ impl Agent {
             && !answer.rotate
             && answer.commands.is_empty()
         {
-            if let Some(offer) = status_offer {
-                self.send_firewall_status(offer);
+            if let Some((offer, condition)) = status_offer {
+                self.send_firewall_status(offer, condition.as_ref());
             }
             if let Some((offer, condition)) = policy_offer {
                 self.send_firewall_policy(offer, condition.as_ref());
@@ -752,10 +756,15 @@ impl Agent {
     }
 
     #[cfg(all(target_os = "linux", feature = "palladium"))]
-    fn send_firewall_status(&mut self, offer: headquarter_protocol::FirewallRead) {
-        use headquarter_protocol::{FirewallStatus, FirewallStatusReply, FirewallStatusResult};
+    fn send_firewall_status(
+        &mut self,
+        offer: headquarter_protocol::FirewallRead,
+        condition: Option<&headquarter_protocol::firewall_status::StatusConditional>,
+    ) {
+        use headquarter_protocol::{FirewallStatusReply, FirewallStatusResult as ResultCode};
 
-        use crate::modules::palladium::{ReadError, ReadQuery, read};
+        use crate::modules::palladium::ReadError;
+        use crate::modules::palladium::status::{StatusRead, read_status};
 
         if offer.validate().is_err() {
             return;
@@ -767,29 +776,27 @@ impl Agent {
             return;
         };
         let deadline = Instant::now() + Duration::from_millis(u64::from(offer.budget_ms));
-        let status = read(path, ReadQuery::Status, deadline).and_then(|status| {
-            let boolean = |name: &str| status[name].as_bool().ok_or(ReadError::Incompatible);
-            let revision = status["status_revision"]
-                .as_str()
-                .ok_or(ReadError::Incompatible)?;
-            FirewallStatus::new(boolean("on")?, boolean("enforcing")?, revision.to_owned())
-                .ok_or(ReadError::Incompatible)
-        });
-        let result = match status {
-            Ok(status) => FirewallStatusResult::Available(status),
-            Err(ReadError::ServiceStopped) => FirewallStatusResult::Stopped,
-            Err(ReadError::PermissionDenied) => FirewallStatusResult::Denied,
-            Err(ReadError::Incompatible) => FirewallStatusResult::Incompatible,
-            Err(_) => FirewallStatusResult::Unavailable,
+        let (result, cache_proof) = match read_status(path, condition, deadline) {
+            Ok(StatusRead::Full(status, proof)) => (ResultCode::Available(status), proof),
+            Ok(StatusRead::Unchanged(stamp)) => (ResultCode::Unchanged, Some(stamp)),
+            Err(error) => {
+                let result = match error {
+                    ReadError::ServiceStopped => ResultCode::Stopped,
+                    ReadError::PermissionDenied => ResultCode::Denied,
+                    ReadError::Incompatible => ResultCode::Incompatible,
+                    _ => ResultCode::Unavailable,
+                };
+                (result, None)
+            }
         };
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
+        if Instant::now() >= deadline {
             return;
         }
         let (body, gzip) = encode(&FirewallStatusReply {
             nonce: offer.nonce,
             result,
             sent: now(),
+            cache_proof,
         });
         let response = open
             .http

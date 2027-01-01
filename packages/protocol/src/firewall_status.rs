@@ -1,11 +1,14 @@
 //! Opt-in poll extensions and wire types for the live Palladium status exchange.
 
+#[cfg(feature = "firewall-policy-cache")]
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "firewall-activity")]
 use crate::firewall_activity::FirewallActivityOffer;
 #[cfg(feature = "firewall-policy-cache")]
-use crate::firewall_policy::PolicyConditional;
+use crate::firewall_policy::{PolicyCacheSettings, PolicyConditional};
 use crate::{Invalid, Poll, PollAnswer, Secret};
 
 /// A v1 poll with optional live firewall read capabilities.
@@ -15,6 +18,9 @@ pub struct LivePoll {
     pub poll: Poll,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub firewall_status: bool,
+    #[cfg(feature = "firewall-policy-cache")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub firewall_status_conditional: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub firewall_policy: bool,
     #[cfg(feature = "firewall-policy-cache")]
@@ -32,6 +38,10 @@ pub struct LivePollAnswer {
     pub answer: PollAnswer,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub firewall_status: Option<FirewallRead>,
+    /// Valid only with a status offer on a poll that advertised conditional support.
+    #[cfg(feature = "firewall-policy-cache")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firewall_status_conditional: Option<StatusConditional>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub firewall_policy: Option<FirewallRead>,
     /// Valid only as a companion to a policy offer on a poll that advertised support.
@@ -112,6 +122,8 @@ fn status_revision<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<
 )]
 pub enum FirewallStatusResult {
     Available(FirewallStatus),
+    #[cfg(feature = "firewall-policy-cache")]
+    Unchanged,
     Stopped,
     Denied,
     Incompatible,
@@ -124,4 +136,85 @@ pub struct FirewallStatusReply {
     pub nonce: Secret,
     pub result: FirewallStatusResult,
     pub sent: u64,
+    #[cfg(feature = "firewall-policy-cache")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_proof: Option<StatusCacheStamp>,
+}
+
+#[cfg(feature = "firewall-policy-cache")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusConditional {
+    /// An absent stamp requests a full status read and optional proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known: Option<StatusCacheStamp>,
+}
+
+/// Evidence from a fresh local capability read for the status projection.
+#[cfg(feature = "firewall-policy-cache")]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusCacheStamp {
+    pub device: String,
+    pub grant_generation: String,
+    pub cache: PolicyCacheSettings,
+    #[serde(deserialize_with = "status_revision")]
+    pub status_revision: String,
+}
+
+#[cfg(feature = "firewall-policy-cache")]
+impl fmt::Debug for StatusCacheStamp {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("StatusCacheStamp")
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "firewall-policy-cache")]
+impl StatusCacheStamp {
+    /// Consumers apply their own smaller lifetime and memory bounds before reuse.
+    pub fn can_reuse(&self) -> bool {
+        let cache = &self.cache;
+        cache.enabled
+            && cache.status_ttl_seconds > 0
+            && cache.max_memory_mb > 0
+            && cache.max_memory_mb.checked_mul(1024 * 1024).is_some()
+            && [
+                cache.status_ttl_seconds,
+                cache.rules_ttl_seconds,
+                cache.activity_ttl_seconds,
+            ]
+            .into_iter()
+            .all(|seconds| i64::try_from(seconds).is_ok())
+            && [&self.device, &self.grant_generation, &cache.generation]
+                .into_iter()
+                .all(|value| {
+                    !value.is_empty()
+                        && value.len() <= crate::limits::TEXT_BYTES
+                        && !value.chars().any(char::is_control)
+                })
+            && valid_status_revision(&self.status_revision)
+    }
+}
+
+#[cfg(feature = "firewall-policy-cache")]
+impl FirewallStatusReply {
+    /// Correlation, authorization, and cache age are checked separately.
+    /// An unchanged reply does not renew the original cache lifetime.
+    pub fn validate_cache_proof(&self, condition: Option<&StatusConditional>) -> bool {
+        match (&self.result, &self.cache_proof) {
+            (FirewallStatusResult::Unchanged, Some(stamp)) => {
+                stamp.can_reuse() && condition.and_then(|query| query.known.as_ref()) == Some(stamp)
+            }
+            (FirewallStatusResult::Unchanged, None) => false,
+            (FirewallStatusResult::Available(status), Some(stamp)) => {
+                condition.is_some()
+                    && stamp.can_reuse()
+                    && stamp.status_revision == status.status_revision()
+            }
+            (_, None) => true,
+            (_, Some(_)) => false,
+        }
+    }
 }

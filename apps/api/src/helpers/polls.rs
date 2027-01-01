@@ -9,7 +9,7 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::helpers::firewall_reads::{
-    ConnectionId, DeviceStamp, FirewallReads, HeldRead, PolicySupport,
+    ConnectionId, DeviceStamp, FirewallReads, HeldRead, ReadSupport,
 };
 
 #[derive(Default)]
@@ -71,8 +71,8 @@ impl Polls {
         hold: &Hold,
         connection: ConnectionId,
         stamp: DeviceStamp,
-        status: bool,
-        policy: PolicySupport,
+        status: ReadSupport,
+        policy: ReadSupport,
         activity: bool,
     ) -> Option<HeldRead> {
         let slots = self.lock();

@@ -14,6 +14,7 @@ use headquarter_protocol::firewall_activity::{
 use headquarter_protocol::firewall_policy::{
     FirewallPolicyReply, FirewallPolicyResult, PolicyConditional,
 };
+use headquarter_protocol::firewall_status::StatusConditional;
 use headquarter_protocol::{
     FirewallRead, FirewallStatusReply, FirewallStatusResult, KeyHash, Platform, Secret,
 };
@@ -24,13 +25,15 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 mod activity;
-mod policy_cache;
+mod cache;
 
 pub use crate::helpers::firewall_reads::activity::{
     ActivityDelivery, ActivityReject, ActivityRequest,
 };
 use crate::helpers::firewall_reads::activity::{ActivityView, PendingActivity};
-use crate::helpers::firewall_reads::policy_cache::{PolicyCache, PolicyRead, PolicyResult};
+use crate::helpers::firewall_reads::cache::{
+    CacheKind, PolicyRead, PolicyResult, ReadCache, StatusRead,
+};
 
 /// A connection is live while its listener task owns the strong reference.
 #[derive(Clone)]
@@ -111,7 +114,7 @@ struct Slots {
     held: HashMap<Uuid, Held>,
     pending: HashMap<Uuid, Pending>,
     activity: HashMap<Secret, ActivityView>,
-    policy_cache: PolicyCache,
+    cache: ReadCache,
     clock: Arc<dyn Clock>,
 }
 
@@ -121,7 +124,7 @@ impl Default for Slots {
             held: HashMap::new(),
             pending: HashMap::new(),
             activity: HashMap::new(),
-            policy_cache: PolicyCache::default(),
+            cache: ReadCache::default(),
             clock: Arc::new(SystemClock),
         }
     }
@@ -134,7 +137,7 @@ fn authority_current(authority: FirewallReadAuthorization, now: Timestamp) -> bo
 impl Slots {
     fn supersede(&mut self, device: Uuid, connection: &ConnectionId) {
         self.prune_activity(device, connection, None);
-        self.policy_cache
+        self.cache
             .observe(device, connection, None, Instant::now(), self.clock.now());
         if self
             .pending
@@ -161,28 +164,39 @@ pub enum ReadKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum PolicySupport {
+pub enum ReadSupport {
     None,
     Basic,
     Conditional,
+}
+
+impl ReadSupport {
+    pub fn from_poll(enabled: bool, conditional: bool) -> Self {
+        match (enabled, conditional) {
+            (true, true) => Self::Conditional,
+            (true, false) => Self::Basic,
+            (false, _) => Self::None,
+        }
+    }
 }
 
 pub struct ReadOffer {
     pub kind: ReadKind,
     pub read: FirewallRead,
     pub activity: Option<Box<FirewallActivityOffer>>,
+    pub status_conditional: Option<StatusConditional>,
     pub policy_conditional: Option<PolicyConditional>,
 }
 
 enum ReadResult {
-    Status(FirewallStatusResult),
+    Status(Arc<FirewallStatusReply>),
     Policy(Arc<PolicyResult>),
     Activity(FirewallActivityResult),
 }
 
 struct Held {
-    status: bool,
-    policy: PolicySupport,
+    status: ReadSupport,
+    policy: ReadSupport,
     activity: bool,
     connection: ConnectionId,
     stamp: DeviceStamp,
@@ -194,6 +208,7 @@ struct Pending {
     kind: ReadKind,
     activity: Option<PendingActivity>,
     policy: Option<PolicyRead>,
+    status: Option<StatusRead>,
     flight: Option<ReadFlight>,
     connection: ConnectionId,
     stamp: DeviceStamp,
@@ -216,14 +231,14 @@ struct Scope {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FlightKey {
-    Status(Scope),
+    Status(Scope, bool),
     Policy(Scope, bool),
 }
 
 impl FlightKey {
     fn scope(self) -> Scope {
         match self {
-            Self::Status(scope) | Self::Policy(scope, _) => scope,
+            Self::Status(scope, _) | Self::Policy(scope, _) => scope,
         }
     }
 }
@@ -264,21 +279,38 @@ impl LiveDelivery {
 
     /// Check after the final session and device authorization, just before returning the result.
     pub fn into_fresh_result(self) -> Option<FirewallStatusResult> {
-        let ReadResult::Status(result) = self.result else {
+        let ReadResult::Status(reply) = self.result else {
             return None;
         };
-        let slots = self.read.broker.lock();
-        let pending = slots.pending.get(&self.read.device)?;
-        pending
-            .matches(
-                &self.read.connection,
-                pending.stamp,
-                self.read.nonce,
-                ReadKind::Status,
-                Instant::now(),
-                slots.clock.now(),
-            )
-            .then_some(result)
+        let mut slots = self.read.broker.lock();
+        let now = Instant::now();
+        let wall = slots.clock.now();
+        let Slots { pending, cache, .. } = &mut *slots;
+        let pending = pending.get_mut(&self.read.device)?;
+        if !pending.matches(
+            &self.read.connection,
+            pending.stamp,
+            self.read.nonce,
+            ReadKind::Status,
+            now,
+            wall,
+        ) {
+            return None;
+        }
+        if let Some(flight) = &mut pending.flight {
+            if flight.cache_applied && reply.result != FirewallStatusResult::Unchanged {
+                return Some(reply.result.clone());
+            }
+            flight.cache_applied = true;
+        }
+        Some(cache.deliver_status(
+            pending.status.as_ref(),
+            self.read.device,
+            &self.read.connection,
+            pending.stamp,
+            &reply,
+            now,
+        ))
     }
 
     pub fn into_policy_result(
@@ -290,11 +322,7 @@ impl LiveDelivery {
         };
         let mut slots = self.read.broker.lock();
         let wall = slots.clock.now();
-        let Slots {
-            pending,
-            policy_cache,
-            ..
-        } = &mut *slots;
+        let Slots { pending, cache, .. } = &mut *slots;
         let pending = pending.get_mut(&self.read.device)?;
         let now = Instant::now();
         if pending.authority != Some(authority)
@@ -315,7 +343,7 @@ impl LiveDelivery {
             }
             flight.cache_applied = true;
         }
-        Some(policy_cache.deliver(
+        Some(cache.deliver(
             pending.policy.as_ref(),
             self.read.device,
             &self.read.connection,
@@ -408,22 +436,22 @@ impl FirewallReads {
         &self,
         device: Uuid,
         connection: &ConnectionId,
-        support: PolicySupport,
+        support: ReadSupport,
         stamp: Option<DeviceStamp>,
     ) {
         let mut slots = self.lock();
         let wall = slots.clock.now();
-        let conditional = support == PolicySupport::Conditional;
-        slots.policy_cache.observe(
+        let conditional = support == ReadSupport::Conditional;
+        slots.cache.observe(
             device,
             connection,
-            Some((conditional, stamp)),
+            Some((CacheKind::Policy, conditional, stamp)),
             Instant::now(),
             wall,
         );
         if slots.pending.get(&device).is_some_and(|pending| {
             pending.kind == ReadKind::Policy
-                && (support == PolicySupport::None
+                && (support == ReadSupport::None
                     || !stamp.is_some_and(|stamp| pending.matches_stamp(stamp, wall))
                     || (pending.policy.is_some() && !conditional))
         }) {
@@ -431,10 +459,28 @@ impl FirewallReads {
         }
     }
 
-    pub fn observe_status(&self, device: Uuid, enabled: bool, stamp: Option<DeviceStamp>) {
+    pub fn observe_status(
+        &self,
+        device: Uuid,
+        connection: &ConnectionId,
+        support: ReadSupport,
+        stamp: Option<DeviceStamp>,
+    ) {
         let mut slots = self.lock();
+        let wall = slots.clock.now();
+        let conditional = support == ReadSupport::Conditional;
+        slots.cache.observe(
+            device,
+            connection,
+            Some((CacheKind::Status, conditional, stamp)),
+            Instant::now(),
+            wall,
+        );
         if slots.pending.get(&device).is_some_and(|pending| {
-            pending.kind == ReadKind::Status && (!enabled || stamp != Some(pending.stamp))
+            pending.kind == ReadKind::Status
+                && (support == ReadSupport::None
+                    || stamp != Some(pending.stamp)
+                    || (pending.status.is_some() && !conditional))
         }) {
             slots.pending.remove(&device);
         }
@@ -442,7 +488,7 @@ impl FirewallReads {
 
     pub fn invalidate(&self, device: Option<Uuid>) {
         let mut slots = self.lock();
-        slots.policy_cache.invalidate(device);
+        slots.cache.invalidate(device);
         slots
             .activity
             .retain(|_, view| device.is_some_and(|id| id != view.scope.device));
@@ -453,7 +499,7 @@ impl FirewallReads {
 
     pub fn invalidate_granted_reads(&self, device: Uuid) {
         let mut slots = self.lock();
-        slots.policy_cache.invalidate(Some(device));
+        slots.cache.invalidate_kind(device, CacheKind::Policy);
         slots.activity.retain(|_, view| view.scope.device != device);
         slots
             .pending
@@ -462,7 +508,7 @@ impl FirewallReads {
 
     pub fn invalidate_status_and_policy(&self, device: Option<Uuid>) {
         let mut slots = self.lock();
-        slots.policy_cache.invalidate(device);
+        slots.cache.invalidate(device);
         slots.pending.retain(|id, pending| {
             !pending.is_status_or_policy() || device.is_some_and(|target| target != *id)
         });
@@ -470,7 +516,7 @@ impl FirewallReads {
 
     pub(crate) fn leave_connection(&self, connection: &ConnectionId) {
         let mut slots = self.lock();
-        slots.policy_cache.leave(connection);
+        slots.cache.leave(connection);
         slots
             .activity
             .retain(|_, view| !view.connection.same(connection));
@@ -489,7 +535,7 @@ impl FirewallReads {
 
     pub(crate) fn revoke_account(&self, account: Uuid, keep_status_session: Option<Uuid>) {
         let mut slots = self.lock();
-        slots.policy_cache.revoke_account(account);
+        slots.cache.revoke_account(account, keep_status_session);
         slots
             .activity
             .retain(|_, view| view.scope.caller != account && view.authority.owner != account);
@@ -518,7 +564,7 @@ impl FirewallReads {
 
     fn purge_sessions(&self, revoked: impl Fn(Scope) -> bool) {
         let mut slots = self.lock();
-        slots.policy_cache.purge_sessions(&revoked);
+        slots.cache.purge_sessions(&revoked);
         slots.activity.retain(|_, view| !revoked(view.scope));
         slots.pending.retain(|_, pending| {
             pending
@@ -538,7 +584,14 @@ impl FirewallReads {
         connection: ConnectionId,
         stamp: DeviceStamp,
     ) -> HeldRead {
-        self.hold_reads(device, connection, stamp, true, PolicySupport::None, false)
+        self.hold_reads(
+            device,
+            connection,
+            stamp,
+            ReadSupport::Basic,
+            ReadSupport::None,
+            false,
+        )
     }
 
     pub fn hold_reads(
@@ -546,8 +599,8 @@ impl FirewallReads {
         device: Uuid,
         connection: ConnectionId,
         stamp: DeviceStamp,
-        status: bool,
-        policy: PolicySupport,
+        status: ReadSupport,
+        policy: ReadSupport,
         activity: bool,
     ) -> HeldRead {
         let lease = Arc::new(());
@@ -585,6 +638,7 @@ impl FirewallReads {
         stamp: DeviceStamp,
         caller: Uuid,
         session: Uuid,
+        refresh: bool,
     ) -> Option<LiveRead> {
         let scope = Scope {
             device,
@@ -596,7 +650,7 @@ impl FirewallReads {
             stamp,
             ReadKind::Status,
             None,
-            Some(FlightKey::Status(scope)),
+            Some(FlightKey::Status(scope, refresh)),
             None,
         )
         .ok()
@@ -715,8 +769,8 @@ impl FirewallReads {
             })
             || !held.connection.live()
             || !match kind {
-                ReadKind::Status => held.status,
-                ReadKind::Policy => held.policy != PolicySupport::None,
+                ReadKind::Status => held.status != ReadSupport::None,
+                ReadKind::Policy => held.policy != ReadSupport::None,
                 ReadKind::Activity => held.activity,
             }
         {
@@ -729,12 +783,20 @@ impl FirewallReads {
             followers: Vec::new(),
             cache_applied: false,
         });
+        let status = match (flight_key, held.status) {
+            (Some(FlightKey::Status(scope, refresh)), ReadSupport::Conditional) => Some(
+                slots
+                    .cache
+                    .prepare_status(scope, &connection, stamp, refresh, now),
+            ),
+            _ => None,
+        };
         let policy = match (flight_key, held.policy, authority) {
             (
                 Some(FlightKey::Policy(scope, refresh)),
-                PolicySupport::Conditional,
+                ReadSupport::Conditional,
                 Some(authority),
-            ) => Some(slots.policy_cache.prepare(
+            ) => Some(slots.cache.prepare(
                 scope,
                 &connection,
                 stamp,
@@ -769,6 +831,7 @@ impl FirewallReads {
                 activity: activity
                     .as_ref()
                     .map(|pending| Box::new(pending.offer.clone())),
+                status_conditional: None,
                 policy_conditional: None,
             })
             .map_err(|_| ActivityReject::Unavailable)?;
@@ -778,6 +841,7 @@ impl FirewallReads {
                 kind,
                 activity,
                 policy,
+                status,
                 flight,
                 connection: held.connection,
                 stamp,
@@ -865,7 +929,7 @@ impl FirewallReads {
         let Slots {
             pending,
             activity: views,
-            policy_cache,
+            cache,
             ..
         } = &mut *slots;
         let pending = pending.get_mut(&device)?;
@@ -900,8 +964,12 @@ impl FirewallReads {
         } else {
             None
         };
+        let status_conditional = pending.status.as_mut().map(|status| {
+            cache.recheck_status(status, connection, stamp, Instant::now());
+            status.condition.clone()
+        });
         let policy_conditional = pending.policy.as_mut().map(|policy| {
-            policy_cache.recheck(policy, connection, stamp, Instant::now());
+            cache.recheck(policy, connection, stamp, Instant::now());
             policy.condition.clone()
         });
         pending.dispatched = true;
@@ -909,6 +977,7 @@ impl FirewallReads {
             kind: pending.kind,
             read,
             activity,
+            status_conditional,
             policy_conditional,
         })
     }
@@ -949,14 +1018,22 @@ impl FirewallReads {
         let Some(pending) = slots.pending.get_mut(&device) else {
             return false;
         };
-        pending.matches(
+        if !pending.matches(
             connection,
             stamp,
             reply.nonce,
             ReadKind::Status,
             Instant::now(),
             wall,
-        ) && pending.deliver_shared(|| ReadResult::Status(reply.result.clone()))
+        ) {
+            return false;
+        }
+        if !reply.validate_cache_proof(pending.status.as_ref().map(|read| &read.condition)) {
+            slots.cache.invalidate_kind(device, CacheKind::Status);
+            return false;
+        }
+        let reply = Arc::new(reply);
+        pending.deliver_shared(|| ReadResult::Status(reply.clone()))
     }
 
     pub fn complete_policy(
@@ -985,7 +1062,7 @@ impl FirewallReads {
         }
         let condition = pending.policy.as_ref().map(|policy| &policy.condition);
         if !reply.validate_cache_proof(condition) {
-            slots.policy_cache.invalidate(Some(device));
+            slots.cache.invalidate_kind(device, CacheKind::Policy);
             return false;
         }
         let packet = Arc::new(PolicyResult {
@@ -1209,8 +1286,8 @@ mod tests {
             policy,
             connection.clone(),
             stamp,
-            false,
-            PolicySupport::Basic,
+            ReadSupport::None,
+            ReadSupport::Basic,
             false,
         );
         let _delegated = broker
@@ -1225,11 +1302,11 @@ mod tests {
             .unwrap();
         let _kept_hold = broker.hold(kept, connection.clone(), stamp);
         let _kept = broker
-            .start_session_status(kept, stamp, authority.owner, session)
+            .start_session_status(kept, stamp, authority.owner, session, false)
             .unwrap();
         let _lost_hold = broker.hold(logged_out, connection, stamp);
         let _lost = broker
-            .start_session_status(logged_out, stamp, authority.owner, Uuid::now_v7())
+            .start_session_status(logged_out, stamp, authority.owner, Uuid::now_v7(), false)
             .unwrap();
 
         broker.revoke_account(authority.owner, Some(session));
@@ -1257,8 +1334,8 @@ mod tests {
                 device,
                 connection.clone(),
                 stamp,
-                false,
-                PolicySupport::Basic,
+                ReadSupport::None,
+                ReadSupport::Basic,
                 false,
             );
             let read = broker.start_policy(device, stamp, authority).unwrap();
@@ -1317,7 +1394,7 @@ mod tests {
         let connection = ConnectionId::new(&lifetime);
         let (stamp, authority) = DeviceStamp::test_authority();
         let mut held = broker.hold(device, connection.clone(), stamp);
-        let start = || broker.start_session_status(device, stamp, caller, session);
+        let start = || broker.start_session_status(device, stamp, caller, session, false);
         let leader = start().unwrap();
         let follower = start().unwrap();
         assert_eq!(follower.deadline, leader.deadline);
@@ -1341,6 +1418,7 @@ mod tests {
             &connection,
             stamp,
             FirewallStatusReply {
+                cache_proof: None,
                 nonce,
                 result: FirewallStatusResult::Stopped,
                 sent: 1
@@ -1381,13 +1459,19 @@ mod tests {
                 &connection,
                 stamp,
                 FirewallStatusReply {
+                    cache_proof: None,
                     nonce,
                     result: FirewallStatusResult::Stopped,
                     sent: 1
                 },
             ));
             let delivery = task.await.unwrap().unwrap();
-            broker.observe_status(device, advertised, Some(updated));
+            broker.observe_status(
+                device,
+                &connection,
+                ReadSupport::from_poll(advertised, false),
+                Some(updated),
+            );
             assert!(delivery.into_fresh_result().is_none());
         }
     }
@@ -1403,8 +1487,8 @@ mod tests {
             device,
             connection.clone(),
             stamp,
-            true,
-            PolicySupport::Basic,
+            ReadSupport::Basic,
+            ReadSupport::Basic,
             false,
         );
         let start = || broker.start_cached_policy(device, stamp, caller, session, false, authority);
@@ -1489,8 +1573,8 @@ mod tests {
                 device,
                 connection.clone(),
                 stamp,
-                true,
-                PolicySupport::Basic,
+                ReadSupport::Basic,
+                ReadSupport::Basic,
                 false,
             )
         };
@@ -1547,8 +1631,8 @@ mod tests {
             device,
             connection.clone(),
             stamp,
-            true,
-            PolicySupport::Basic,
+            ReadSupport::Basic,
+            ReadSupport::Basic,
             false,
         );
         let leader = start().unwrap();
@@ -1600,6 +1684,7 @@ mod tests {
             FirewallStatus::new(true, false, "epoch:status:1:false".into()).unwrap(),
         );
         let reply = FirewallStatusReply {
+            cache_proof: None,
             nonce,
             result: result.clone(),
             sent: 1,
@@ -1661,6 +1746,7 @@ mod tests {
             &id,
             DeviceStamp::default(),
             FirewallStatusReply {
+                cache_proof: None,
                 nonce,
                 result: FirewallStatusResult::Unavailable,
                 sent: 1
@@ -1688,6 +1774,7 @@ mod tests {
         let nonce = (&mut current.offer).await.expect("offer").read.nonce;
         drop(current);
         let reply = FirewallStatusReply {
+            cache_proof: None,
             nonce,
             result: FirewallStatusResult::Unavailable,
             sent: 1,
@@ -1736,6 +1823,7 @@ mod tests {
             &id,
             DeviceStamp::default(),
             FirewallStatusReply {
+                cache_proof: None,
                 nonce,
                 result: FirewallStatusResult::Stopped,
                 sent: 1,

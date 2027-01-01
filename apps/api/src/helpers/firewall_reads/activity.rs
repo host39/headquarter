@@ -282,7 +282,7 @@ mod tests {
     use headquarter_protocol::firewall_activity::{ActivityFilter, ActivityHistoryPage};
 
     use super::*;
-    use crate::helpers::firewall_reads::{FirewallReads, PolicySupport};
+    use crate::helpers::firewall_reads::{FirewallReads, ReadSupport};
 
     #[tokio::test]
     async fn continuation_reserves_without_spending_until_dispatch() {
@@ -297,8 +297,8 @@ mod tests {
             device,
             connection.clone(),
             stamp,
-            false,
-            PolicySupport::None,
+            ReadSupport::None,
+            ReadSupport::None,
             true,
         );
         let initial = broker
@@ -355,8 +355,8 @@ mod tests {
             device,
             connection.clone(),
             stamp,
-            false,
-            PolicySupport::None,
+            ReadSupport::None,
+            ReadSupport::None,
             true,
         );
         let request = |session| ActivityRequest {
@@ -388,8 +388,8 @@ mod tests {
             device,
             connection.clone(),
             stamp,
-            false,
-            PolicySupport::None,
+            ReadSupport::None,
+            ReadSupport::None,
             true,
         );
         let dispatched = broker

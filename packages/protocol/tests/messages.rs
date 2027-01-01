@@ -147,6 +147,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         LivePoll {
             poll,
             firewall_status: false,
+            #[cfg(feature = "firewall-policy-cache")]
+            firewall_status_conditional: false,
             firewall_policy: false,
             #[cfg(feature = "firewall-policy-cache")]
             firewall_policy_conditional: false,
@@ -162,6 +164,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
     let opted_in = round_trip(&LivePoll {
         poll,
         firewall_status: true,
+        #[cfg(feature = "firewall-policy-cache")]
+        firewall_status_conditional: false,
         firewall_policy: false,
         #[cfg(feature = "firewall-policy-cache")]
         firewall_policy_conditional: false,
@@ -173,6 +177,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
     let policy_only = round_trip(&LivePoll {
         poll,
         firewall_status: false,
+        #[cfg(feature = "firewall-policy-cache")]
+        firewall_status_conditional: false,
         firewall_policy: true,
         #[cfg(feature = "firewall-policy-cache")]
         firewall_policy_conditional: false,
@@ -213,6 +219,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
     let extended = round_trip(&LivePollAnswer {
         answer: answer.clone(),
         firewall_status: Some(offer),
+        #[cfg(feature = "firewall-policy-cache")]
+        firewall_status_conditional: None,
         firewall_policy: None,
         #[cfg(feature = "firewall-policy-cache")]
         firewall_policy_conditional: None,
@@ -230,6 +238,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
     let policy_offer = round_trip(&LivePollAnswer {
         answer: answer.clone(),
         firewall_status: None,
+        #[cfg(feature = "firewall-policy-cache")]
+        firewall_status_conditional: None,
         firewall_policy: Some(offer),
         #[cfg(feature = "firewall-policy-cache")]
         firewall_policy_conditional: None,
@@ -255,6 +265,8 @@ fn activity_poll_extensions_require_explicit_opt_in() {
     let activity_only = round_trip(&LivePoll {
         poll,
         firewall_status: false,
+        #[cfg(feature = "firewall-policy-cache")]
+        firewall_status_conditional: false,
         firewall_policy: false,
         #[cfg(feature = "firewall-policy-cache")]
         firewall_policy_conditional: false,
@@ -288,6 +300,8 @@ fn activity_poll_extensions_require_explicit_opt_in() {
     let activity = round_trip(&LivePollAnswer {
         answer: answer.clone(),
         firewall_status: None,
+        #[cfg(feature = "firewall-policy-cache")]
+        firewall_status_conditional: None,
         firewall_policy: None,
         #[cfg(feature = "firewall-policy-cache")]
         firewall_policy_conditional: None,
@@ -351,6 +365,8 @@ fn accepts_only_the_typed_firewall_status_projection() {
             FirewallStatus::new(true, false, "epoch:status:2:false".into()).unwrap(),
         ),
         sent: 9,
+        #[cfg(feature = "firewall-policy-cache")]
+        cache_proof: None,
     };
     let json = round_trip(&reply);
     assert_eq!(

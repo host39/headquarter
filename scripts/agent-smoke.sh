@@ -3,6 +3,7 @@
 # against a stand-in hub (#29, ADR-007): key generation, the pinned TLS handshake and an HTTP
 # exchange must work on the target. The stand-in answers 418, so a working agent fails with
 # `agent.hub.status 418`; with a wrong pin in the token it must report `agent.hub.pin-mismatch`.
+# The 64-bit Linux releases must also accept the opt-in Palladium socket settings.
 #
 #   scripts/agent-smoke.sh <target> <binary>
 #
@@ -67,9 +68,16 @@ for _ in $(seq 50); do
   sleep 0.1
 done
 
+palladium_config=
+if [[ "$target" == x86_64-unknown-linux-musl || "$target" == aarch64-unknown-linux-musl ]]; then
+  palladium_config=',"palladium_socket":"/run/palladium/status.sock"'
+  palladium_config+=',"palladium_policy_socket":"/run/palladium/policy.sock"'
+  palladium_config+=',"palladium_activity_socket":"/run/palladium/activity.sock"'
+fi
+
 enroll() {
   rm -rf state
-  printf '{"hub":"127.0.0.1:%s","state":"%s/state"}\n' "$port" "$work" > config.json
+  printf '{"hub":"127.0.0.1:%s","state":"%s/state"%s}\n' "$port" "$work" "$palladium_config" > config.json
   printf 'hq1.%s.%s.%s\n' "$id" "$secret" "$1" > token
   timeout 120 "${emulator[@]}" "$binary" --config config.json enroll --token-file token 2>&1 || true
 }

@@ -76,8 +76,14 @@ esac
 # MIPS static PIE binaries crashed at TLS setup in the ADR-007 spike: link them as static non-PIE.
 [[ "$target" != mips* ]] || flags+=(-Crelocation-model=static)
 
+build_args=(--locked -p headquarter-agent --profile agent --target "$target"
+  -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size)
+case "$target" in
+  # The Linux firewall reads still require explicitly configured local Palladium sockets.
+  x86_64-unknown-linux-musl|aarch64-unknown-linux-musl) build_args+=(--features palladium) ;;
+esac
+
 CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; echo "${flags[*]}")" rustup run "$NIGHTLY" cargo auditable "$build" \
-  --locked -p headquarter-agent --profile agent --target "$target" \
-  -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size >&2
+  "${build_args[@]}" >&2
 
 echo "${CARGO_TARGET_DIR:-$ROOT/target}/$target/agent/headquarter-agent$suffix"

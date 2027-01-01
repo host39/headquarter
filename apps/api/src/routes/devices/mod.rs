@@ -38,6 +38,7 @@ use uuid::Uuid;
 
 use crate::config::AppState;
 use crate::helpers::firewall_reads::DeviceStamp;
+use crate::routes::devices::firewall::ReadRefresh;
 use crate::routes::devices::serializer::{expiry, id, to_platform};
 
 /// The largest page a list returns.
@@ -228,7 +229,7 @@ pub async fn get_device(
     post,
     path = "/api/v1/devices/{deviceId}/firewall/status",
     tag = "devices",
-    params(("deviceId" = String, Path, description = "Device id")),
+    params(("deviceId" = String, Path, description = "Device id"), ReadRefresh),
     responses(
         (status = OK, description = "One live firewall status result or unavailability", body = DetailsResponse<FirewallStatusDto>),
         (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
@@ -241,6 +242,7 @@ async fn firewall_status(
     Identity(caller): Identity,
     session: Session,
     PathParams(device_id): PathParams<String>,
+    QueryParams(query): QueryParams<ReadRefresh>,
 ) -> Result<
     (
         [(axum::http::HeaderName, &'static str); 1],
@@ -270,10 +272,12 @@ async fn firewall_status(
     };
     let status = if let Some(stamp) = authorize().await?
         && let Some(read) = match (binding, caller.id()) {
-            (Some((_, session)), Some(caller)) => state
-                .polls
-                .firewall
-                .start_session_status(id, stamp, caller, session),
+            (Some((_, session)), Some(caller)) => {
+                state
+                    .polls
+                    .firewall
+                    .start_session_status(id, stamp, caller, session, query.refresh)
+            }
             _ => state.polls.firewall.start(id, stamp),
         } {
         let delivery = read
@@ -300,7 +304,9 @@ async fn firewall_status(
         FirewallStatusResult::Stopped => FirewallStatusDto::Stopped,
         FirewallStatusResult::Denied => FirewallStatusDto::Denied,
         FirewallStatusResult::Incompatible => FirewallStatusDto::Incompatible,
-        FirewallStatusResult::Unavailable => FirewallStatusDto::Unavailable,
+        FirewallStatusResult::Unavailable | FirewallStatusResult::Unchanged => {
+            FirewallStatusDto::Unavailable
+        }
     };
     Ok((
         [(CACHE_CONTROL, "no-store")],

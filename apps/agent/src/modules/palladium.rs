@@ -15,6 +15,7 @@ use thiserror::Error;
 pub mod activity;
 pub(crate) mod live_activity;
 pub mod policy;
+pub(crate) mod status;
 pub use headquarter_protocol::firewall_activity::ActivityKind;
 pub use policy::{PolicySnapshot, PolicySnapshotError, read_policy_snapshot};
 
