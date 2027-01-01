@@ -2,7 +2,7 @@
 
 What a Headquarter hub stores, field by field, and who can read it. This page follows the schema and the code as of December 2026. Accounts and sessions are in [RSAuth's page](https://github.com/atb00ker/rsauth/blob/main/docs/server-data.md).
 
-Headquarter does not store end-to-end encrypted application data or provision a client vault. RSAuth mounts its vault routes and independently seals account display names at rest. Operators can replace that server key with [the reseal command](./deployment-container.md#replace-the-rsauth-encryption-key). The hub watches thresholds, draws history, shows devices to administrators and applies their commands, so it has to read what devices report. The protection is consent. The owner of a device decides for each field, and an agent never collects a field that is off ([ADR-010](./adr/010-consent-and-permission-model.md)).
+People can store personal app pins in a device-only vault. The hub stores the sealed preference and the RSAuth vault header. RSAuth independently seals account display names at rest. Operators can replace that server key with [the reseal command](./deployment-container.md#replace-the-rsauth-encryption-key). The hub watches thresholds, draws history, shows devices to administrators and applies their commands, so it has to read what devices report. The protection is consent. The owner of a device decides for each field, and an agent never collects a field that is off ([ADR-010](./adr/010-consent-and-permission-model.md)).
 
 ## What Devices Report
 
@@ -38,7 +38,9 @@ Location, call logs, contacts, browsing history and [network traffic](./adr/014-
 | `alert_notices` | What each channel was sent about an alert, and when | With the alert |
 | `alert_silences` | Device, rule, who made it, times | Until it ends |
 | `log_deletions` | Log lines that wait to be deleted | Until it is done |
-| `app_levels`, `app_pins` | Who may see an app, and what a person pinned | Until changed |
+| `app_levels` | Who may see each app | Until changed |
+| `app_pins` | A person’s pin choices before that person enables encryption | Until changed, migrated, or the account is removed |
+| `app_pin_preferences` | The person’s preference revision and, after sealing, vault key ID, epoch, record version and ciphertext | Until changed, the person explicitly starts over with a new vault, or the account is removed |
 | `releases`, `release_files` | Signed programs of the agent. Public | Until deleted |
 
 Everything is readable for the hub. The hub's own private key is a file (`DEVICE_KEY_FILE`) and not in the database. Apps with their addresses are in the apps file.
@@ -60,6 +62,7 @@ Between a device and the hub, both sides prove their key with mutual TLS.
 - Administrators see the hostname the agent gave when it enrolled and the address it connects from on every device, also while its owner does not share Hostname or Addresses: the hub needs both to tell devices apart.
 - Turning a field off, in the portal or in the device's own config, deletes its values, samples, history, alerts and log lines. A field the device reports as unavailable, such as a sensor missing at one start, keeps its history. Backups keep them until they are deleted.
 - Alerts leave the hub as push messages and email when an administrator sets them up ([alerts.md](./alerts.md)). They carry the device name and what is wrong. The hub cannot take back what it sent.
+- Only the signed-in owner can fetch or update their app pin preference. After the portal verifies and confirms the sealed copy, the active plaintext rows are deleted. [Older backups](./deployment-container.md#backups) may contain the legacy pin choices. The hub still decides which apps an account can see.
 - When [account mail](./env.md#account-mail) is on, RSAuth stores an account's confirmed email address and records short-lived mail challenges. It stores hashes of challenge codes and link tokens. The configured SMTP service receives the recipient address and message. Sign-in and recovery mail may remain in mailbox or SMTP backups after a challenge expires. See the [pinned RSAuth data inventory](https://github.com/atb00ker/rsauth/blob/12f1797cb9300590af40ed2509aa66a38b1f2b4a/docs/server-data.md).
 - The hub does not search log lines for secrets.
 - The request log has the method, path, status and duration of each request, never a body or query.

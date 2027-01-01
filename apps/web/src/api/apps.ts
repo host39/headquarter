@@ -15,12 +15,16 @@ const logs = detailsResponseSchema(appLogsResponseSchema);
 
 const at = (key: string) => `/api/v1/apps/${encodeURIComponent(key)}`;
 
-export async function fetchApps() {
-  return (await apiFetch("/api/v1/apps", apps)).items;
+export async function fetchApps(session: { session?: string; signal: AbortSignal }) {
+  return (await apiFetch("/api/v1/apps", apps, session)).items;
 }
 
-export async function pinApp(key: string, pinned: boolean): Promise<void> {
-  await send(`${at(key)}/pin`, { method: pinned ? "PUT" : "DELETE" });
+export async function pinApp(
+  key: string,
+  pinned: boolean,
+  session: { session: string; signal: AbortSignal }
+): Promise<void> {
+  await send(`${at(key)}/pin`, { ...session, method: pinned ? "PUT" : "DELETE" });
 }
 
 /** An icon file from the hub, which only answers people who may see the app. */

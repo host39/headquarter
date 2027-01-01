@@ -41,7 +41,7 @@ jobs:
           bash scripts/test-ci-scope.sh
           bash scripts/ci-scope.sh "$EVENT" "$BASE" >> "$GITHUB_OUTPUT"
 
-  # Cheap checks on the smallest runner (1 vCPU, no Docker, no Rust), so they fail fast.
+  # Run lint before compiling the browser vault.
   lint:
     name: Lint and TypeScript
     needs: scope
@@ -85,6 +85,28 @@ jobs:
       - name: Run markdownlint
         if: needs.scope.outputs.markdown == 'true'
         run: pnpm check:markdown
+
+      - name: Set up Rust for the browser vault
+        if: needs.scope.outputs.ts == 'true'
+        run: rustup toolchain install stable --profile minimal --no-self-update --target wasm32-unknown-unknown
+
+      - name: Cache the browser vault build
+        if: needs.scope.outputs.ts == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> target/rsauth-vault/cargo
+          key: vault-wasm
+
+      - name: Read the wasm-bindgen version
+        if: needs.scope.outputs.ts == 'true'
+        id: bindgen
+        run: echo "version=$(sh scripts/vault-wasm.sh --bindgen-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Install wasm-bindgen CLI
+        if: needs.scope.outputs.ts == 'true'
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: wasm-bindgen-cli@${{ steps.bindgen.outputs.version }}
 
       - name: Type check
         if: needs.scope.outputs.ts == 'true'

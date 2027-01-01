@@ -204,6 +204,8 @@ One dump covers device state, metric history and the audit log, so they restore 
 
 Data the hub deletes, such as history a device owner stops sharing, stays in older backups until they age out, so keep backups for 30 days or less. The hub does not promise secure erasure (ADR-011). The `logs` volume is left out of backups: device logs are short-lived by design.
 
+App pins that someone migrated to device-only encryption may still be readable in backups taken before migration. New database dumps hold the sealed preference and the RSAuth vault header. The user keeps the recovery key separately. Restoring a dump cannot recover lost device keys or recovery material.
+
 To restore on a fresh machine, copy the three files to `~/headquarter-private` (mode `0700`), put `headquarter.env` back as `deploy/.env` with mode `0600`, restore the key into the volume before the first start, then the database:
 
 ```bash

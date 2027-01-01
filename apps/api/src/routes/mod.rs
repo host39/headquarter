@@ -45,7 +45,12 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .merge(logs::router(auth))
         .merge(apps::router(auth))
         .merge(alerts::router(auth))
-        .nest("/api", auth.router());
+        .nest(
+            "/api",
+            auth.router().layer(axum::middleware::from_fn(
+                headquarter_middleware::vault::device_only_vault,
+            )),
+        );
     mark_sessions(router.get_openapi_mut());
     router
 }
@@ -87,14 +92,14 @@ fn mark_sessions(openapi: &mut OpenApi) {
 #[cfg(test)]
 mod tests {
     use axum::body::Body;
-    use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, WWW_AUTHENTICATE};
+    use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, WWW_AUTHENTICATE};
     use axum::http::{Method, Request, StatusCode};
     use headquarter_middleware::REQUEST_ID_HEADER;
     use rsauth::testing::{FakeOpaque, SERVER};
     use rsauth::{ClientInfo, Invitee, Role};
     use serde_json::json;
 
-    use crate::helpers::testing::{SETUP_TOKEN, app, auth, get, send, with_auth};
+    use crate::helpers::testing::{SETUP_TOKEN, administrator, app, auth, get, send, with_auth};
 
     const PASSPHRASE: &str = "test passphrase";
 
@@ -126,7 +131,11 @@ mod tests {
     #[tokio::test]
     async fn account_routes_require_a_session() {
         let app = app().await;
-        for path in ["/api/auth/me", "/api/admin/users"] {
+        for path in [
+            "/api/auth/me",
+            "/api/admin/users",
+            "/api/v1/app-pin-preference",
+        ] {
             let response = get(app.clone(), path).await;
             assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{path}");
             assert_eq!(response.headers[WWW_AUTHENTICATE], "Bearer");
@@ -138,6 +147,40 @@ mod tests {
                     .expect("request id")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn vault_slot_changes_cannot_add_server_access() {
+        let auth = auth().await;
+        let admin = administrator(&auth).await;
+        let request = |body: serde_json::Value| {
+            Request::builder()
+                .method(Method::PATCH)
+                .uri("/api/auth/vault")
+                .header(AUTHORIZATION, format!("Bearer {}", admin.token))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request")
+        };
+        let app = with_auth(auth);
+        let reply = send(
+            app.clone(),
+            request(json!({
+                "epoch": 1, "proof": "ignored", "seal": "ignored", "serverKey": "ignored"
+            })),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN);
+        assert_eq!(reply.body["code"], "VAULT_DEVICE_ONLY");
+
+        let reply = send(
+            app,
+            request(json!({
+                "epoch": 1, "proof": "ignored", "seal": "ignored"
+            })),
+        )
+        .await;
+        assert_ne!(reply.body["code"], "VAULT_DEVICE_ONLY");
     }
 
     /// The issue's acceptance check: the first administrator finishes setup and calls an

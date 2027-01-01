@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::DomainError;
 use crate::domains::alerts::{Alert, AlertQuery, AlertRepository, Notice, Resolution, Silence};
-use crate::domains::apps::AppRepository;
+use crate::domains::apps::{AppRepository, PinEnvelope, PinPreference};
 use crate::domains::commands::{Command, CommandRepository, CommandState};
 use crate::domains::devices::{
     ActivityQuery, Announcement, Audit, Device, DeviceQuery, DeviceRepository, DeviceState,
@@ -1073,6 +1073,7 @@ struct AppsState {
     levels: BTreeMap<String, Level>,
     audits: Vec<Audit>,
     pins: BTreeSet<(Uuid, String)>,
+    preferences: HashMap<Uuid, PinPreference>,
 }
 
 impl MemoryApps {
@@ -1113,12 +1114,85 @@ impl AppRepository for MemoryApps {
     }
 
     async fn pin(&self, account: Uuid, app: &str, _: Timestamp) -> DomainResult<()> {
-        self.state().pins.insert((account, app.to_owned()));
-        Ok(())
+        self.state().change_pin(account, app, true)
     }
 
     async fn unpin(&self, account: Uuid, app: &str) -> DomainResult<()> {
-        self.state().pins.remove(&(account, app.to_owned()));
+        self.state().change_pin(account, app, false)
+    }
+
+    async fn pin_preference(&self, account: Uuid) -> DomainResult<PinPreference> {
+        let state = self.state();
+        let mut preference = state.preferences.get(&account).cloned().unwrap_or_default();
+        if !preference.encrypted {
+            preference.legacy_pins = state
+                .pins
+                .iter()
+                .filter(|(owner, _)| *owner == account)
+                .map(|(_, pin)| pin.clone())
+                .collect();
+        }
+        Ok(preference)
+    }
+
+    async fn save_pin_envelope(
+        &self,
+        account: Uuid,
+        expected: i64,
+        encrypted: bool,
+        envelope: &PinEnvelope,
+    ) -> DomainResult<Option<i64>> {
+        let mut state = self.state();
+        let preference = state.preferences.entry(account).or_default();
+        if preference.revision != expected || preference.encrypted != encrypted {
+            return Ok(None);
+        }
+        preference.revision += 1;
+        preference.envelope = Some(envelope.clone());
+        Ok(Some(preference.revision))
+    }
+
+    async fn finish_pin_migration(
+        &self,
+        account: Uuid,
+        expected: i64,
+        kid: &str,
+        epoch: i64,
+    ) -> DomainResult<bool> {
+        let mut state = self.state();
+        let preference = state.preferences.entry(account).or_default();
+        if preference.revision != expected
+            || !preference
+                .envelope
+                .as_ref()
+                .is_some_and(|record| record.kid == kid && record.epoch == epoch)
+        {
+            return Ok(false);
+        }
+        preference.encrypted = true;
+        state.pins.retain(|(owner, _)| *owner != account);
+        Ok(true)
+    }
+}
+
+impl AppsState {
+    fn change_pin(&mut self, account: Uuid, app: &str, pin: bool) -> DomainResult<()> {
+        let preference = self.preferences.entry(account).or_default();
+        if preference.encrypted {
+            return Err(DomainError::business_rule(
+                "Open your encrypted pins in the portal to make changes.",
+                "APP_PINS_ENCRYPTED",
+            ));
+        }
+        let changed = if pin {
+            self.pins.insert((account, app.to_owned()))
+        } else {
+            self.pins.remove(&(account, app.to_owned()))
+        };
+        if changed {
+            preference.revision += 1;
+            preference.envelope = None;
+        }
         Ok(())
     }
 }

@@ -85,7 +85,7 @@ export async function send(path: string, options: RequestOptions = {}): Promise<
   }
   log("warn", "web.api.request.failed", {
     // The query stays out: it can carry what people search for.
-    path: path.split("?")[0],
+    path: path.split("?")[0].replace(/^\/api\/v1\/apps\/[^/]+\/pin$/, "/api/v1/apps/{key}/pin"),
     status: error.status,
     code: error.code,
     requestId: error.requestId,

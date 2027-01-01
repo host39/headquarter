@@ -8,13 +8,14 @@
     "#pwa": "./pwa/plugin.ts"
   },
   "scripts": {
-    "dev": "rsbuild dev --port 4000",
-    "build": "rsbuild build",
+    "build:vault": "sh ../../scripts/vault-wasm.sh",
+    "dev": "pnpm build:vault && rsbuild dev --port 4000",
+    "build": "pnpm build:vault && rsbuild build",
     "preview": "rsbuild preview --port 4000",
     "check": "pnpm type-check && biome check .",
     "check:fix": "biome check --write .",
-    "type-check": "tsc --noEmit",
-    "test": "rstest run && node --test pwa/worker.check.mjs",
+    "type-check": "pnpm build:vault && tsc --noEmit",
+    "test": "pnpm build:vault && rstest run && node --test pwa/worker.check.mjs",
     "format": "biome format --write ."
   },
   "dependencies": {
@@ -23,6 +24,7 @@
     "@fontsource-variable/outfit": "^5.2.0",
     "@headquarter/contracts": "workspace:*",
     "@rsauth/contracts": "github:atb00ker/rsauth#12f1797cb9300590af40ed2509aa66a38b1f2b4a&path:packages/contracts",
+    "@rsauth/vault": "github:atb00ker/rsauth#12f1797cb9300590af40ed2509aa66a38b1f2b4a&path:packages/vault",
     "@serenity-kit/opaque": "^1.1.0",
     "@tailwindcss/postcss": "^4.3.5",
     "@tanstack/react-query": "^5.108.0",

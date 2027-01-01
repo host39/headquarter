@@ -1,6 +1,6 @@
 import type { AppDto, AppLogsDto } from "@headquarter/contracts";
 import { useQuery } from "@tanstack/react-query";
-import { fetchAppLogs, pinApp } from "@web/api/apps";
+import { fetchAppLogs } from "@web/api/apps";
 import { AppIcon } from "@web/components/App/AppIcon";
 import { AccessPill, AppStatusPill } from "@web/components/App/AppStatus";
 import { appLink } from "@web/components/App/AppTile";
@@ -8,8 +8,8 @@ import { Button, ButtonLink } from "@web/components/Button/Button";
 import { Fact } from "@web/components/Card/Card";
 import { Dialog } from "@web/components/Dialog/Dialog";
 import { Pill } from "@web/components/Pill";
+import { usePin } from "@web/features/app-pins/context";
 import { useDevices } from "@web/hooks/data";
-import { useChange } from "@web/hooks/useChange";
 import { keyed } from "@web/lib/logs";
 import { count, hostOf } from "@web/lib/text";
 import { ago, toSeconds } from "@web/lib/time";
@@ -27,10 +27,6 @@ const SOURCES: Record<string, string> = {
 
 const LINES = 5;
 
-export function usePin() {
-  return useChange(({ key, pinned }: AppDto) => pinApp(key, !pinned), ["apps"]);
-}
-
 type AppDialogProps = { app: AppDto; onClose: () => void };
 
 /** What a tile opens: what the app is, and more of it for administrators. */
@@ -46,7 +42,11 @@ export const AppDialog: FC<AppDialogProps> = ({ app, onClose }) => {
       onClose={onClose}
       footer={
         <>
-          <Button className="mr-auto" onClick={() => pin.mutate(app)}>
+          <Button
+            className="mr-auto"
+            disabled={pin.disabled}
+            onClick={() => pin.change(app.key, !app.pinned)}
+          >
             {app.pinned ? "Unpin" : "Pin"}
           </Button>
           {!app.newTab && (

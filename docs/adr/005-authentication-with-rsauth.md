@@ -43,7 +43,13 @@ Headquarter adopted RSAuth in #24: password sign-in only, the router under `/api
 
 Password sign-in remains the default. Operators can enable [account mail](../env.md#account-mail) for email sign-in and password recovery. Headquarter installs RSAuth's SMTP mailer and serves the two portal landing pages. RSAuth owns address confirmation, mail challenges, credential enrollment, session revocation and the second sign-in step. New accounts still follow the hub's registration policy.
 
-RSAuth mounts its vault routes. Headquarter stores no device-encrypted application data and supplies no vault UI. RSAuth uses a server key for account display names. [The operator guide](../deployment-container.md#replace-the-rsauth-encryption-key) covers changing this key and resealing existing data.
+### Encrypted personal app pins
+
+Headquarter offers device-only encryption for personal app pins. The portal uses `@rsauth/vault` WebAssembly and RSAuth contracts from the same commit as the Rust dependency. The user saves their vault recovery key before enabling encryption. A password reset restores sign-in. Unlocking the encrypted pins still requires a recovery key or access to a device that already has the vault open.
+
+The preference belongs to the signed-in account. The portal writes a versioned sealed record and verifies the stored copy before confirming migration. A confirmation matching the same revision removes active plaintext pins in the same transaction. The hub checks the current RSAuth key and epoch when accepting an envelope. A client with a retired but usable key reads that record and reseals it using the current key. An explicit RSAuth vault start-over removes the old sealed preference. Headquarter keeps a device-only vault closed to server access.
+
+The app catalogue still enforces visibility on the server. An unlocked preference affects pin order within that catalogue. Logs, telemetry, app access rules and other hub data continue to work independently of the vault. RSAuth uses the hub’s server key for account display names. [The operator guide](../deployment-container.md#replace-the-rsauth-encryption-key) covers replacing that key.
 
 ## Consequences
 

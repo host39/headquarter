@@ -1,6 +1,17 @@
 # syntax=docker/dockerfile:1.21@sha256:27f9262d43452075f3c410287a2c43f5ef1bf7ec2bb06e8c9eeb1b8d453087bc
 # Build from the repository root. See docs/deployment-container.md.
 
+# The browser WebAssembly module is independent of the runtime image's architecture.
+FROM --platform=$BUILDPLATFORM rust:1.100.1-alpine@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0 AS vault-wasm
+RUN apk add --no-cache build-base ca-certificates curl
+WORKDIR /app
+COPY scripts/vault-wasm.sh scripts/
+RUN --mount=type=cache,id=headquarter-vault-registry,target=/usr/local/cargo/registry,sharing=locked sh scripts/vault-wasm.sh --install-tools
+COPY apps/web/package.json apps/web/package.json
+RUN --mount=type=cache,id=headquarter-vault-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/app/target/rsauth-vault/cargo,sharing=locked \
+    sh scripts/vault-wasm.sh
+
 # The web app calls the API on its own origin, so one build fits every hub.
 FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS web
 WORKDIR /app
@@ -13,7 +24,8 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm --filter @headquarter/web... install --frozen-lockfile --ignore-scripts
 COPY apps/web/ apps/web/
 COPY packages/contracts/ts/ packages/contracts/ts/
-COPY scripts/web.compress.mjs scripts/
+COPY scripts/vault-wasm.sh scripts/web.compress.mjs scripts/
+COPY --from=vault-wasm /app/target/rsauth-vault/pkg target/rsauth-vault/pkg
 RUN pnpm --filter @headquarter/web build && node scripts/web.compress.mjs apps/web/dist
 
 FROM rust:1.100.1-alpine@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0 AS build

@@ -185,3 +185,46 @@ pub struct AppConfigurationDto {
     pub counts: AppCountsDto,
     pub apps: Vec<AppDto>,
 }
+
+/// The portal validates version 1 and seals the pin list for the owning account and revision.
+#[derive(Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppPinEnvelopeDto {
+    pub version: i32,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub epoch: i64,
+    pub kid: String,
+    pub sealed: String,
+}
+
+/// Personal preferences are retrieved separately from the authorized app catalogue. Legacy keys
+/// represent only the owner’s previous choices during migration.
+#[derive(Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct AppPinPreferenceDto {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub revision: i64,
+    pub encrypted: bool,
+    pub envelope: Option<AppPinEnvelopeDto>,
+    pub legacy_pins: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveAppPinPreference {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub revision: i64,
+    pub encrypted: bool,
+    pub envelope: AppPinEnvelopeDto,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppPinRevision {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub revision: i64,
+}

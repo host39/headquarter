@@ -13,5 +13,5 @@ pub use crate::domains::apps::entities::{
     App, AppFile, AppLogs, Configured, Container, Detected, FileError, Health, HealthStatus, Icon,
     Link, LinkStatus, Links, MAX_APPS, Probe, Report, parse, tags,
 };
-pub use crate::domains::apps::repositories::AppRepository;
+pub use crate::domains::apps::repositories::{AppRepository, PinEnvelope, PinPreference};
 pub use crate::domains::apps::services::{AppService, AppView, Configuration, ContainerService};

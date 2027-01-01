@@ -13,7 +13,7 @@ The web app can be installed from the browser (Chrome and Edge on Android, Linux
 | "A new version is ready" | `apps/web/src/components/UpdateNotice/UpdateNotice.tsx` |
 
 - **Pages** come from the server first. The saved page is used when the server is away, answers `5xx`, or takes longer than 3 seconds, so an update shows at once and nobody is stuck on an old release.
-- **Files under `/static/`** have the hash of their content in their name, so the saved copy is always right and is used first. Files over 4 MB are saved when the app first loads them.
+- **Files under `/static/`** have the hash of their content in their name, so the saved copy is always right and is used first. The worker saves WebAssembly and files over 4 MB when the app first loads them.
 - **A page that stays open** asks for a new release when it becomes visible, at most once an hour, and offers a reload. It never reloads by itself, because that could lose something the person is typing.
 - The files of the previous release stay until the next update, so an open page can still load its remaining parts.
 

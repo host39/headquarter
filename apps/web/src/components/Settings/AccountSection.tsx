@@ -21,6 +21,7 @@ import { AccountMfa } from "@web/components/Settings/AccountMfa";
 import { VerifiedEmail } from "@web/components/Settings/VerifiedEmail";
 import { notify } from "@web/components/Shell/Notices";
 import { Loaded } from "@web/components/Suspense/Loaded";
+import { PinSettings } from "@web/features/app-pins/PinSettings";
 import { useChange } from "@web/hooks/useChange";
 import { ago } from "@web/lib/time";
 import { type FC, useState } from "react";
@@ -54,6 +55,7 @@ export const AccountSection: FC = () => {
       </Card>
       <VerifiedEmail />
       <AccountMfa />
+      <PinSettings />
       <Card title="Signed In On" padded className="max-w-2xl">
         <Loaded of={sessions}>
           <ul>
