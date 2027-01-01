@@ -11,7 +11,7 @@ license.workspace = true
 axum = { workspace = true }
 headquarter-contracts = { workspace = true }
 headquarter-core = { workspace = true }
-rsauth = { workspace = true, features = ["axum", "password"] }
+rsauth = { workspace = true, features = ["axum", "crypto", "password"] }
 serde = { workspace = true }
 tokio = { workspace = true }
 tower-http = { workspace = true, features = ["catch-panic", "cors"] }
