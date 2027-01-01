@@ -7,8 +7,8 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -48,12 +48,12 @@ impl HubKeyFiles {
         let mut next_path = OsString::from(path);
         next_path.push(".next");
         let next_path = PathBuf::from(next_path);
-        let current = match fs::read(path) {
+        let current = match read_key(path) {
             Ok(document) => document,
             Err(error) if error.kind() == io::ErrorKind::NotFound => create(path)?,
             Err(error) => return Err(error),
         };
-        let next = match fs::read(&next_path) {
+        let next = match read_key(&next_path) {
             Ok(document) => Some(load(document, &provider)?),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
@@ -128,6 +128,23 @@ impl fmt::Debug for HubKeyFiles {
     }
 }
 
+/// Check the permissions of the same file that supplies the key bytes.
+fn read_key(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = fs::File::open(path)?;
+    if file.metadata()?.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "Only the owner may access {}. Use mode 0600 or 0400.",
+                path.display()
+            ),
+        ));
+    }
+    let mut document = Vec::new();
+    file.read_to_end(&mut document)?;
+    Ok(document)
+}
+
 /// Loads a PKCS#8 Ed25519 key and its self-signed certificate.
 fn load(document: Vec<u8>, provider: &CryptoProvider) -> io::Result<Loaded> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "not an Ed25519 PKCS#8 key");
@@ -171,8 +188,6 @@ fn create(path: &Path) -> io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
     fn scratch() -> PathBuf {
@@ -235,11 +250,31 @@ mod tests {
     }
 
     #[test]
+    fn both_keys_must_be_private_and_can_be_read_only() {
+        let directory = scratch();
+        let path = directory.join("device.der");
+        let keys = HubKeyFiles::open(&path, provider()).expect("created");
+        keys.start().expect("started");
+        for key in [&path, &keys.next_path] {
+            for mode in [0o640, 0o604, 0o620, 0o601] {
+                fs::set_permissions(key, fs::Permissions::from_mode(mode)).expect("share");
+                let error = HubKeyFiles::open(&path, provider()).expect_err("shared key");
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            }
+            fs::set_permissions(key, fs::Permissions::from_mode(0o400)).expect("owner only");
+        }
+        let reopened = HubKeyFiles::open(&path, provider()).expect("read-only keys");
+        assert_eq!(reopened.pins(), keys.pins());
+        fs::remove_dir_all(directory).expect("cleanup");
+    }
+
+    #[test]
     fn refuses_a_file_that_is_not_a_key() {
         let directory = scratch();
         fs::create_dir_all(&directory).expect("directory");
         let path = directory.join("device.der");
         fs::write(&path, b"not a key").expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("owner only");
         let error = HubKeyFiles::open(&path, provider()).expect_err("invalid");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         fs::remove_dir_all(directory).expect("cleanup");

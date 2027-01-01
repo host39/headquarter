@@ -1,4 +1,4 @@
-//! The web bundle (`WEB_DIR`): any `GET` or `HEAD` outside `/api` that no route matched gets the
+//! The web bundle (`WEB_DIR`): any `GET` or `HEAD` outside the server's routes gets the
 //! file at that path, or `index.html`, so React Router paths survive a reload. Responses carry
 //! the web Content-Security-Policy.
 //! A file's Brotli or gzip copy (`.br`, `.gz`, written by `scripts/web.compress.mjs` in the image
@@ -38,13 +38,12 @@ pub fn files(dir: &Path) -> ServeDir<ServeFile> {
 /// `Cache-Control` of the content-hashed files under `/static/`.
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
-/// The fallback for paths no route matched: the bundle for `GET` and `HEAD` outside `/api`, the
-/// JSON `404` otherwise.
+/// Keep the API and local documentation paths reserved even when the docs are disabled.
 pub async fn serve(mut files: ServeDir<ServeFile>, request: Request) -> Response {
     let path = request.uri().path();
-    let api = path == "/api" || path.starts_with("/api/");
+    let reserved = matches!(path, "/api" | "/doc" | "/ui") || path.starts_with("/api/");
     let hashed = path.starts_with("/static/");
-    if api || !matches!(*request.method(), Method::GET | Method::HEAD) {
+    if reserved || !matches!(*request.method(), Method::GET | Method::HEAD) {
         return not_found().await;
     }
     match files.try_call(request).await {
@@ -83,6 +82,7 @@ mod tests {
     use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
+    use headquarter_core::Environment;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
@@ -255,6 +255,30 @@ mod tests {
         assert_eq!(response.body["code"], "NOT_FOUND");
         let health = get(app, "/health").await;
         assert_eq!(health.body["status"], "healthy");
+    }
+
+    #[tokio::test]
+    async fn only_local_servers_serve_the_documentation() {
+        let bundle = Bundle::new("spa-docs");
+        for (environment, expected) in [
+            (Environment::Local, StatusCode::OK),
+            (Environment::Development, StatusCode::NOT_FOUND),
+            (Environment::Staging, StatusCode::NOT_FOUND),
+            (Environment::Production, StatusCode::NOT_FOUND),
+        ] {
+            for web_dir in [None, Some(bundle.0.clone())] {
+                let mut config = config();
+                config.environment = environment;
+                config.web_dir = web_dir;
+                let app = app_with(config).await;
+                for uri in ["/doc", "/ui"] {
+                    for method in [Method::GET, Method::HEAD] {
+                        let (status, _, _) = text(app.clone(), method, uri).await;
+                        assert_eq!(status, expected, "{environment} {uri}");
+                    }
+                }
+            }
+        }
     }
 
     #[tokio::test]
