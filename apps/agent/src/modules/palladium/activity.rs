@@ -25,6 +25,7 @@ const DESTINATIONS_READ: &str = "destinations.read";
 pub struct ActivityPage {
     pub generation: String,
     pub entries: Vec<ActivityRecord>,
+    pub recovered: bool,
     pub older_cursor: Option<ActivityPageCursor>,
     /// Only returned on the initial page when the service advertises incremental reads.
     pub changes_cursor: Option<ActivityChangesCursor>,
@@ -57,6 +58,8 @@ struct Capabilities {
 struct PageReply {
     generation: String,
     entries: Vec<ActivityRecord>,
+    #[serde(default)]
+    recovered: bool,
     older_cursor: Option<String>,
     changes_cursor: Option<String>,
 }
@@ -204,6 +207,7 @@ impl ActivityView {
                 .map(|value| ActivityChangesCursor(cursor(value))),
             generation: reply.generation,
             entries: reply.entries,
+            recovered: reply.recovered,
         })
     }
 

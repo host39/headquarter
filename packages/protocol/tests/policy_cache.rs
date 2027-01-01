@@ -156,6 +156,26 @@ fn destination_reply_requires_the_requested_projection_and_coherent_sites() {
 }
 
 #[test]
+fn image_policy_preserves_projection_and_rejects_duplicate_repositories() {
+    let rule = json!({"repository":"docker.io/library/nginx","saved_mode":"limit",
+        "pending":false,"saved_sites":["fixture.test"]});
+    let snapshot = json!({
+        "revisions":stamp().revisions, "policy_version":2, "saved_policy_version":2,
+        "with_destinations":true, "workloads":[], "rules":[], "image_rules":[rule]
+    });
+    let decode = |snapshot| serde_json::from_value::<PolicySnapshot>(snapshot).unwrap();
+    assert!(decode(snapshot.clone()).validate().is_ok());
+
+    let mut redacted = snapshot.clone();
+    redacted["with_destinations"] = json!(false);
+    assert!(decode(redacted).validate().is_err());
+
+    let mut duplicate = snapshot;
+    duplicate["image_rules"] = json!([rule, rule]);
+    assert!(decode(duplicate).validate().is_err());
+}
+
+#[test]
 fn a_full_reply_can_carry_only_a_coherent_usable_proof() {
     let stamp = stamp();
     let condition = PolicyConditional {
@@ -169,6 +189,7 @@ fn a_full_reply_can_carry_only_a_coherent_usable_proof() {
         with_destinations: false,
         rules: vec![],
         workloads: vec![],
+        image_rules: vec![],
     };
     let mut full = reply(
         FirewallPolicyResult::Available(snapshot),

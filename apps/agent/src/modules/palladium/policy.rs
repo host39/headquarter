@@ -1,11 +1,11 @@
 //! One short policy snapshot under the exact grants of the requested projection.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use headquarter_protocol::firewall_policy::{
-    PolicyCacheSettings, PolicyCacheStamp, PolicyConditional, PolicyNetworks,
+    PolicyCacheSettings, PolicyCacheStamp, PolicyConditional, PolicyImageRule, PolicyNetworks,
     PolicyRuleDestinations,
 };
 pub use headquarter_protocol::firewall_policy::{
@@ -45,6 +45,21 @@ struct Rules {
     policy_version: u8,
     saved_policy_version: u8,
     rules: Vec<PolicyRule>,
+    #[serde(default)]
+    image_rules: Vec<ObservedImageRule>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ObservedImageRule {
+    repository: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    saved_mode: Option<PolicyMode>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    effective_mode: Option<PolicyMode>,
+    coverage: PolicyCoverage,
+    pending: bool,
+    sites: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +74,14 @@ struct ConfirmedExport {
     version: u8,
     policy: ExportPolicy,
     containers: Vec<ExportContainer>,
+    image_policy: Option<ExportImagePolicy>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportImagePolicy {
+    version: u8,
+    image_rules: BTreeMap<String, ExportRule>,
 }
 
 #[derive(Deserialize)]
@@ -90,12 +113,12 @@ struct ExportApp {
 #[serde(deny_unknown_fields)]
 struct ExportContainer {
     id: String,
-    rule: ExportContainerRule,
+    rule: ExportRule,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ExportContainerRule {
+struct ExportRule {
     mode: PolicyMode,
     #[serde(default)]
     sites: Vec<String>,
@@ -242,6 +265,13 @@ fn read_snapshot(
     {
         return Err(PolicySnapshotError::Changed);
     }
+    let image_rules = project_image_rules(
+        std::mem::take(&mut rules.image_rules),
+        export
+            .as_ref()
+            .and_then(|export| export.image_policy.as_ref()),
+        with_destinations,
+    )?;
     if let Some(export) = export {
         attach_destinations(&mut rules, observed_sites, export)?;
     }
@@ -251,6 +281,7 @@ fn read_snapshot(
         policy_version: rules.policy_version,
         saved_policy_version: rules.saved_policy_version,
         rules: rules.rules,
+        image_rules,
         workloads: workloads.workloads,
     };
     snapshot.validate().map_err(|error| match error {
@@ -285,7 +316,55 @@ fn read_rules(
             });
         }
     }
+    if !with_destinations && let Some(images) = value.get_mut("image_rules") {
+        for row in images.as_array_mut().ok_or(ReadError::Incompatible)? {
+            let row = row.as_object_mut().ok_or(ReadError::Incompatible)?;
+            row.remove("sites");
+            row.remove("saved_sites");
+        }
+    }
     Ok((decode(nest_revisions(value))?, observed_sites))
+}
+
+fn project_image_rules(
+    observed: Vec<ObservedImageRule>,
+    export: Option<&ExportImagePolicy>,
+    with_destinations: bool,
+) -> Result<Vec<PolicyImageRule>, PolicySnapshotError> {
+    if export.is_some_and(|export| export.version != 1) {
+        return Err(ReadError::Incompatible.into());
+    }
+    let mut repositories = BTreeSet::new();
+    let mut saved_rows = 0;
+    for row in &observed {
+        if row.effective_mode.is_some()
+            || row.coverage != PolicyCoverage::Unsupported
+            || !repositories.insert(&row.repository)
+        {
+            return Err(ReadError::Incompatible.into());
+        }
+        if with_destinations {
+            let saved = export.and_then(|policy| policy.image_rules.get(&row.repository));
+            if saved.map(|rule| rule.mode) != row.saved_mode
+                || saved.map(|rule| rule.sites.as_slice()) != row.sites.as_deref()
+            {
+                return Err(PolicySnapshotError::Changed);
+            }
+            saved_rows += usize::from(saved.is_some());
+        }
+    }
+    if export.is_some_and(|export| export.image_rules.len() != saved_rows) {
+        return Err(PolicySnapshotError::Changed);
+    }
+    Ok(observed
+        .into_iter()
+        .map(|row| PolicyImageRule {
+            repository: row.repository,
+            saved_mode: row.saved_mode,
+            pending: row.pending,
+            saved_sites: row.sites,
+        })
+        .collect())
 }
 
 fn attach_destinations(
@@ -676,6 +755,146 @@ mod tests {
             );
             assert_eq!(rows[4]["destinations"], json!({}));
         });
+    }
+
+    const IMAGE: &str = "docker.io/atb00ker/palladium";
+
+    fn image_example() -> [Value; 5] {
+        let mut replies = full_example();
+        replies[1]["rules"][1]["reason"] = json!("first_packet_unverified");
+        replies[1]["image_rules"] = json!([
+            {"repository":IMAGE,"saved_mode":"limit","effective_mode":null,"coverage":"unsupported",
+                "pending":false,"sites":["192.0.2.10"]},
+            {"repository":"docker.io/library/block","saved_mode":"block","effective_mode":null,
+                "coverage":"unsupported","pending":false,"sites":[]},
+            {"repository":"docker.io/library/trial","saved_mode":null,"effective_mode":null,
+                "coverage":"unsupported","pending":true},
+        ]);
+        replies[3]["image_policy"] = json!({"version":1,"image_rules":{
+            (IMAGE):{"mode":"limit","sites":["192.0.2.10"]},
+            "docker.io/library/block":{"mode":"block","sites":[]},
+        }});
+        replies
+    }
+
+    fn image_project(replies: [Value; 5]) -> Result<PolicySnapshot, PolicySnapshotError> {
+        let mut replies = replies.into_iter();
+        match conditional_snapshot(
+            |_| Ok(replies.next().expect("full Policy reply")),
+            &full_query(None),
+        )? {
+            ConditionalSnapshot::Full(snapshot, _) => Ok(snapshot),
+            ConditionalSnapshot::Unchanged(_) => panic!("no cached proof was offered"),
+        }
+    }
+
+    #[test]
+    fn full_policy_keeps_container_reasons_and_verified_saved_image_sites() {
+        let snapshot = image_project(image_example()).unwrap();
+        assert_eq!(
+            snapshot.rules[1].reason,
+            Some(PolicyCoverageReason::FirstPacketUnverified)
+        );
+        assert_eq!(snapshot.image_rules.len(), 3);
+        let wire = serde_json::to_value(snapshot).unwrap();
+        assert_eq!(
+            wire["image_rules"],
+            json!([
+                {"repository":IMAGE,"saved_mode":"limit","pending":false,"saved_sites":["192.0.2.10"]},
+                {"repository":"docker.io/library/block","saved_mode":"block","pending":false,"saved_sites":[]},
+                {"repository":"docker.io/library/trial","saved_mode":null,"pending":true},
+            ])
+        );
+    }
+
+    #[test]
+    fn redacted_policy_strips_image_sites_and_only_reads_scoped_rules_and_workloads() {
+        let mut replies = example(false);
+        replies[1]["rules"][1]["reason"] = json!("missing_container");
+        replies[1]["image_rules"] = json!([
+            {"repository":IMAGE,"saved_mode":"limit","effective_mode":null,"coverage":"unsupported",
+                "pending":false,"sites":{"malformed":"private-image.test"},
+                "saved_sites":["private-image.test"]}
+        ]);
+        let exchanges = [
+            ("capabilities", replies[0].clone()),
+            ("rules", replies[1].clone()),
+            ("workloads", replies[2].clone()),
+            ("capabilities", replies[3].clone()),
+            ("close_session", json!({"closed":true})),
+        ];
+        let reads = std::iter::once(wire(
+            json!({"version":2,"op":"open_scoped_session","grants":["policy.read"]}),
+            json!({"ok":true,"result":{"session":"policy-image-redacted"}}),
+        ))
+        .chain(exchanges.into_iter().map(|(op, result)| {
+            wire(
+                json!({"version":2,"op":op,"session":"policy-image-redacted"}),
+                json!({"ok":true,"result":result}),
+            )
+        }))
+        .collect();
+        with_exchanges(reads, |path| {
+            let snapshot = read_policy_snapshot(path, Instant::now() + MAX_WAIT).unwrap();
+            assert_eq!(
+                snapshot.rules[1].reason,
+                Some(PolicyCoverageReason::MissingContainer)
+            );
+            assert_eq!(snapshot.image_rules[0].repository, IMAGE);
+            assert!(snapshot.image_rules[0].saved_sites.is_none());
+            assert!(
+                !serde_json::to_string(&snapshot)
+                    .unwrap()
+                    .contains("private-image")
+            );
+        });
+    }
+
+    #[test]
+    fn image_policy_rejects_duplicate_repositories_and_nonplaceholder_effective_state() {
+        let invalid: [fn(&mut [Value; 5]); 5] = [
+            |replies| replies[1]["image_rules"][1]["repository"] = json!(IMAGE),
+            |replies| replies[1]["image_rules"][0]["effective_mode"] = json!("limit"),
+            |replies| replies[1]["image_rules"][0]["coverage"] = json!("active"),
+            |replies| {
+                replies[1]["image_rules"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("effective_mode");
+            },
+            |replies| replies[3]["image_policy"]["version"] = json!(2),
+        ];
+        for mutate in invalid {
+            let mut replies = image_example();
+            mutate(&mut replies);
+            assert_eq!(image_project(replies), Err(ReadError::Incompatible.into()));
+        }
+    }
+
+    #[test]
+    fn image_policy_requires_an_exact_match_with_the_confirmed_export() {
+        let mismatches: [fn(&mut [Value; 5]); 5] = [
+            |replies| replies[1]["image_rules"][0]["repository"] = json!("docker.io/library/other"),
+            |replies| replies[3]["image_policy"]["image_rules"][IMAGE]["mode"] = json!("except"),
+            |replies| {
+                replies[3]["image_policy"]["image_rules"][IMAGE]["sites"] = json!(["192.0.2.11"])
+            },
+            |replies| {
+                replies[1]["image_rules"][1]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("sites");
+            },
+            |replies| {
+                replies[3]["image_policy"]["image_rules"]["docker.io/library/extra"] =
+                    json!({"mode":"allow","sites":[]});
+            },
+        ];
+        for mutate in mismatches {
+            let mut replies = image_example();
+            mutate(&mut replies);
+            assert_eq!(image_project(replies), Err(PolicySnapshotError::Changed));
+        }
     }
 
     #[test]

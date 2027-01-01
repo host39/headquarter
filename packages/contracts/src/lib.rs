@@ -40,11 +40,11 @@ pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;
 pub use crate::firewall::{
     FirewallPolicyCoverageDto, FirewallPolicyCoverageReasonDto, FirewallPolicyDto,
-    FirewallPolicyModeDto, FirewallPolicyNetworksDto, FirewallPolicyRevisionsDto,
-    FirewallPolicyRuleDestinationsDto, FirewallPolicyRuleDto, FirewallPolicyRuntimeDto,
-    FirewallPolicySnapshotDto, FirewallPolicyTargetDto, FirewallPolicyTargetKindDto,
-    FirewallPolicyWorkloadDto, FirewallReadGrantDto, FirewallReadGrantsDto, FirewallReadScopeDto,
-    SetFirewallReadGrantRequest,
+    FirewallPolicyImageRuleDto, FirewallPolicyModeDto, FirewallPolicyNetworksDto,
+    FirewallPolicyRevisionsDto, FirewallPolicyRuleDestinationsDto, FirewallPolicyRuleDto,
+    FirewallPolicyRuntimeDto, FirewallPolicySnapshotDto, FirewallPolicyTargetDto,
+    FirewallPolicyTargetKindDto, FirewallPolicyWorkloadDto, FirewallReadGrantDto,
+    FirewallReadGrantsDto, FirewallReadScopeDto, SetFirewallReadGrantRequest,
 };
 pub use crate::health::{HealthResponse, ReadyResponse};
 pub use crate::logs::{
