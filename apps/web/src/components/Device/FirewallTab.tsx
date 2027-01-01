@@ -4,6 +4,7 @@ import { fetchFirewallPolicy, fetchFirewallStatus } from "@web/api/firewall";
 import { useUser } from "@web/auth/session";
 import { Button } from "@web/components/Button/Button";
 import { Card } from "@web/components/Card/Card";
+import { FirewallActivity } from "@web/components/Device/FirewallActivity";
 import { useEffect, useState } from "react";
 import { LuRefreshCw } from "react-icons/lu";
 
@@ -197,6 +198,7 @@ function LiveFirewall({ id }: { id: string }) {
         {banner && <Notice>{banner}</Notice>}
       </Card>
       {policy?.state === "available" && <Rules policy={policy.policy} />}
+      {status?.state === "available" && policy?.state !== "offline" && <FirewallActivity id={id} />}
     </div>
   );
 }

@@ -198,6 +198,143 @@ try {
   await firewall.clock.runFor(31_000);
   await shows(firewall, "Backup Worker");
   assert.deepEqual(calls.slice(-2), ["status", "policy"]);
+  const activityCalls = [];
+  let activityDenied = false;
+  let leakDestination = false;
+  const trafficRow = (id, name, last) => ({
+    id,
+    first: last,
+    last,
+    count: 1,
+    kind: "allowed",
+    target: { kind: "container", id: name },
+  });
+  const retained = trafficRow("retained", "Retained Job", 100);
+  const recent = trafficRow("recent", "Recent Job", 300);
+  const newest = trafficRow("newest", "Live Job", 400);
+  let receiptSequence = 0;
+  const activityLeases = new Map();
+  const rotateReceipt = (hasOlder) => {
+    const bytes = Buffer.alloc(16);
+    bytes.writeUInt32BE(++receiptSequence);
+    const receipt = bytes.toString("base64url");
+    activityLeases.set(receipt, hasOlder);
+    return receipt;
+  };
+  await firewall.route("**/firewall/activity", (route) => {
+    assert.equal(route.request().method(), "POST");
+    assert.equal(new URL(route.request().url()).search, "");
+    const { query, receipt: inputReceipt } = route.request().postDataJSON();
+    activityCalls.push(query);
+    const withResult = (receipt, result) => route.fulfill({ json: { data: { receipt, result } } });
+    if (query.op === "start") {
+      assert.equal(query.projection, "redacted");
+      assert.equal(inputReceipt, undefined);
+      return withResult(rotateReceipt(true), {
+        state: "page",
+        activity: {
+          generation: "initial",
+          entries: leakDestination ? [{ ...recent, domain: "private.example" }] : [recent],
+          has_older: true,
+          can_read_changes: true,
+        },
+      });
+    }
+    const hasOlder = activityLeases.get(inputReceipt);
+    assert.ok(activityLeases.delete(inputReceipt), "the previous receipt is consumed exactly once");
+    if (query.op === "close") return withResult(null, { state: "closed" });
+    if (activityDenied) {
+      return route.fulfill({ status: 403, json: { error: "Denied", code: "FORBIDDEN" } });
+    }
+    if (query.op === "incremental") {
+      assert.equal(hasOlder, false, "the Hub only allows increments after paging is complete");
+      return withResult(rotateReceipt(false), {
+        state: "changes",
+        activity: {
+          generation: "initial",
+          upserts: [newest],
+          deleted: ["recent"],
+          has_more: false,
+        },
+      });
+    }
+    assert.equal(query.op, "older_page");
+    assert.equal(hasOlder, true);
+    return withResult(rotateReceipt(false), {
+      state: "page",
+      activity: {
+        generation: "initial",
+        entries: [retained, recent],
+        has_older: false,
+        can_read_changes: false,
+      },
+    });
+  });
+
+  await firewall.setViewportSize({ width: 1440, height: 900 });
+  await firewall.getByRole("button", { name: "View Activity" }).click();
+  await shows(firewall, "Recent Job");
+  assert.equal(await firewall.evaluate(() => document.documentElement.scrollWidth), 1440);
+  await firewall.setViewportSize({ width: 390, height: 844 });
+  await firewall.clock.runFor(12_100);
+  assert.deepEqual(
+    activityCalls.map(({ op }) => op),
+    ["start"]
+  );
+  await firewall.getByRole("button", { name: "Load Older Activity" }).click();
+  await shows(firewall, "Retained Job");
+  await firewall.clock.runFor(12_100);
+  await shows(firewall, "Live Job");
+  await firewall.getByText("Recent Job").waitFor({ state: "detached" });
+  assert.equal(await firewall.evaluate(() => document.documentElement.scrollWidth), 390);
+
+  const search = firewall.getByRole("searchbox", { name: "Search Activity" });
+  await search.fill("backup");
+  await firewall.getByRole("combobox", { name: "Event Type" }).selectOption("blocked");
+  await firewall.getByRole("button", { name: "Apply Filters" }).click();
+  await shows(firewall, "Recent Job");
+  assert.deepEqual(activityCalls.at(-1).filter, { search: "backup", kind: "blocked" });
+  assert.equal(await firewall.getByText("Retained Job").count(), 0);
+
+  await firewall.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await firewall.getByText("Recent Job").waitFor({ state: "detached" });
+  await firewall.clock.runFor(24_100);
+  assert.equal(activityCalls.at(-1).op, "close");
+  await firewall.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await shows(firewall, "Recent Job");
+  activityDenied = true;
+  await firewall.getByRole("button", { name: "Load Older Activity" }).click();
+  await shows(firewall, "You don’t have access to firewall activity.");
+  await firewall.getByText("Recent Job").waitFor({ state: "detached" });
+
+  activityDenied = false;
+  leakDestination = true;
+  await firewall.getByRole("button", { name: "Refresh Activity" }).click();
+  await shows(firewall, /The device did not return firewall activity/);
+  assert.equal(await firewall.getByText("private.example").count(), 0);
+
+  leakDestination = false;
+  await firewall.getByRole("button", { name: "Refresh Activity" }).click();
+  await shows(firewall, "Recent Job");
+  await firewall.clock.runFor(45_100);
+  await shows(firewall, /This traffic view expired or access changed/);
+  await firewall.getByText("Recent Job").waitFor({ state: "detached" });
+  await firewall.getByRole("button", { name: "Refresh Activity" }).click();
+  await shows(firewall, "Recent Job");
+  firewallAnswers[deviceApi] = { data: { ...linux, online: false } };
+  await firewall.clock.runFor(31_000);
+  await shows(firewall, /Device offline. Firewall rules and network activity/);
+  await firewall.getByText("Recent Job").waitFor({ state: "detached" });
+  console.log(
+    "Firewall Activity passed filtering, older pages, live updates, and data purge checks."
+  );
+
   console.log("Linux Firewall passed desktop and mobile layouts, refresh, denial, and reconnect.");
 
   console.log("The portal shows no good news without an answer.");
