@@ -3950,6 +3950,47 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn idle_proxy_prefaces_cannot_displace_a_direct_handshake() {
+        use tokio::net::TcpSocket;
+
+        let limits = DeviceLimits {
+            strangers: 1,
+            stranger_time: Duration::from_secs(2),
+            ..DeviceLimits::default()
+        };
+        let hub = start_listener("127.0.0.0/8", "127.0.0.2/32", limits).await;
+        let mut direct = Agent::connect(&hub, Some(&Identity::new()), hub.pin())
+            .await
+            .expect("direct");
+        let proxy = async || {
+            let socket = TcpSocket::new_v4().expect("socket");
+            socket
+                .bind("127.0.0.2:0".parse().expect("address"))
+                .expect("loopback alias");
+            socket.connect(hub.address).await.expect("proxy")
+        };
+        let mut idle = proxy().await;
+        let mut extra = proxy().await;
+        closed(&mut extra).await;
+
+        let response = direct
+            .post(paths::ENROLL, &enroll(&hub.token().await))
+            .await;
+        assert_eq!(response.status, StatusCode::OK);
+        let mut next = Agent::connect(&hub, Some(&Identity::new()), hub.pin())
+            .await
+            .expect("next direct");
+        assert_eq!(
+            next.post(paths::ENROLL, &enroll(&hub.token().await))
+                .await
+                .status,
+            StatusCode::OK
+        );
+        closed(&mut idle).await;
+    }
+
     #[tokio::test]
     async fn trusted_proxy_requires_a_source_and_keeps_each_devices_address_and_budget() {
         let limits = DeviceLimits {
