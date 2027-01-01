@@ -272,6 +272,7 @@ export const deviceDetailsSchema = z.object({
 const devicePalladiumSchema = z.object({
   browserUrl: z.string().nullable(),
   policy: z.boolean(),
+  policyDestinations: z.boolean(),
   activity: z.boolean(),
 }) satisfies z.ZodType<DevicePalladiumDto>;
 

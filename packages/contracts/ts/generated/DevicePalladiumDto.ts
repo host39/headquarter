@@ -7,4 +7,4 @@ export type DevicePalladiumDto = {
 /**
  * An optional browser destination configured by the administrator.
  */
-browserUrl: string | null, policy: boolean, activity: boolean, };
+browserUrl: string | null, policy: boolean, policyDestinations: boolean, activity: boolean, };

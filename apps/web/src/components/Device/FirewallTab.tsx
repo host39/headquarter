@@ -4,6 +4,7 @@ import { fetchFirewallPolicy, fetchFirewallStatus } from "@web/api/firewall";
 import { useUser } from "@web/auth/session";
 import { Button } from "@web/components/Button/Button";
 import { Card } from "@web/components/Card/Card";
+import { ContainerFirewallPolicy } from "@web/components/Device/ContainerFirewallPolicy";
 import { FirewallActivity } from "@web/components/Device/FirewallActivity";
 import { PalladiumLink } from "@web/components/Device/PalladiumLink";
 import { useEffect, useState } from "react";
@@ -40,6 +41,8 @@ const REASONS = {
   unbound: "Unbound",
 };
 
+const CONTAINER_POLICY_AGE_MS = 30_000;
+
 type Policy = Extract<FirewallPolicyDto, { state: "available" }>["policy"];
 type Snapshot = {
   status: FirewallStatusDto;
@@ -56,12 +59,19 @@ function readFailure(error: unknown): { state: "denied" | "unavailable" } {
   return { state };
 }
 
-async function readPolicy(id: string, refresh: boolean, signal: AbortSignal) {
-  const policy = await fetchFirewallPolicy(id, refresh, signal).catch(readFailure);
+async function readPolicy(
+  id: string,
+  refresh: boolean,
+  signal: AbortSignal,
+  withDestinations: boolean
+) {
+  const request = () =>
+    fetchFirewallPolicy(id, refresh, signal, withDestinations).catch(readFailure);
+  const policy = await request();
   if (signal.aborted || policy.state !== "unavailable") return policy;
   // A status reply can arrive just before the Agent has opened its next poll.
   await new Promise((resolve) => setTimeout(resolve, 750));
-  return signal.aborted ? policy : fetchFirewallPolicy(id, refresh, signal).catch(readFailure);
+  return signal.aborted ? policy : request();
 }
 
 function Notice({ children }: { children: string }) {
@@ -133,17 +143,13 @@ function Rules({ policy }: { policy: Policy }) {
   );
 }
 
-function LiveFirewall({
-  device,
-  access,
-}: {
-  device: DeviceDto;
-  access: NonNullable<DeviceDto["palladium"]>;
-}) {
-  const { id } = device;
-  const { policy: readRules, activity: readActivity } = access;
-  const [revision, setRevision] = useState(0);
+function useLiveFirewall(id: string, readRules: boolean, containerView: boolean) {
+  const [{ revision, withDestinations }, setRequest] = useState({
+    revision: 0,
+    withDestinations: false,
+  });
   const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [stale, setStale] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -154,16 +160,51 @@ function LiveFirewall({
       if (signal.aborted) return;
       const policy =
         status.state === "available" && readRules
-          ? await readPolicy(id, refresh, signal)
+          ? await readPolicy(id, refresh, signal, withDestinations)
           : undefined;
       if (!signal.aborted) setSnapshot({ status, policy, readAt: new Date() });
     }
     void read();
     return () => controller.abort();
-  }, [id, revision, readRules]);
+  }, [id, revision, readRules, withDestinations]);
 
-  const status = snapshot?.status;
-  const policy = snapshot?.policy;
+  useEffect(() => {
+    if (!containerView || snapshot?.policy?.state !== "available") return;
+    const age = Date.now() - snapshot.readAt.getTime();
+    const expiry = setTimeout(
+      () => {
+        setSnapshot(undefined);
+        setStale(true);
+      },
+      Math.max(CONTAINER_POLICY_AGE_MS - age, 0)
+    );
+    return () => clearTimeout(expiry);
+  }, [containerView, snapshot]);
+
+  function reload(destinations: boolean) {
+    setSnapshot(undefined);
+    setStale(false);
+    setRequest((previous) => ({
+      revision: previous.revision + 1,
+      withDestinations: destinations,
+    }));
+  }
+
+  return {
+    snapshot,
+    stale,
+    withDestinations,
+    refresh: () => reload(withDestinations),
+    toggleDestinations: () => reload(!withDestinations),
+  };
+}
+
+function FirewallSummary({ snapshot, stale }: { snapshot?: Snapshot; stale: boolean }) {
+  if (stale)
+    return (
+      <Notice>Container firewall policy is stale. Refresh to check the current binding.</Notice>
+    );
+  const { status, policy } = snapshot ?? {};
   const banner = !status
     ? "Reading live firewall status and policy…"
     : status.state !== "available"
@@ -172,50 +213,114 @@ function LiveFirewall({
         ? MESSAGES[policy.state]
         : undefined;
   return (
+    <>
+      {status?.state === "available" && snapshot && policy?.state !== "offline" && (
+        <div className="space-y-1 px-4 py-3 text-sm">
+          <p className="font-medium">
+            {status.status.enforcing
+              ? "Enforcing"
+              : status.status.on
+                ? "On, enforcement inactive"
+                : "Off"}
+          </p>
+          <p className="text-muted">
+            Checked at{" "}
+            <time dateTime={snapshot.readAt.toISOString()}>
+              {snapshot.readAt.toLocaleTimeString()}
+            </time>
+          </p>
+        </div>
+      )}
+      {banner && <Notice>{banner}</Notice>}
+    </>
+  );
+}
+
+function DestinationToggle({
+  requested,
+  available,
+  disabled,
+  toggle,
+}: {
+  requested: boolean;
+  available: boolean;
+  disabled: boolean;
+  toggle: () => void;
+}) {
+  return (
+    <Button
+      small
+      aria-pressed={requested}
+      disabled={disabled || (!requested && !available)}
+      onClick={toggle}
+    >
+      {requested ? "Hide Destination Details" : "Show Destination Details"}
+    </Button>
+  );
+}
+
+function LiveFirewall({
+  device,
+  access,
+  closeContainers,
+}: {
+  device: DeviceDto;
+  access: NonNullable<DeviceDto["palladium"]>;
+  closeContainers?: () => void;
+}) {
+  const { id } = device;
+  const { policy: readRules, activity: readActivity } = access;
+  const containerView = !!closeContainers;
+  const { snapshot, stale, refresh, withDestinations, toggleDestinations } = useLiveFirewall(
+    id,
+    readRules,
+    containerView
+  );
+
+  const status = snapshot?.status;
+  const policy = snapshot?.policy;
+  const offline = status?.state === "offline" || policy?.state === "offline";
+  return (
     <div className="space-y-4">
       <Card
-        title="Firewall"
+        title={containerView ? "Container Firewall" : "Firewall"}
         actions={
           <>
-            {status?.state !== "offline" && policy?.state !== "offline" && (
-              <PalladiumLink device={device} />
+            {closeContainers && (
+              <Button small onClick={closeContainers}>
+                Hide Container Firewall
+              </Button>
             )}
-            <Button
-              small
-              disabled={!snapshot}
-              onClick={() => {
-                setSnapshot(undefined);
-                setRevision((value) => value + 1);
-              }}
-            >
+            {containerView && access.policyDestinations && (
+              <DestinationToggle
+                requested={withDestinations}
+                available={policy?.state === "available"}
+                disabled={!snapshot || offline}
+                toggle={toggleDestinations}
+              />
+            )}
+            {!containerView && !offline && <PalladiumLink device={device} />}
+            <Button small disabled={(!snapshot && !stale) || offline} onClick={refresh}>
               <LuRefreshCw aria-hidden />
               Refresh
             </Button>
           </>
         }
       >
-        {status?.state === "available" && snapshot && policy?.state !== "offline" && (
-          <div className="space-y-1 px-4 py-3 text-sm">
-            <p className="font-medium">
-              {status.status.enforcing
-                ? "Enforcing"
-                : status.status.on
-                  ? "On, enforcement inactive"
-                  : "Off"}
-            </p>
-            <p className="text-muted">
-              Checked at{" "}
-              <time dateTime={snapshot.readAt.toISOString()}>
-                {snapshot.readAt.toLocaleTimeString()}
-              </time>
-            </p>
-          </div>
-        )}
-        {banner && <Notice>{banner}</Notice>}
+        <FirewallSummary snapshot={snapshot} stale={stale} />
       </Card>
-      {policy?.state === "available" && <Rules policy={policy.policy} />}
-      {readActivity && status?.state === "available" && policy?.state !== "offline" && (
-        <FirewallActivity id={id} />
+      {containerView ? (
+        <ContainerFirewallPolicy
+          policy={status?.state === "available" ? policy : status}
+          showDestinations={access.policyDestinations && withDestinations}
+        />
+      ) : (
+        <>
+          {policy?.state === "available" && <Rules policy={policy.policy} />}
+          {readActivity && status?.state === "available" && !offline && (
+            <FirewallActivity id={id} />
+          )}
+        </>
       )}
     </div>
   );
@@ -227,13 +332,47 @@ export function FirewallTab({ device }: { device: DeviceDto }) {
   if (!access) return null;
   return device.online ? (
     <LiveFirewall
-      key={`${id}:${device.id}:${access.policy}:${access.activity}`}
+      key={`${id}:${device.id}:${access.policy}:${access.activity}:${access.policyDestinations}`}
       device={device}
       access={access}
     />
   ) : (
-    <Card title="Firewall">
+    <OfflineFirewall title="Firewall" />
+  );
+}
+
+function OfflineFirewall({ title }: { title: string }) {
+  return (
+    <Card title={title}>
       <Notice>{MESSAGES.offline}</Notice>
+    </Card>
+  );
+}
+
+export function ContainerFirewall({ device }: { device: DeviceDto }) {
+  const { id } = useUser();
+  const [open, setOpen] = useState(false);
+  const access = device.palladium;
+  if (!access?.policy) return null;
+  if (!device.online) return <OfflineFirewall title="Container Firewall" />;
+
+  return open ? (
+    <LiveFirewall
+      key={`${id}:${device.id}:${access.policy}:${access.activity}:${access.policyDestinations}`}
+      device={device}
+      access={access}
+      closeContainers={() => setOpen(false)}
+    />
+  ) : (
+    <Card
+      title="Container Firewall"
+      actions={
+        <Button small onClick={() => setOpen(true)}>
+          View Container Firewall
+        </Button>
+      }
+    >
+      <p className="px-4 pb-4 text-sm text-muted">Check saved and active rules for a container.</p>
     </Card>
   );
 }

@@ -127,7 +127,7 @@ try {
   const unconfigured = { ...device, name: "workstation", platform: "linux" };
   const linux = {
     ...unconfigured,
-    palladium: { browserUrl: null, policy: true, activity: true },
+    palladium: { browserUrl: null, policy: true, policyDestinations: false, activity: true },
   };
   const status = { state: "available", status: { on: true, enforcing: true, statusRevision: "1" } };
   const target = { kind: "container", id: "container-1" };
@@ -151,6 +151,7 @@ try {
       },
     ],
   };
+  const policies = new Map([[device.id, policy]]);
   const firewallAnswers = { [deviceApi]: { data: unconfigured } };
   const firewall = await open(firewallAnswers);
   const calls = [];
@@ -159,7 +160,7 @@ try {
   await firewall.route("**/firewall/*", (route) => {
     const request = route.request();
     assert.equal(request.method(), "POST");
-    const { pathname, search } = new URL(request.url());
+    const { pathname, search, searchParams } = new URL(request.url());
     const operation = pathname.split("/").at(-1);
     calls.push(operation + search);
     if (operation === "status") {
@@ -170,9 +171,28 @@ try {
     if (calls.length === 2) {
       return route.fulfill({ json: { data: { state: "unavailable" } } });
     }
-    return denied
-      ? route.fulfill({ status: 403, json: { error: "Denied", code: "FORBIDDEN" } })
-      : route.fulfill({ json: { data: { state: "available", policy } } });
+    if (denied) {
+      return route.fulfill({ status: 403, json: { error: "Denied", code: "FORBIDDEN" } });
+    }
+    const currentPolicy = policies.get(pathname.split("/")[4]);
+    assert.ok(currentPolicy, "each device policy request matches a fixture");
+    const result =
+      searchParams.get("withDestinations") === "true"
+        ? {
+            ...currentPolicy,
+            withDestinations: true,
+            rules: currentPolicy.rules.map((rule) => ({
+              ...rule,
+              destinations: {
+                savedSites: [`${rule.target.id}.private.example`],
+                effectiveSites: [],
+                savedNetworks: { wifi: true, mobile: false },
+                savedSkipExit: null,
+              },
+            })),
+          }
+        : currentPolicy;
+    return route.fulfill({ json: { data: { state: "available", policy: result } } });
   });
 
   await firewall.setViewportSize({ width: 1440, height: 900 });
@@ -386,6 +406,134 @@ try {
   assert.equal(await openPalladium.count(), 0);
   console.log(
     "Palladium uses an authorized link with no prefetch, opener, referrer, or API token."
+  );
+
+  // The inventory has names only. Choose between exact live bindings even when the names match.
+  firewallAvailability = undefined;
+  firewallAnswers[deviceApi] = {
+    data: { ...linux, palladium: { ...linux.palladium, policyDestinations: true } },
+  };
+  const siblingTarget = { kind: "container", id: "container-2" };
+  const dockerBinding = {
+    ...policy.workloads[0],
+    instance: "docker-system",
+    ownerUid: 0,
+    incarnation: "current-docker",
+  };
+  const podmanBinding = {
+    ...dockerBinding,
+    target: siblingTarget,
+    runtime: "podman",
+    instance: "podman-user",
+    ownerUid: 1001,
+    incarnation: "current-podman",
+  };
+  const containerPolicy = {
+    ...policy,
+    revisions: { ...policy.revisions, inventoryRevision: "inventory-1" },
+    rules: [
+      ...policy.rules,
+      {
+        target: siblingTarget,
+        savedMode: "limit",
+        effectiveMode: "except",
+        coverage: "unsupported",
+        pending: false,
+      },
+    ],
+    workloads: [
+      dockerBinding,
+      {
+        ...dockerBinding,
+        target: { kind: "container", id: "container-3" },
+        incarnation: "current-docker-3",
+      },
+      podmanBinding,
+    ],
+  };
+  policies.set(device.id, containerPolicy);
+  await firewall.setViewportSize({ width: 1440, height: 900 });
+  await firewall.goto(`${devicePage}/containers`);
+  await firewall.getByRole("button", { name: "View Container Firewall" }).click();
+  const targetSelect = firewall.getByRole("combobox", { name: "Container", exact: true });
+  const chooseRuntime = async (container) => {
+    const option = targetSelect.getByRole("option", { name: container });
+    await option.waitFor({ state: "attached" });
+    await targetSelect.selectOption({ label: await option.textContent() });
+  };
+  await chooseRuntime(/Backup Worker.*Docker.*container-3/i);
+  await shows(firewall, /^No rule$/);
+  await chooseRuntime(/Backup Worker.*Docker.*container-1/i);
+  await shows(firewall, "Saved mode");
+  await shows(firewall, /^Block$/);
+  await shows(firewall, /^Allow$/);
+  await shows(firewall, "Destination details are redacted in this policy view.");
+  await chooseRuntime(/Backup Worker.*Podman/i);
+  await shows(firewall, /^Limit$/);
+  await shows(firewall, /^Except$/);
+  assert.equal(await firewall.getByText("Allow", { exact: true }).count(), 0);
+
+  await firewall.getByRole("button", { name: "Show Destination Details" }).click();
+  await shows(firewall, "container-2.private.example");
+  assert.equal(await firewall.getByText("container-1.private.example").count(), 0);
+  assert.deepEqual(calls.slice(-2), [
+    "status?refresh=true",
+    "policy?refresh=true&withDestinations=true",
+  ]);
+  await firewall.getByRole("button", { name: "Hide Destination Details" }).click();
+  await firewall.getByText("container-2.private.example").waitFor({ state: "detached" });
+  await shows(firewall, "Destination details are redacted in this policy view.");
+
+  policies.set(device.id, {
+    ...containerPolicy,
+    revisions: { ...containerPolicy.revisions, inventoryRevision: "inventory-2" },
+    workloads: [dockerBinding, { ...podmanBinding, incarnation: "replacement-podman" }],
+  });
+  await firewall.setViewportSize({ width: 390, height: 844 });
+  await firewall.getByRole("button", { name: "Refresh", exact: true }).click();
+  await shows(
+    firewall,
+    "The selected container incarnation changed or is no longer verified. Select a container again."
+  );
+  assert.equal(await firewall.getByText("Limit", { exact: true }).count(), 0);
+  assert.deepEqual(calls.slice(-2), ["status?refresh=true", "policy?refresh=true"]);
+  assert.equal(await firewall.evaluate(() => document.documentElement.scrollWidth), 390);
+  await chooseRuntime(/Backup Worker.*Podman/i);
+  await shows(firewall, /^Limit$/);
+
+  const otherDevice = {
+    ...linux,
+    id: "01900000-0000-7000-8000-000000000003",
+    name: "other-workstation",
+  };
+  const otherApi = `/api/v1/devices/${otherDevice.id}`;
+  firewallAnswers[otherApi] = { data: otherDevice };
+  policies.set(otherDevice.id, {
+    ...containerPolicy,
+    workloads: [podmanBinding],
+    rules: [{ ...containerPolicy.rules[1], savedMode: "allow", effectiveMode: "block" }],
+  });
+  await firewall.goto(`${portal}/devices/${otherDevice.id}/containers`);
+  await firewall.getByRole("button", { name: "View Container Firewall" }).click();
+  await targetSelect.waitFor();
+  assert.equal(await firewall.getByRole("button", { name: "Show Destination Details" }).count(), 0);
+  assert.equal(await firewall.getByText("Limit", { exact: true }).count(), 0);
+  await chooseRuntime(/Backup Worker.*Podman/i);
+  await shows(firewall, /^Allow$/);
+  await shows(firewall, /^Block$/);
+  await firewall.clock.runFor(30_100);
+  await shows(firewall, /Container firewall policy is stale/);
+  assert.equal(await firewall.getByText("Saved mode", { exact: true }).count(), 0);
+  await firewall.getByRole("button", { name: "Refresh", exact: true }).click();
+  await shows(firewall, /^Saved mode$/);
+  await shows(firewall, /^Block$/);
+  firewallAnswers[otherApi] = { data: { ...otherDevice, online: false } };
+  await firewall.clock.runFor(31_000);
+  await shows(firewall, /Device offline. Firewall rules and network activity/);
+  await targetSelect.waitFor({ state: "detached" });
+  assert.equal(await firewall.getByText("Saved mode", { exact: true }).count(), 0);
+  console.log(
+    "Container Firewall passed exact binding, recreation, device isolation and offline purge."
   );
 
   console.log("Linux Firewall passed desktop and mobile layouts, refresh, denial, and reconnect.");

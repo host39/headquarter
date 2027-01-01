@@ -194,6 +194,7 @@ pub struct DevicePalladiumDto {
     /// An optional browser destination configured by the administrator.
     pub browser_url: Option<String>,
     pub policy: bool,
+    pub policy_destinations: bool,
     pub activity: bool,
 }
 

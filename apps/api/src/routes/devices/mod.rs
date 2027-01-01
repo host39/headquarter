@@ -263,6 +263,9 @@ async fn palladium_for(
             .devices
             .authorize_firewall_read(caller, device.id, FirewallReadKind::Activity),
     );
+    let policy_destinations = policy
+        .as_ref()
+        .is_ok_and(|permission| permission.destinations);
     let (policy, activity) = (policy.is_ok(), activity.is_ok());
     if (!policy && !activity) || session.binding(&state.auth).await.ok()? != binding {
         return None;
@@ -274,6 +277,7 @@ async fn palladium_for(
             None
         },
         policy,
+        policy_destinations,
         activity,
     })
 }
@@ -712,7 +716,7 @@ mod tests {
             assert_eq!(answer.headers["cache-control"], "no-store");
             assert_eq!(
                 answer.body["data"]["palladium"],
-                json!({ "browserUrl": url, "policy": true, "activity": true })
+                json!({ "browserUrl": url, "policy": true, "policyDestinations": true, "activity": true })
             );
         }
         let list = world
@@ -747,7 +751,28 @@ mod tests {
             .await;
         assert_eq!(
             answer.body["data"]["palladium"],
-            json!({ "browserUrl": null, "policy": false, "activity": true })
+            json!({ "browserUrl": null, "policy": false, "policyDestinations": false, "activity": true })
+        );
+
+        let revision = grant.body["data"].as_str().expect("grant revision");
+        let grant = world
+            .call(
+                Method::PUT,
+                &format!("{first_path}/firewall/grants/{}", guest_admin.id),
+                Some(&world.admin),
+                Some(json!({
+                    "revision": revision,
+                    "scope": { "policy": true, "activity": false, "destinations": false }
+                })),
+            )
+            .await;
+        assert_eq!(grant.status, StatusCode::OK, "{}", grant.body);
+        let answer = world
+            .call(Method::GET, &first_path, Some(&guest_admin), None)
+            .await;
+        assert_eq!(
+            answer.body["data"]["palladium"],
+            json!({ "browserUrl": first_url, "policy": true, "policyDestinations": false, "activity": false })
         );
     }
 
