@@ -17,6 +17,7 @@ pub mod headers;
 pub mod panics;
 pub mod request_id;
 pub mod request_logger;
+pub mod vault;
 
 pub use crate::auth::{
     AuthConfig, Guard, Identity, RsAuth, Session, generate_setup, guard, level_of, register_first,

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { RsbuildPlugin } from "@rsbuild/core";
 
-/** Files above this size are saved for offline use when the app first asks for them. */
+/** Larger files and WebAssembly are cached on first request. */
 const PRECACHE_LIMIT = 4 * 1024 * 1024;
 
 type Options = {
@@ -37,7 +37,9 @@ export function pluginPwa({ serverPaths, publicFiles = [] }: Options): RsbuildPl
             throw new Error("index.html names no script or style of this build.");
 
           const files = Object.entries(assets)
-            .filter(([name]) => name.startsWith("static/") && !/\.(?:map|txt|gz|br)$/.test(name))
+            .filter(
+              ([name]) => name.startsWith("static/") && !/\.(?:map|txt|gz|br|wasm)$/.test(name)
+            )
             .filter(([, asset]) => asset.size() <= PRECACHE_LIMIT)
             .map(([name]) => `/${name}`)
             .sort();

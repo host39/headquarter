@@ -10,7 +10,7 @@ use crate::request_id;
 
 pub async fn request_logger(request: Request, next: Next) -> Response {
     let method = request.method().to_string();
-    let path = request.uri().path().to_owned();
+    let path = logged_path(request.uri().path()).to_owned();
     let start = Instant::now();
 
     let response = next.run(request).await;
@@ -56,4 +56,17 @@ pub async fn request_logger(request: Request, next: Next) -> Response {
     }
 
     response
+}
+
+fn logged_path(path: &str) -> &str {
+    // Older portal clients put their app selection in the pin route.
+    let legacy_pin = path
+        .strip_prefix("/api/v1/apps/")
+        .and_then(|path| path.strip_suffix("/pin"))
+        .is_some_and(|key| !key.contains('/'));
+    if legacy_pin {
+        "/api/v1/apps/{appKey}/pin"
+    } else {
+        path
+    }
 }

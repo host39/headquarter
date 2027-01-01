@@ -1,4 +1,4 @@
-.PHONY: help install update update-latest setup dev dev-api dev-web run-api migrate seed migrations contracts test audit check build clean
+.PHONY: help install tools update update-latest setup dev dev-api dev-web run-api migrate seed migrations contracts test audit check build clean
 
 .DEFAULT_GOAL := help
 
@@ -9,6 +9,7 @@ CONTRACTS_TS := packages/contracts/ts/generated
 help:
 	@echo "Targets:"
 	@echo "  install        Install pnpm and Cargo dependencies"
+	@echo "  tools          Install the Rust WebAssembly target and pinned wasm-bindgen CLI"
 	@echo "  update         Update dependencies within semver ranges"
 	@echo "  update-latest  Update pnpm dependencies to latest stable (Cargo: see README)"
 	@echo "  setup          Install, copy env, start Postgres, migrate, seed"
@@ -28,6 +29,9 @@ help:
 install:
 	pnpm install
 	cargo fetch
+
+tools:
+	sh scripts/vault-wasm.sh --install-tools
 
 update:
 	pnpm update

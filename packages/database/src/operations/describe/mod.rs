@@ -83,7 +83,15 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
     },
     TableDoc {
         name: "app_pins",
-        summary: "The apps each account pinned",
+        summary: "Each account’s legacy plaintext app pins",
         omitted_columns: &[],
+    },
+    TableDoc {
+        name: "app_pin_preferences",
+        summary: "Account-owned revisions and sealed app pin preferences",
+        omitted_columns: &[OmittedColumn {
+            name: "sealed",
+            reason: "encrypted personal preference",
+        }],
     },
 ];

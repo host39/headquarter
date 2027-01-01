@@ -71,6 +71,9 @@ importers:
       '@rsauth/contracts':
         specifier: github:atb00ker/rsauth#12f1797cb9300590af40ed2509aa66a38b1f2b4a&path:packages/contracts
         version: https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a#path:packages/contracts(zod@4.6.7)
+      '@rsauth/vault':
+        specifier: github:atb00ker/rsauth#12f1797cb9300590af40ed2509aa66a38b1f2b4a&path:packages/vault
+        version: https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a#path:packages/vault
       '@serenity-kit/opaque':
         specifier: ^1.1.0
         version: 1.1.0
@@ -735,6 +738,10 @@ packages:
     version: 0.1.0
     peerDependencies:
       zod: ^4.0.0
+
+  '@rsauth/vault@https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a#path:packages/vault':
+    resolution: {path: packages/vault, tarball: https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a}
+    version: 0.1.0
 
   '@rsbuild/core@2.3.10':
     resolution: {integrity: sha512-XNxlOagAU9yMszSZLmOOO1CSNbSEErg7Y4S8PxjE8OreJCjWb5PFfEc/xtpzULtM2ZqFShMLzQ5XsAD7BwIE2A==}
@@ -3922,6 +3929,8 @@ snapshots:
   '@rsauth/contracts@https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a#path:packages/contracts(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
+
+  '@rsauth/vault@https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a#path:packages/vault': {}
 
   '@rsbuild/core@2.3.10':
     dependencies:

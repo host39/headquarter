@@ -4,11 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
-use headquarter_core::{AppRepository, Audit, DomainResult, Level};
+use headquarter_core::{AppRepository, Audit, DomainResult, Level, PinEnvelope, PinPreference};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use uuid::Uuid;
 
+use crate::repositories::devices::pin_preferences::{advance_plaintext_pins, lock_plaintext_pins};
 use crate::repositories::devices::sqlx_device_repository::{
     SqlxDeviceRepository, failed, invalid, record,
 };
@@ -65,27 +66,62 @@ impl AppRepository for SqlxDeviceRepository {
     }
 
     async fn pin(&self, account: Uuid, app: &str, at: Timestamp) -> DomainResult<()> {
-        sqlx::query(
+        const KEY: &str = "database.app-pins.insert.failed";
+        let mut tx = self.begin(KEY).await?;
+        lock_plaintext_pins(&mut tx, account, KEY).await?;
+        let result = sqlx::query(
             "INSERT INTO app_pins (created_at, account_id, app_key) VALUES ($1, $2, $3) \
              ON CONFLICT DO NOTHING",
         )
         .bind(at.to_sqlx())
         .bind(account)
         .bind(app)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
-        .map_err(failed("database.app-pins.insert.failed"))?;
-        Ok(())
+        .map_err(failed(KEY))?;
+        if result.rows_affected() != 0 {
+            advance_plaintext_pins(&mut tx, account, KEY).await?;
+        }
+        tx.commit().await.map_err(failed(KEY))
     }
 
     async fn unpin(&self, account: Uuid, app: &str) -> DomainResult<()> {
-        sqlx::query("DELETE FROM app_pins WHERE account_id = $1 AND app_key = $2")
+        const KEY: &str = "database.app-pins.delete.failed";
+        let mut tx = self.begin(KEY).await?;
+        lock_plaintext_pins(&mut tx, account, KEY).await?;
+        let result = sqlx::query("DELETE FROM app_pins WHERE account_id = $1 AND app_key = $2")
             .bind(account)
             .bind(app)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
-            .map_err(failed("database.app-pins.delete.failed"))?;
-        Ok(())
+            .map_err(failed(KEY))?;
+        if result.rows_affected() != 0 {
+            advance_plaintext_pins(&mut tx, account, KEY).await?;
+        }
+        tx.commit().await.map_err(failed(KEY))
+    }
+    async fn pin_preference(&self, account: Uuid) -> DomainResult<PinPreference> {
+        Self::pin_preference(self, account).await
+    }
+
+    async fn save_pin_envelope(
+        &self,
+        account: Uuid,
+        expected: i64,
+        encrypted: bool,
+        envelope: &PinEnvelope,
+    ) -> DomainResult<Option<i64>> {
+        Self::save_pin_envelope(self, account, expected, encrypted, envelope).await
+    }
+
+    async fn finish_pin_migration(
+        &self,
+        account: Uuid,
+        expected: i64,
+        kid: &str,
+        epoch: i64,
+    ) -> DomainResult<bool> {
+        Self::finish_pin_migration(self, account, expected, kid, epoch).await
     }
 }
 

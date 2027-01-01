@@ -120,6 +120,7 @@ Headquarter started from [Rust Initialization](https://github.com/atb00ker/templ
 ### Prerequisites
 
 - Rust stable (see `rust-toolchain.toml`; rustup installs it on first build)
+- `curl` for fetching the pinned RSAuth browser vault source
 - Node.js 22 (see `.nvmrc`) and pnpm 10 for the web app, Biome, markdownlint, the boundary check and Bruno
 - Docker (for the local Postgres database)
 - Make (optional, recommended)
@@ -128,6 +129,7 @@ Headquarter started from [Rust Initialization](https://github.com/atb00ker/templ
 ### Quick Start
 
 ```bash
+make tools          # install the Rust WebAssembly target and wasm-bindgen CLI
 make setup          # install, create .env.local with RSAuth secrets, start Postgres, migrate + seed
 make dev            # Postgres, API on :3000, web app on :4000
 ```
@@ -141,6 +143,7 @@ Open <http://localhost:4000>. The first visit creates the administrator with `AU
 | Command | Description |
 | --- | --- |
 | `make install` | Install pnpm and Cargo dependencies |
+| `make tools` | Install the Rust WebAssembly target and pinned wasm-bindgen CLI |
 | `make update` | Update dependencies within semver ranges |
 | `make update-latest` | Update pnpm dependencies to latest stable; bump Cargo versions in `Cargo.toml` by hand |
 | `make setup` | Install, copy env, start DB, migrate, seed |

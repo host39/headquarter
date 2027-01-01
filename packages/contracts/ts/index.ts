@@ -22,6 +22,9 @@ import type { AppFileErrorDto } from "@contracts/generated/AppFileErrorDto";
 import type { AppHealthDto } from "@contracts/generated/AppHealthDto";
 import type { AppLogsDto } from "@contracts/generated/AppLogsDto";
 import type { AppLogsResponseDto } from "@contracts/generated/AppLogsResponseDto";
+import type { AppPinEnvelopeDto } from "@contracts/generated/AppPinEnvelopeDto";
+import type { AppPinPreferenceDto } from "@contracts/generated/AppPinPreferenceDto";
+import type { AppPinRevision } from "@contracts/generated/AppPinRevision";
 import type { AppStatus } from "@contracts/generated/AppStatus";
 import type { BackgroundDto } from "@contracts/generated/BackgroundDto";
 import type { CommandDto } from "@contracts/generated/CommandDto";
@@ -61,6 +64,7 @@ import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { ReleaseArtifactDto } from "@contracts/generated/ReleaseArtifactDto";
 import type { ReleaseDto } from "@contracts/generated/ReleaseDto";
 import type { ReleasePackage } from "@contracts/generated/ReleasePackage";
+import type { SaveAppPinPreference } from "@contracts/generated/SaveAppPinPreference";
 import type { SharingCapabilityDto } from "@contracts/generated/SharingCapabilityDto";
 import type { SharingDto } from "@contracts/generated/SharingDto";
 import type { SharingFieldChange } from "@contracts/generated/SharingFieldChange";
@@ -97,6 +101,9 @@ export type { AppFileErrorDto } from "@contracts/generated/AppFileErrorDto";
 export type { AppHealthDto } from "@contracts/generated/AppHealthDto";
 export type { AppLogsDto } from "@contracts/generated/AppLogsDto";
 export type { AppLogsResponseDto } from "@contracts/generated/AppLogsResponseDto";
+export type { AppPinEnvelopeDto } from "@contracts/generated/AppPinEnvelopeDto";
+export type { AppPinPreferenceDto } from "@contracts/generated/AppPinPreferenceDto";
+export type { AppPinRevision } from "@contracts/generated/AppPinRevision";
 export type { AppStatus } from "@contracts/generated/AppStatus";
 export type { BackgroundDto } from "@contracts/generated/BackgroundDto";
 export type { CommandDto } from "@contracts/generated/CommandDto";
@@ -138,6 +145,7 @@ export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { ReleaseArtifactDto } from "@contracts/generated/ReleaseArtifactDto";
 export type { ReleaseDto } from "@contracts/generated/ReleaseDto";
 export type { ReleasePackage } from "@contracts/generated/ReleasePackage";
+export type { SaveAppPinPreference } from "@contracts/generated/SaveAppPinPreference";
 export type { SharingCapabilityDto } from "@contracts/generated/SharingCapabilityDto";
 export type { SharingDto } from "@contracts/generated/SharingDto";
 export type { SharingFieldChange } from "@contracts/generated/SharingFieldChange";
@@ -599,6 +607,28 @@ export const appSchema = z.object({
   pinned: z.boolean(),
   details: appDetailsSchema.nullable(),
 }) satisfies z.ZodType<AppDto>;
+
+export const appPinEnvelopeSchema = z.object({
+  version: z.literal(1),
+  epoch: z.number().int().positive(),
+  kid: z.string().min(1),
+  sealed: z.string().min(1),
+}) satisfies z.ZodType<AppPinEnvelopeDto>;
+
+export const appPinRevisionSchema = z.object({
+  revision: z.number().int().nonnegative(),
+}) satisfies z.ZodType<AppPinRevision>;
+
+export const appPinPreferenceSchema = appPinRevisionSchema.extend({
+  encrypted: z.boolean(),
+  envelope: appPinEnvelopeSchema.nullable(),
+  legacyPins: z.array(z.string()),
+}) satisfies z.ZodType<AppPinPreferenceDto>;
+
+export const saveAppPinPreferenceSchema = appPinRevisionSchema.extend({
+  encrypted: z.boolean(),
+  envelope: appPinEnvelopeSchema,
+}) satisfies z.ZodType<SaveAppPinPreference>;
 
 export const appFileErrorSchema = z.object({
   message: z.string(),
