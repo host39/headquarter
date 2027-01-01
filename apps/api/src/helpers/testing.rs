@@ -42,6 +42,7 @@ pub fn config() -> AppConfig {
         device_host: "127.0.0.1".to_owned(),
         device_port: 3443,
         device_networks: Network::list(Network::PRIVATE).expect("valid"),
+        device_trusted_proxies: Vec::new(),
         logs: LogsConfig::default(),
         firewall_cache: Default::default(),
         firewall_worker: Default::default(),

@@ -26,7 +26,8 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `DEVICE_KEY_FILE` | No | `data/device-key.der` (`/data/device-key.der` in the container) | The hub creates its device listener key (Ed25519, PKCS#8 DER) with mode `0600` on first start. Keep both this file and the `.next` key used during rotation accessible only to their owner (`0600` or `0400`). Enrollment tokens carry the key's pin ([ADR-009](./adr/009-device-enrollment-identity-and-trust.md)). Back up the keys separately from the database |
 | `DEVICE_HOST` | No | `0.0.0.0` | Bind address of the device listener, which agents dial with mutual TLS, for example the VPN or LAN address ([device listener](./deployment-container.md#device-listener)) |
 | `DEVICE_PORT` | No | `3443` | Port of the device listener; must differ from `PORT` |
-| `DEVICE_NETWORKS` | No | loopback, private, shared (`100.64.0.0/10`), link-local and unique local ranges | Comma-separated CIDR ranges the device listener accepts connections from; others are closed before the TLS handshake. `0.0.0.0/0,::/0` accepts every address |
+| `DEVICE_NETWORKS` | No | loopback, private, shared (`100.64.0.0/10`), link-local and unique local ranges | Comma-separated CIDR ranges allowed as device sources before TLS. Applies to direct and proxied devices. `0.0.0.0/0,::/0` accepts every address |
+| `DEVICE_TRUSTED_PROXIES` | No | none | Comma-separated IP addresses or CIDRs of raw TCP proxy peers required to send a [PROXY v2 preface](./deployment-container.md#device-listener) before TLS. Other peers connect directly |
 | `AUTO_MIGRATE` | No | `true` | Apply pending migrations before listening. `false` requires [manually applied migrations](./deployment-container.md#upgrades) and only verifies their history |
 | `DB_HOST` | Yes | none | Postgres host |
 | `DB_PORT` | Yes | none | Postgres port |

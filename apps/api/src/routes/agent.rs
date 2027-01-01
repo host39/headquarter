@@ -710,6 +710,7 @@ mod tests {
     /// The hub with its device listener on a free loopback port and in-memory services.
     struct Hub {
         address: SocketAddr,
+        preface: Vec<u8>,
         keys: Arc<HubKeyFiles>,
         devices: DeviceService,
         repository: Arc<MemoryDevices>,
@@ -731,6 +732,10 @@ mod tests {
     }
 
     async fn start_with(networks: &str, limits: DeviceLimits) -> Hub {
+        start_listener(networks, "", limits).await
+    }
+
+    async fn start_listener(networks: &str, proxies: &str, limits: DeviceLimits) -> Hub {
         let directory = std::env::temp_dir().join(format!("headquarter-hub-{}", Uuid::now_v7()));
         let keys = Arc::new(
             HubKeyFiles::open(&directory.join("device.der"), provider()).expect("hub key"),
@@ -785,12 +790,14 @@ mod tests {
             socket,
             tls,
             Arc::from(networks),
+            Arc::from(Network::list(proxies).expect("proxies")),
             limits,
             app,
             polls.firewall.clone(),
         ));
         Hub {
             address,
+            preface: Vec::new(),
             keys,
             devices,
             repository,
@@ -922,7 +929,12 @@ mod tests {
                 .expect("client certificate"),
             None => builder.with_no_client_auth(),
         };
-        let stream = TcpStream::connect(hub.address).await?;
+        let mut stream = TcpStream::connect(hub.address).await?;
+        if !hub.preface.is_empty() {
+            use tokio::io::AsyncWriteExt;
+
+            stream.write_all(&hub.preface).await?;
+        }
         let name = ServerName::try_from("headquarter").expect("name");
         TlsConnector::from(Arc::new(config))
             .connect(name, stream)
@@ -3825,6 +3837,44 @@ mod tests {
                 .settings,
             3
         );
+    }
+
+    #[tokio::test]
+    async fn trusted_proxy_requires_a_source_and_keeps_each_devices_address_and_budget() {
+        let limits = DeviceLimits {
+            handshakes: 1,
+            stranger_time: Duration::from_secs(1),
+            ..DeviceLimits::default()
+        };
+        let mut hub = start_listener("192.0.2.0/24", "127.0.0.1/32", limits).await;
+        let mut idle = TcpStream::connect(hub.address).await.expect("connect");
+        closed(&mut idle).await;
+        assert!(
+            Agent::connect(&hub, Some(&Identity::new()), hub.pin())
+                .await
+                .is_err()
+        );
+
+        let header = b"\r\n\r\n\0\r\nQUIT\n\x21\x11\0\x0c";
+        for last in [1, 2] {
+            hub.preface = header.to_vec();
+            hub.preface.extend([192, 0, 2, last, 192, 0, 2, 10]);
+            hub.preface.extend(12345_u16.to_be_bytes());
+            hub.preface.extend(3443_u16.to_be_bytes());
+            let identity = Identity::new();
+            let mut agent = Agent::connect(&hub, Some(&identity), hub.pin())
+                .await
+                .expect("connected");
+            let enrolled = agent.post(paths::ENROLL, &enroll(&hub.token().await)).await;
+            assert_eq!(enrolled.status, StatusCode::OK);
+            let device = hub
+                .devices
+                .get(&hub.admin, device_id(&enrolled))
+                .await
+                .expect("device");
+            assert_eq!(device.address, Some(format!("192.0.2.{last}")));
+            assert_eq!(device.key, identity.key());
+        }
     }
 
     #[tokio::test]

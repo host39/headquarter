@@ -321,6 +321,7 @@ async fn agents(
         socket,
         tls,
         networks,
+        Arc::from(config.device_trusted_proxies.clone()),
         DeviceLimits::default(),
         app,
         firewall,

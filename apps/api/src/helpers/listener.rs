@@ -5,7 +5,8 @@
 //! - Every connection must present a client certificate with an Ed25519 key. The handshake proves
 //!   possession; the certificate's names and dates are ignored. Handlers get the key's pin and the
 //!   peer address as a [`Peer`] extension and authorize each request against the database.
-//! - Connections from outside the configured networks are closed before the handshake, and each
+//! - Only configured TCP proxies must supply a PROXY v2 preface within the handshake deadline.
+//! - Device sources outside the configured networks are closed before the handshake, and each
 //!   address (an IPv6 /64) may start a limited number of handshakes.
 //! - A connection is a stranger until a request on it comes from an enrolled key ([`Place`]).
 //!   Strangers share a few places and a few seconds each; when the share is full, the oldest one
@@ -45,6 +46,8 @@ use tower::Service;
 use crate::helpers::certificate::pin;
 use crate::helpers::firewall_reads::{ConnectionId, FirewallReads};
 use crate::helpers::limits::{Buckets, Network, source};
+
+mod proxy;
 
 /// How often an address gets one more handshake.
 const HANDSHAKE_EVERY: Duration = Duration::from_secs(2);
@@ -221,12 +224,13 @@ pub async fn serve(
     listener: TcpListener,
     config: Arc<ServerConfig>,
     networks: Arc<[Network]>,
+    trusted_proxies: Arc<[Network]>,
     limits: DeviceLimits,
     router: Router,
     firewall: Arc<FirewallReads>,
 ) {
     let acceptor = TlsAcceptor::from(config);
-    let handshakes = Buckets::new(limits.handshakes, HANDSHAKE_EVERY);
+    let handshakes = Arc::new(Buckets::new(limits.handshakes, HANDSHAKE_EVERY));
     let places = Arc::new(Places {
         limits,
         open: Mutex::default(),
@@ -242,9 +246,19 @@ pub async fn serve(
             }
         };
         let address = peer.ip().to_canonical();
-        if !admit(&networks, &handshakes, address) {
+        let origin = if trusted_proxies
+            .iter()
+            .any(|network| network.contains(address))
+        {
+            Origin::Proxy {
+                networks: networks.clone(),
+                handshakes: handshakes.clone(),
+            }
+        } else if admit(&networks, &handshakes, address) {
+            Origin::Direct(address)
+        } else {
             continue;
-        }
+        };
         let (acceptor, router) = (acceptor.clone(), router.clone());
         let (place, close) = places.enter();
         let firewall = firewall.clone();
@@ -256,7 +270,7 @@ pub async fn serve(
             {
                 let served = connection(
                     stream,
-                    address,
+                    origin,
                     acceptor,
                     router,
                     place.clone(),
@@ -309,16 +323,43 @@ fn admit(networks: &[Network], handshakes: &Buckets<IpAddr>, address: IpAddr) ->
     }
 }
 
+/// Direct peers are admitted before taking a place. A proxy needs a place while
+/// we read its preface, then spends the same handshake budget as a direct peer.
+enum Origin {
+    Direct(IpAddr),
+    Proxy {
+        networks: Arc<[Network]>,
+        handshakes: Arc<Buckets<IpAddr>>,
+    },
+}
+
 async fn connection(
-    stream: tokio::net::TcpStream,
-    address: IpAddr,
+    mut stream: tokio::net::TcpStream,
+    origin: Origin,
     acceptor: TlsAcceptor,
     router: Router,
     place: Place,
     connection_id: ConnectionId,
     used: &mut Option<KeyHash>,
 ) -> Result<(), BoxError> {
-    let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await??;
+    let handshake = async {
+        let address = match origin {
+            Origin::Direct(address) => address,
+            Origin::Proxy {
+                networks,
+                handshakes,
+            } => {
+                let address = proxy::source(&mut stream).await?;
+                if !admit(&networks, &handshakes, address) {
+                    return Err("device source refused".into());
+                }
+                address
+            }
+        };
+        let tls = acceptor.accept(stream).await?;
+        Ok::<_, BoxError>((tls, address))
+    };
+    let (tls, address) = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await??;
     let key = tls
         .get_ref()
         .1

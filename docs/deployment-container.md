@@ -137,7 +137,11 @@ For a proxy in Docker instead, attach it to the `headquarter_hub` network, forwa
 
 Agents connect to port `3443` (`DEVICE_PORT`) with mutual TLS ([ADR-009](./adr/009-device-enrollment-identity-and-trust.md)). The hub terminates this TLS itself: an agent trusts the hub only by the pin of the device listener key, and the hub knows each device by its client certificate. An HTTPS reverse proxy cannot sit in front of it. The compose file publishes it on `DEVICE_ADDRESS`; to put a proxy in front anyway, forward raw TCP (nginx `stream`, HAProxy `mode tcp`, a Traefik TCP router with TLS passthrough).
 
-The listener also closes connections from outside `DEVICE_NETWORKS` (private ranges by default) before the handshake. Docker's forwarding keeps the client address of devices on the network; a TCP proxy in front must preserve it too, or every device appears to come from the proxy.
+By default, the listener starts TLS directly and uses the TCP peer address for `DEVICE_NETWORKS` (private ranges by default), handshake and enrollment limits, and the device record. A TCP proxy that changes the source address makes all devices share its address and limits.
+
+To preserve device addresses through such a proxy, set `DEVICE_TRUSTED_PROXIES` in `.env` to the proxy addresses seen by the hub, for example `DEVICE_TRUSTED_PROXIES=192.0.2.10,2001:db8:1::10`. A CIDR is also accepted. Trust only addresses reserved for the proxy. The hub relies on those peers to report the actual device address. Keep `DEVICE_NETWORKS` set to the allowed device ranges.
+
+Configure the proxy to send PROXY protocol v2 before passing through the original TLS stream (HAProxy `send-proxy-v2`). The listener requires a TCP4 or TCP6 preface without optional TLVs from every listed peer within the existing handshake deadline. It checks the reported device address before starting TLS. Other peers still connect directly. This setting is independent of `AUTH_TRUSTED_PROXIES` on the web listener.
 
 The key lives at `/data/device-key.der` in the `data` volume (`DEVICE_KEY_FILE`). Every enrollment token carries its pin, so keep the volume across upgrades and back it up: losing the key means enrolling every device again.
 

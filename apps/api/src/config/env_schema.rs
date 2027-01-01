@@ -23,8 +23,10 @@ pub struct AppConfig {
     /// Address and port of the device listener, which agents dial with mutual TLS.
     pub device_host: String,
     pub device_port: u16,
-    /// Networks the device listener accepts connections from; others are closed at once.
+    /// Allowed device sources, checked before TLS.
     pub device_networks: Vec<Network>,
+    /// TCP peers required to supply a PROXY v2 source address before device TLS.
+    pub device_trusted_proxies: Vec<Network>,
     /// Device logs (ADR-011): on only with a VictoriaLogs address.
     pub logs: LogsConfig,
     pub firewall_cache: FirewallCacheConfig,
@@ -121,6 +123,18 @@ impl AppConfig {
                 .unwrap_or(Network::PRIVATE),
         )
         .filter(|networks| !networks.is_empty());
+        let device_trusted_proxies = parser.optional("DEVICE_TRUSTED_PROXIES").map_or_else(
+            || Some(Vec::new()),
+            |value| {
+                value
+                    .split(',')
+                    .map(|entry| Network::proxy(entry.trim()))
+                    .collect()
+            },
+        );
+        if device_trusted_proxies.is_none() {
+            parser.reject("DEVICE_TRUSTED_PROXIES");
+        }
         let logs_url = parser
             .optional("VICTORIALOGS_URL")
             .filter(|url| !url.trim().is_empty());
@@ -188,6 +202,7 @@ impl AppConfig {
             device_host,
             device_port,
             device_networks: device_networks.unwrap_or_default(),
+            device_trusted_proxies: device_trusted_proxies.unwrap_or_default(),
             logs: LogsConfig {
                 url: logs_url,
                 password: logs_password,
@@ -254,6 +269,7 @@ mod tests {
             Some(config.device_networks),
             Network::list(Network::PRIVATE)
         );
+        assert!(config.device_trusted_proxies.is_empty());
         assert_eq!(config.logs, LogsConfig::default());
         assert_eq!(config.logs.cap, 1024 * MIB);
         assert_eq!(config.firewall_cache, FirewallCacheConfig::Memory);
@@ -465,6 +481,10 @@ mod tests {
             ("DEVICE_HOST", "10.8.0.1"),
             ("DEVICE_PORT", "8443"),
             ("DEVICE_NETWORKS", "10.8.0.0/24"),
+            (
+                "DEVICE_TRUSTED_PROXIES",
+                "192.0.2.1, 2001:db8::1, 192.0.2.8/30",
+            ),
         ])
         .expect("valid");
         assert_eq!(
@@ -475,7 +495,13 @@ mod tests {
             config.device_networks,
             Network::list("10.8.0.0/24").expect("valid")
         );
+        assert_eq!(
+            config.device_trusted_proxies,
+            Network::list("192.0.2.1/32,2001:db8::1/128,192.0.2.8/30").expect("valid")
+        );
         for invalid in [
+            [("DEVICE_TRUSTED_PROXIES", "192.0.2.1,invalid")],
+            [("DEVICE_TRUSTED_PROXIES", "192.0.2.1/33")],
             [("DEVICE_NETWORKS", "lan")],
             [("DEVICE_NETWORKS", " , ")],
             [("DEVICE_PORT", "3000")],
