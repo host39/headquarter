@@ -254,6 +254,9 @@ pub(super) async fn activity(
     if signed_in != caller || !caller.reaches(Level::Administrator) {
         return Err(DomainError::forbidden("Administrator access is required.").into());
     }
+    let account = caller
+        .id()
+        .ok_or_else(|| DomainError::forbidden("An account is required."))?;
     let authorize = async || {
         if session.binding(&state.auth).await? != (caller, session_id) {
             return Err(DomainError::forbidden(
@@ -282,6 +285,7 @@ pub(super) async fn activity(
         id,
         stamp,
         ActivityRequest {
+            caller: account,
             session: session_id,
             receipt: input.receipt,
             query: input.query,

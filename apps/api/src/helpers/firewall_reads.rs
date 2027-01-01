@@ -354,6 +354,17 @@ impl FirewallReads {
         }
     }
 
+    pub fn invalidate(&self, device: Option<Uuid>) {
+        let mut slots = self.lock();
+        slots.policy_cache.invalidate(device);
+        slots
+            .activity
+            .retain(|_, view| device.is_some_and(|id| id != view.scope.device));
+        slots
+            .pending
+            .retain(|id, _| device.is_some_and(|target| target != *id));
+    }
+
     pub fn invalidate_status_and_policy(&self, device: Option<Uuid>) {
         let mut slots = self.lock();
         slots.policy_cache.invalidate(device);
@@ -362,22 +373,38 @@ impl FirewallReads {
         });
     }
 
-    pub(crate) fn leave_status_and_policy_connection(&self, connection: &ConnectionId) {
+    pub(crate) fn leave_connection(&self, connection: &ConnectionId) {
         let mut slots = self.lock();
         slots.policy_cache.leave(connection);
-        slots.pending.retain(|_, pending| {
-            !pending.is_status_or_policy() || !pending.connection.same(connection)
-        });
+        slots
+            .activity
+            .retain(|_, view| !view.connection.same(connection));
+        slots
+            .pending
+            .retain(|_, pending| !pending.connection.same(connection));
     }
 
-    pub(crate) fn sign_out_status_and_policy_session(&self, session: Uuid) {
+    pub(crate) fn sign_out_session(&self, session: Uuid) {
+        self.purge_sessions(|scope| scope.session == session);
+    }
+
+    pub(crate) fn sign_out_account(&self, caller: Uuid, keep: Option<Uuid>) {
+        self.purge_sessions(|scope| scope.caller == caller && Some(scope.session) != keep);
+    }
+
+    fn purge_sessions(&self, revoked: impl Fn(Scope) -> bool) {
         let mut slots = self.lock();
-        slots.policy_cache.sign_out(session);
+        slots.policy_cache.purge_sessions(&revoked);
+        slots.activity.retain(|_, view| !revoked(view.scope));
         slots.pending.retain(|_, pending| {
             pending
                 .flight
                 .as_ref()
-                .is_none_or(|flight| flight.key.scope().session != session)
+                .is_none_or(|flight| !revoked(flight.key.scope()))
+                && pending
+                    .activity
+                    .as_ref()
+                    .is_none_or(|activity| !revoked(activity.view.scope))
         });
     }
 
@@ -1010,7 +1037,7 @@ mod tests {
             .await
             .unwrap();
         assert!(start().is_none());
-        broker.sign_out_status_and_policy_session(session);
+        broker.sign_out_session(session);
         assert!(leader.into_fresh_result().is_none());
         assert!(follower.into_fresh_result().is_none());
     }
