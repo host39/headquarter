@@ -10,4 +10,6 @@ pub mod services;
 
 pub use crate::domains::releases::entities::Release;
 pub use crate::domains::releases::repositories::ReleaseRepository;
-pub use crate::domains::releases::services::{KEEP, ReleaseService, latest};
+pub use crate::domains::releases::services::{
+    ArtifactReader, KEEP, ReleaseDownload, ReleaseService, latest,
+};
