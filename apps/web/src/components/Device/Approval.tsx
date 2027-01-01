@@ -1,5 +1,4 @@
 import type { DeviceDto } from "@headquarter/contracts";
-import { useQuery } from "@tanstack/react-query";
 import { describe } from "@web/api/client";
 import { actOnDevice, fetchDevice } from "@web/api/devices";
 import { isAdministrator, useUser } from "@web/auth/session";
@@ -10,6 +9,7 @@ import { Dialog } from "@web/components/Dialog/Dialog";
 import { Problem } from "@web/components/Form/Problem";
 import { usePersonName } from "@web/hooks/data";
 import { useChange } from "@web/hooks/useChange";
+import { useFetch } from "@web/hooks/useFetch";
 import { PLATFORMS } from "@web/lib/devices";
 import { useShortcut } from "@web/lib/shortcuts";
 import { type FC, useState } from "react";
@@ -22,9 +22,9 @@ type ApprovalProps = {
 
 /** The device an approval would replace. Nobody replaces one they have not been shown. */
 function useReplaced({ name, replaces }: DeviceDto, enabled: boolean) {
-  const { data, error } = useQuery({
-    queryKey: ["devices", replaces, "device"],
-    queryFn: () => fetchDevice(replaces ?? ""),
+  const { data, error } = useFetch((signal) => fetchDevice(replaces ?? "", signal), {
+    key: [replaces],
+    topic: "devices",
     enabled: enabled && replaces !== null,
   });
   return {
@@ -46,6 +46,7 @@ export const Approval: FC<ApprovalProps> = ({ device, keys = false }) => {
     { quiet: true }
   );
   const { replaced, blind, title, failure } = useReplaced(device, administrator);
+  const problem = act.error ?? failure;
   const approve = device.replaces ? "Replace" : "Approve";
   const close = () => setAsking(undefined);
   useShortcut("a", keys && administrator && (() => setAsking("approve")));
@@ -101,7 +102,7 @@ export const Approval: FC<ApprovalProps> = ({ device, keys = false }) => {
           <p className="mt-1.5 rounded-lg bg-neutral-tint p-3 font-mono text-[13px] break-all">
             {details?.fingerprint}
           </p>
-          <Problem text={(act.error ?? failure) && describe(act.error ?? failure)} />
+          <Problem text={problem ? describe(problem) : null} />
         </Dialog>
       )}
       {asking === "reject" && (

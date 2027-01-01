@@ -1,4 +1,3 @@
-import { useQuery } from "@tanstack/react-query";
 import { describe } from "@web/api/client";
 import { fetchSetup, register, signIn, verifyCode } from "@web/auth/account";
 import { useToken } from "@web/auth/session";
@@ -9,6 +8,7 @@ import { formValues } from "@web/components/Form/values";
 import { AuthCard } from "@web/components/Shell/AuthCard";
 import { AppLoading } from "@web/components/Suspense/AppLoading";
 import { useAsync } from "@web/hooks/useAsync";
+import { useFetch } from "@web/hooks/useFetch";
 import path from "@web/routes/path";
 import { type FC, type FormEvent, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
@@ -104,22 +104,22 @@ const RegisterForm: FC<{ first: boolean }> = ({ first }) => {
 const SignInPage: FC = () => {
   const token = useToken();
   const { state } = useLocation();
-  const setup = useQuery({ queryKey: ["setup"], queryFn: fetchSetup });
+  const setup = useFetch(fetchSetup, { enabled: token === null });
   const [challenge, setChallenge] = useState<string>();
   const [joining, setJoining] = useState(false);
 
   if (token) return <Navigate to={state?.from ?? path.home} replace />;
-  if (setup.isPending) return <AppLoading />;
   if (setup.isError) {
     return (
       <AuthCard title="Sign In">
         <Problem text={describe(setup.error)} />
-        <Button className="mt-4" onClick={() => void setup.refetch()}>
+        <Button className="mt-4" onClick={() => void setup.reload()}>
           Try Again
         </Button>
       </AuthCard>
     );
   }
+  if (!setup.data) return <AppLoading />;
   if (setup.data.needsSetup) {
     return (
       <AuthCard title="Create The Administrator">

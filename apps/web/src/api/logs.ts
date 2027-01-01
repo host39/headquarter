@@ -24,14 +24,14 @@ export type LogsQuery = {
   limit?: number;
 };
 
-export async function fetchLogs(query: LogsQuery) {
-  return (await apiFetch(withQuery("/api/v1/logs", query), logs)).data;
+export async function fetchLogs(query: LogsQuery, signal?: AbortSignal) {
+  return (await apiFetch(withQuery("/api/v1/logs", query), logs, { signal })).data;
 }
 
-export async function fetchLogStorage() {
-  return (await apiFetch("/api/v1/settings/logs", storage)).data;
+export async function fetchLogStorage(signal?: AbortSignal) {
+  return (await apiFetch("/api/v1/settings/logs", storage, { signal })).data;
 }
 
-export async function fetchDeviceLogStorage(id: string) {
-  return (await apiFetch(`/api/v1/devices/${id}/log-storage`, deviceStorage)).data;
+export async function fetchDeviceLogStorage(id: string, signal?: AbortSignal) {
+  return (await apiFetch(`/api/v1/devices/${id}/log-storage`, deviceStorage, { signal })).data;
 }

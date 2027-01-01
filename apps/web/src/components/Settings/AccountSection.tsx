@@ -1,4 +1,3 @@
-import { useQuery } from "@tanstack/react-query";
 import { describe } from "@web/api/client";
 import { changeName, changePassword, endSession, fetchSessions } from "@web/auth/account";
 import { ROLES, useUser } from "@web/auth/session";
@@ -11,13 +10,14 @@ import { Pill } from "@web/components/Pill";
 import { notify } from "@web/components/Shell/Notices";
 import { Loaded } from "@web/components/Suspense/Loaded";
 import { useChange } from "@web/hooks/useChange";
+import { useFetch } from "@web/hooks/useFetch";
 import { ago } from "@web/lib/time";
 import { type FC, useState } from "react";
 
 export const AccountSection: FC = () => {
   const user = useUser();
   const [editing, setEditing] = useState<"name" | "password">();
-  const sessions = useQuery({ queryKey: ["sessions"], queryFn: fetchSessions });
+  const sessions = useFetch(fetchSessions, { topic: "sessions" });
   const end = useChange(endSession, ["sessions"]);
   const close = () => setEditing(undefined);
   return (

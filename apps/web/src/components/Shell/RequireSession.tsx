@@ -4,6 +4,7 @@ import { useSession, useUser } from "@web/auth/session";
 import { Button } from "@web/components/Button/Button";
 import { CenteredPage } from "@web/components/Layout/CenteredPage";
 import { AppLoading } from "@web/components/Suspense/AppLoading";
+import { SharedDataProvider } from "@web/hooks/data";
 import NotFoundPage from "@web/routes/not-found/page";
 import path from "@web/routes/path";
 import type { FC, ReactNode } from "react";
@@ -44,7 +45,11 @@ export const RequireSession: FC<RequireSessionProps> = ({ guest }) => {
       </CenteredPage>
     );
   }
-  return <Outlet />;
+  return (
+    <SharedDataProvider key={session.user.role} user={session.user}>
+      <Outlet />
+    </SharedDataProvider>
+  );
 };
 
 /** The screens behind it are for this role and the ones above it. */

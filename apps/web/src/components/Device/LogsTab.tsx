@@ -1,5 +1,4 @@
 import type { DeviceDto, LogLevel, SharingDto, TelemetryDto } from "@headquarter/contracts";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { describe } from "@web/api/client";
 import { addLogPath, removeLogPath } from "@web/api/devices";
 import { fetchDeviceLogStorage, fetchLogs } from "@web/api/logs";
@@ -15,6 +14,7 @@ import { LogTable } from "@web/components/Logs/LogTable";
 import { Loaded } from "@web/components/Suspense/Loaded";
 import { useApps } from "@web/hooks/data";
 import { useChange } from "@web/hooks/useChange";
+import { useFetch } from "@web/hooks/useFetch";
 import { useSaveSharing, useSharing } from "@web/hooks/useSharing";
 import { asRows, field, fieldName } from "@web/lib/fields";
 import { LOGS_EMPTY, MINIMUMS } from "@web/lib/logs";
@@ -34,18 +34,19 @@ type LogsTabProps = { device: DeviceDto; report: TelemetryDto | undefined };
 export const LogsTab: FC<LogsTabProps> = ({ device, report }) => {
   const [minimum, setMinimum] = useState<keyof typeof FILTERS>("debug");
   const [live, setLive] = useState(false);
-  const logs = useQuery({
-    queryKey: ["logs", "device", device.id, minimum],
-    queryFn: () =>
-      fetchLogs({
-        device: device.id,
-        minimum,
-        limit: SHOWN,
-        from: new Date(Date.now() - DAY_MS).toISOString(),
-      }),
-    refetchInterval: live && LIVE_MS,
-    placeholderData: keepPreviousData,
-  });
+  const logs = useFetch(
+    (signal) =>
+      fetchLogs(
+        {
+          device: device.id,
+          minimum,
+          limit: SHOWN,
+          from: new Date(Date.now() - DAY_MS).toISOString(),
+        },
+        signal
+      ),
+    { key: [device.id, minimum], pollMs: live && LIVE_MS, keep: device.id }
+  );
   const { data } = logs;
   return (
     <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_21.25rem]">
@@ -167,9 +168,8 @@ const LogSources: FC<LogsTabProps> = ({ device, report }) => {
     (pattern: string) => removeLogPath(device.id, pattern),
     ["devices", "activity"]
   );
-  const storage = useQuery({
-    queryKey: ["log-storage", device.id],
-    queryFn: () => fetchDeviceLogStorage(device.id),
+  const storage = useFetch((signal) => fetchDeviceLogStorage(device.id, signal), {
+    key: [device.id],
   }).data;
   const apps = useApps().data ?? [];
   const overrides = apps.filter(

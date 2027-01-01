@@ -1,7 +1,7 @@
 import type { AppDto } from "@headquarter/contracts";
-import { useQuery } from "@tanstack/react-query";
 import { fetchIcon } from "@web/api/apps";
 import { Pill } from "@web/components/Pill";
+import { useFetch } from "@web/hooks/useFetch";
 import { type FC, useEffect, useState } from "react";
 
 type AppIconProps = {
@@ -13,20 +13,19 @@ type AppIconProps = {
 
 /** The address of an icon file the hub serves, which an `<img>` cannot ask for with a session. */
 function useIconFile(path: string | null): { url: string | undefined; missing: boolean } {
-  const { data, isError } = useQuery({
-    queryKey: ["app-icon", path],
-    queryFn: () => fetchIcon(path ?? ""),
+  const { data, isError } = useFetch((signal) => fetchIcon(path ?? "", signal), {
+    key: [path],
     enabled: path !== null,
-    staleTime: Number.POSITIVE_INFINITY,
+    freshMs: Number.POSITIVE_INFINITY,
   });
-  const [url, setUrl] = useState<string>();
+  const [file, setFile] = useState<{ data: Blob; url: string }>();
   useEffect(() => {
     if (!data) return;
     const next = URL.createObjectURL(data);
-    setUrl(next);
+    setFile({ data, url: next });
     return () => URL.revokeObjectURL(next);
   }, [data]);
-  return { url, missing: isError };
+  return { url: data && data === file?.data ? file.url : undefined, missing: isError };
 }
 
 /** An app's icon, or the first letter of its name while there is none. */

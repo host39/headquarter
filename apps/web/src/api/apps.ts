@@ -15,8 +15,8 @@ const logs = detailsResponseSchema(appLogsResponseSchema);
 
 const at = (key: string) => `/api/v1/apps/${encodeURIComponent(key)}`;
 
-export async function fetchApps() {
-  return (await apiFetch("/api/v1/apps", apps)).items;
+export async function fetchApps(signal?: AbortSignal) {
+  return (await apiFetch("/api/v1/apps", apps, { signal })).items;
 }
 
 export async function pinApp(key: string, pinned: boolean): Promise<void> {
@@ -24,18 +24,18 @@ export async function pinApp(key: string, pinned: boolean): Promise<void> {
 }
 
 /** An icon file from the hub, which only answers people who may see the app. */
-export async function fetchIcon(path: string): Promise<Blob> {
-  return (await send(path)).blob();
+export async function fetchIcon(path: string, signal?: AbortSignal): Promise<Blob> {
+  return (await send(path, { signal })).blob();
 }
 
-export async function fetchAppConfiguration() {
-  return (await apiFetch("/api/v1/app-configuration", configuration)).data;
+export async function fetchAppConfiguration(signal?: AbortSignal) {
+  return (await apiFetch("/api/v1/app-configuration", configuration, { signal })).data;
 }
 
-export async function fetchDetectedContainers() {
-  return (await apiFetch("/api/v1/app-configuration/containers", containers)).items;
+export async function fetchDetectedContainers(signal?: AbortSignal) {
+  return (await apiFetch("/api/v1/app-configuration/containers", containers, { signal })).items;
 }
 
-export async function fetchAppLogs(key: string) {
-  return (await apiFetch(withQuery(`${at(key)}/logs`, { limit: 50 }), logs)).data;
+export async function fetchAppLogs(key: string, signal?: AbortSignal) {
+  return (await apiFetch(withQuery(`${at(key)}/logs`, { limit: 50 }), logs, { signal })).data;
 }

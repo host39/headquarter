@@ -1,5 +1,4 @@
 import type { AppDto, AppLogsDto } from "@headquarter/contracts";
-import { useQuery } from "@tanstack/react-query";
 import { fetchAppLogs, pinApp } from "@web/api/apps";
 import { AppIcon } from "@web/components/App/AppIcon";
 import { AccessPill, AppStatusPill } from "@web/components/App/AppStatus";
@@ -10,6 +9,7 @@ import { Dialog } from "@web/components/Dialog/Dialog";
 import { Pill } from "@web/components/Pill";
 import { useDevices } from "@web/hooks/data";
 import { useChange } from "@web/hooks/useChange";
+import { useFetch } from "@web/hooks/useFetch";
 import { keyed } from "@web/lib/logs";
 import { count, hostOf } from "@web/lib/text";
 import { ago, toSeconds } from "@web/lib/time";
@@ -112,10 +112,7 @@ const OpenLink: FC<{ app: AppDto; primary?: boolean; children: React.ReactNode }
 
 /** The app's newest log lines, for administrators. */
 const RecentLines: FC<{ app: AppDto }> = ({ app }) => {
-  const { data } = useQuery({
-    queryKey: ["app-logs", app.key],
-    queryFn: () => fetchAppLogs(app.key),
-  });
+  const { data } = useFetch((signal) => fetchAppLogs(app.key, signal), { key: [app.key] });
   if (!data?.lines.length) return null;
   return (
     <div className="mt-4">

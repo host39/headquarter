@@ -256,7 +256,7 @@ const DevicesPage: FC = () => {
   const open = useOpen();
   const query = useDevices();
   const devices = query.data ?? [];
-  const reports = useReports(devices);
+  const { reports } = useReports();
   const personName = usePersonName();
   const { get, set } = useQueryState();
   useRowKeys();

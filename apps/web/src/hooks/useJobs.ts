@@ -1,8 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
 import { fetchJobs } from "@web/api/devices";
+
+import { useFetch } from "@web/hooks/useFetch";
 
 const EVERY = 60_000;
 
 export function useJobs(enabled = true) {
-  return useQuery({ queryKey: ["jobs"], queryFn: fetchJobs, refetchInterval: EVERY, enabled });
+  return useFetch(fetchJobs, { pollMs: EVERY, enabled });
 }
