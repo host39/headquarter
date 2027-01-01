@@ -1,3 +1,5 @@
+#![cfg(feature = "firewall-activity")]
+
 use headquarter_protocol::firewall_activity::{
     ActivityFilter, ActivityKind, ActivityProjection, ActivityQuery, ActivityViewId,
     FirewallActivityOffer, FirewallActivityReply, InvalidActivityReply, MAX_ACTIVITY_REPLY_BYTES,

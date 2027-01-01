@@ -11,14 +11,15 @@ use headquarter_contracts::{
     FirewallPolicyTargetKindDto, FirewallPolicyWorkloadDto,
 };
 use headquarter_core::{DomainError, Level};
-use headquarter_middleware::{HttpError, Identity, PathParams, Session};
+use headquarter_middleware::{HttpError, Identity, JsonBody, PathParams, Session};
+use headquarter_protocol::firewall_activity::{ActivityQuery, FirewallActivityResult};
 use headquarter_protocol::firewall_policy::{
     FirewallPolicyResult, PolicyCoverage, PolicyCoverageReason, PolicyMode, PolicyRuntime,
     PolicySnapshot, PolicyTarget, PolicyTargetKind,
 };
 
 use crate::config::AppState;
-use crate::helpers::firewall_reads::DeviceStamp;
+use crate::helpers::firewall_reads::{ActivityReject, ActivityRequest, DeviceStamp};
 use crate::routes::devices::parse;
 
 #[utoipa::path(
@@ -178,4 +179,135 @@ fn snapshot(value: PolicySnapshot) -> FirewallPolicySnapshotDto {
             })
             .collect(),
     }
+}
+
+#[derive(serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ActivityInput {
+    /// A one-use receipt from the preceding response, sent in the body to keep it out of URLs.
+    #[schema(value_type = Option<String>)]
+    receipt: Option<headquarter_protocol::Secret>,
+    /// The start, older_page, incremental, or close operation.
+    #[schema(value_type = Object)]
+    query: headquarter_protocol::firewall_activity::ActivityQuery,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+struct ActivityResponse {
+    #[schema(value_type = Option<String>)]
+    receipt: Option<headquarter_protocol::Secret>,
+    /// A page, incremental changes, closure, or a status such as cursor_reset or unavailable.
+    #[schema(value_type = Object)]
+    result: headquarter_protocol::firewall_activity::FirewallActivityResult,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/devices/{deviceId}/firewall/activity",
+    tag = "devices",
+    params(("deviceId" = String, Path, description = "Device id")),
+    request_body = ActivityInput,
+    responses(
+        (status = OK, description = "The live Activity result and any next receipt", body = DetailsResponse<ActivityResponse>),
+        (status = BAD_REQUEST, description = "Invalid operation or receipt", body = ErrorResponse),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "The caller is not the device owner and administrator", body = ErrorResponse),
+        (status = NOT_FOUND, description = "No such device", body = ErrorResponse)
+    )
+)]
+pub(super) async fn activity(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    session: Session,
+    PathParams(device_id): PathParams<String>,
+    JsonBody(input): JsonBody<ActivityInput>,
+) -> Result<Response, HttpError> {
+    let id = parse(&device_id)?;
+    let (signed_in, session_id) = session.binding(&state.auth).await?;
+    if signed_in != caller || !caller.reaches(Level::Administrator) {
+        return Err(DomainError::forbidden("Administrator access is required.").into());
+    }
+    let authorize = async || {
+        if session.binding(&state.auth).await? != (caller, session_id) {
+            return Err(DomainError::forbidden(
+                "Your session has ended. Sign in again.",
+            ));
+        }
+        let device = state.devices.get(&caller, id).await?;
+        if !device.owned_by(&caller) {
+            return Err(DomainError::forbidden(
+                "Only the device owner may read its firewall activity.",
+            ));
+        }
+        Ok(DeviceStamp::eligible(&device))
+    };
+    if matches!(input.query, ActivityQuery::Start { .. }) == input.receipt.is_some() {
+        return Err(DomainError::validation(
+            "Start a view without a receipt and continue it with its latest receipt.",
+        )
+        .into());
+    }
+    let Some(stamp) = authorize().await? else {
+        return Ok(activity_response(None, FirewallActivityResult::Unavailable));
+    };
+    let receipt = input.receipt;
+    let read = state.polls.firewall.start_activity(
+        id,
+        stamp,
+        ActivityRequest {
+            session: session_id,
+            receipt: input.receipt,
+            query: input.query,
+        },
+    );
+    let read = match read {
+        Ok(read) => read,
+        Err(ActivityReject::Invalid) => {
+            return Err(DomainError::validation(
+                "The firewall activity filter or limit is invalid.",
+            )
+            .into());
+        }
+        Err(ActivityReject::Reset) => {
+            return Ok(activity_response(None, FirewallActivityResult::CursorReset));
+        }
+        Err(ActivityReject::Unavailable) => {
+            return Ok(activity_response(None, FirewallActivityResult::Unavailable));
+        }
+    };
+    let delivery = read
+        .response(async || matches!(authorize().await, Ok(Some(current)) if current == stamp))
+        .await;
+    let unchanged = authorize().await? == Some(stamp);
+    if unchanged
+        && let Some(delivery) = delivery.and_then(|delivery| delivery.into_activity_result())
+    {
+        return Ok(activity_response(delivery.receipt, delivery.result));
+    }
+    let lost = receipt.is_some_and(|receipt| {
+        !unchanged
+            || !state
+                .polls
+                .firewall
+                .has_activity_receipt(id, stamp, session_id, receipt)
+    });
+    let result = if lost {
+        FirewallActivityResult::CursorReset
+    } else {
+        FirewallActivityResult::Unavailable
+    };
+    Ok(activity_response(None, result))
+}
+
+fn activity_response(
+    receipt: Option<headquarter_protocol::Secret>,
+    result: FirewallActivityResult,
+) -> Response {
+    (
+        [(CACHE_CONTROL, "no-store")],
+        Json(DetailsResponse {
+            data: ActivityResponse { receipt, result },
+        }),
+    )
+        .into_response()
 }

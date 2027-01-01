@@ -11,6 +11,7 @@
 //! check. The agent keeps all upstream session tokens and cursors.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,8 @@ pub const MAX_ACTIVITY_ROWS: u16 = 256;
 pub const MAX_ACTIVITY_SEARCH_BYTES: usize = 256;
 /// Maximum JSON callback envelope, including its nonce and view.
 pub const MAX_ACTIVITY_REPLY_BYTES: usize = limits::BODY_BYTES - 4 * 1024;
+/// Maximum lifetime of an agent Activity view, in seconds since it was opened.
+pub const ACTIVITY_VIEW_SECONDS: u64 = 60;
 
 /// Stable within a logical view. The issuer creates this from independent random bytes.
 /// Possession of this identifier does not authorize an Activity read.
@@ -45,6 +48,14 @@ pub struct FirewallActivityOffer {
     pub read: FirewallRead,
     pub view: ActivityViewId,
     pub query: ActivityQuery,
+}
+
+impl fmt::Debug for FirewallActivityOffer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FirewallActivityOffer")
+            .finish_non_exhaustive()
+    }
 }
 
 impl FirewallActivityOffer {

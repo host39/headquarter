@@ -63,6 +63,7 @@ impl Polls {
         stamp: DeviceStamp,
         status: bool,
         policy: bool,
+        activity: bool,
     ) -> Option<HeldRead> {
         let slots = self.lock();
         let current = slots
@@ -70,7 +71,7 @@ impl Polls {
             .is_some_and(|slot| slot.generation == hold.generation);
         current.then(|| {
             self.firewall
-                .hold_reads(hold.device, connection, stamp, status, policy)
+                .hold_reads(hold.device, connection, stamp, status, policy, activity)
         })
     }
 

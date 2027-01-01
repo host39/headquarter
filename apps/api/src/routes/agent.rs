@@ -32,6 +32,7 @@ use headquarter_core::{
 use headquarter_middleware::{
     HttpError, JsonBody, catch_panics, method_not_allowed, not_found, request_id, request_logger,
 };
+use headquarter_protocol::firewall_activity::{FirewallActivityReply, MAX_ACTIVITY_REPLY_BYTES};
 use headquarter_protocol::firewall_policy::{
     FirewallPolicyReply, FirewallPolicyResult, MAX_POLICY_REPLY_BYTES,
 };
@@ -115,6 +116,10 @@ pub fn router(state: AgentState) -> Router {
         .route(
             paths::FIREWALL_POLICY,
             post(firewall_policy_reply).layer(DefaultBodyLimit::max(MAX_POLICY_REPLY_BYTES)),
+        )
+        .route(
+            paths::FIREWALL_ACTIVITY_REPLY,
+            post(firewall_activity_reply).layer(DefaultBodyLimit::max(MAX_ACTIVITY_REPLY_BYTES)),
         )
         .route(paths::SETTINGS, post(settings))
         .route(paths::CAPABILITIES, post(capabilities))
@@ -231,6 +236,7 @@ async fn poll(
         poll: message,
         firewall_status,
         firewall_policy,
+        firewall_activity,
     }): JsonBody<LivePoll>,
 ) -> Answer<PollReply> {
     message
@@ -240,6 +246,12 @@ async fn poll(
     let hold = state.polls.hold_on(device.id, &peer.connection);
     let mut woken = pin!(hold.notify.notified());
     woken.as_mut().enable();
+    state.polls.firewall.observe_activity(
+        device.id,
+        &peer.connection,
+        firewall_activity,
+        DeviceStamp::eligible(&device),
+    );
     let (answer, ready) = state.agent.answer(&device, message.settings).await?;
     if ready {
         return Ok(poll_reply(answer, None));
@@ -249,19 +261,21 @@ async fn poll(
     let hub = device.wait(state.agent.wait());
     let wait = message.wait.map_or(hub, |wait| wait.min(hub));
     let wait = Duration::from_secs(u64::from(wait));
-    let mut firewall = if (firewall_status || firewall_policy) && !wait.is_zero() {
-        DeviceStamp::eligible(&device).and_then(|stamp| {
-            state.polls.hold_firewall(
-                &hold,
-                peer.connection.clone(),
-                stamp,
-                firewall_status,
-                firewall_policy,
-            )
-        })
-    } else {
-        None
-    };
+    let mut firewall =
+        if (firewall_status || firewall_policy || firewall_activity) && !wait.is_zero() {
+            DeviceStamp::eligible(&device).and_then(|stamp| {
+                state.polls.hold_firewall(
+                    &hold,
+                    peer.connection.clone(),
+                    stamp,
+                    firewall_status,
+                    firewall_policy,
+                    firewall_activity,
+                )
+            })
+        } else {
+            None
+        };
     let offer = tokio::select! {
         () = woken => None,
         () = tokio::time::sleep(wait) => return Ok(poll_reply(answer, None)),
@@ -315,16 +329,23 @@ type PollReply = (
 );
 
 fn poll_reply(answer: PollAnswer, offer: Option<ReadOffer>) -> PollReply {
-    let (firewall_status, firewall_policy) = match offer {
+    let (firewall_status, firewall_policy, firewall_activity) = match offer {
         Some(ReadOffer {
             kind: ReadKind::Status,
             read,
-        }) => (Some(read), None),
+            ..
+        }) => (Some(read), None, None),
         Some(ReadOffer {
             kind: ReadKind::Policy,
             read,
-        }) => (None, Some(read)),
-        None => (None, None),
+            ..
+        }) => (None, Some(read), None),
+        Some(ReadOffer {
+            kind: ReadKind::Activity,
+            activity,
+            ..
+        }) => (None, None, activity.map(|value| *value)),
+        None => (None, None, None),
     };
     (
         [(CACHE_CONTROL, "no-store")],
@@ -332,6 +353,7 @@ fn poll_reply(answer: PollAnswer, offer: Option<ReadOffer>) -> PollReply {
             answer,
             firewall_status,
             firewall_policy,
+            firewall_activity,
         }),
     )
 }
@@ -382,6 +404,29 @@ async fn firewall_policy_reply(
             .polls
             .firewall
             .complete_policy(device.id, &peer.connection, stamp, reply);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn firewall_activity_reply(
+    State(state): State<AgentState>,
+    Extension(peer): Extension<Peer>,
+    body: axum::body::Bytes,
+) -> Answer<StatusCode> {
+    if let Ok(reply) = FirewallActivityReply::from_wire(&body)
+        && let Some(id) =
+            state
+                .polls
+                .firewall
+                .callback_device(&peer.connection, reply.nonce, ReadKind::Activity)
+        && let Ok(device) = state.agent.reload(id, peer.key).await
+        && let Some(stamp) = DeviceStamp::eligible(&device)
+        && device.owner.is_some()
+    {
+        state
+            .polls
+            .firewall
+            .complete_activity(device.id, &peer.connection, stamp, reply);
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -951,6 +996,7 @@ mod tests {
             let route = match self.kind {
                 ReadKind::Status => "status",
                 ReadKind::Policy => "policy",
+                ReadKind::Activity => unreachable!("Activity uses its own request body"),
             };
             Request::post(format!("/api/v1/devices/{}/firewall/{route}", self.id))
                 .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
@@ -1000,6 +1046,7 @@ mod tests {
             match self.kind {
                 ReadKind::Status => paths::FIREWALL_STATUS,
                 ReadKind::Policy => paths::FIREWALL_POLICY,
+                ReadKind::Activity => paths::FIREWALL_ACTIVITY_REPLY,
             }
         }
 
@@ -1014,6 +1061,7 @@ mod tests {
                 ReadKind::Status => {
                     json!({"state":"available", "status":{"on":true,"enforcing":false,"status_revision":"e:status:1:false"}})
                 }
+                ReadKind::Activity => unreachable!("Activity uses its own reply envelope"),
             };
             json!({"nonce":nonce, "result":payload, "sent":4})
         }
@@ -1075,6 +1123,7 @@ mod tests {
                     available.body["data"]["status"]["statusRevision"],
                     "e:status:1:false"
                 ),
+                ReadKind::Activity => unreachable!("Activity uses its own result"),
             }
             assert_eq!(
                 agent.post(self.callback(), &reply).await.status,
@@ -1082,6 +1131,117 @@ mod tests {
             );
             agent
         }
+    }
+
+    #[tokio::test]
+    async fn live_activity_receipts_bind_to_one_device_connection_and_advance_once() {
+        let (test, mut agent) = LiveFirewallTest::start(ReadKind::Status).await;
+        let request = |input: Value| {
+            Request::post(format!("/api/v1/devices/{}/firewall/activity", test.id))
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {}", test.admin.token),
+                )
+                .header(CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(input.to_string()))
+                .unwrap()
+        };
+        let read = async |mut agent: Agent, input: Value| {
+            let settings = test.settings;
+            let waiting = tokio::spawn(async move {
+                let answer = agent
+                    .post(
+                        paths::POLL,
+                        &json!({"settings":settings,"firewall_activity":true,"sent":2}),
+                    )
+                    .await;
+                (agent, answer)
+            });
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !test.hub.polls.firewall.is_held(test.id) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let browser = tokio::spawn(crate::helpers::testing::send(
+                test.app.clone(),
+                request(input),
+            ));
+            let (agent, offered) = waiting.await.unwrap();
+            assert_eq!(offered.headers[CACHE_CONTROL], "no-store");
+            assert!(offered.body.get("firewall_policy").is_none());
+            assert!(offered.body.get("firewall_status").is_none());
+            (agent, offered.body["firewall_activity"].clone(), browser)
+        };
+        let respond = async |agent: &mut Agent, offer: &Value, result: Value| {
+            let envelope = json!({"view":offer["view"], "nonce":offer["read"]["nonce"], "sent":3,"result":result});
+            assert_eq!(
+                agent
+                    .post(paths::FIREWALL_ACTIVITY_REPLY, &envelope)
+                    .await
+                    .status,
+                StatusCode::NO_CONTENT
+            );
+        };
+        let start = json!({"query":{"op":"start","projection":"redacted","limit":2}});
+        let (same, initial, browser) = read(agent, start).await;
+        agent = same;
+        assert_eq!(initial["query"]["op"], "start");
+        let history = json!({"state":"page","activity":{"generation":"fixture:activity:1","entries":[{
+            "id":"3","first":1,"last":1,"count":1,"kind":"change","change":"rules"
+        }],"has_older":true,"can_read_changes":true}});
+        let mut wrong = Agent::connect(&test.hub, Some(&test.identity), test.hub.pin())
+            .await
+            .unwrap();
+        respond(&mut wrong, &initial, history.clone()).await;
+        assert!(!browser.is_finished());
+        respond(&mut agent, &initial, history).await;
+        let answer = browser.await.unwrap();
+        assert_eq!(answer.headers[CACHE_CONTROL], "no-store");
+        assert!(answer.body["data"].get("view").is_none());
+        let first = answer.body["data"]["receipt"].clone();
+        assert!(first.is_string());
+        let too_early = crate::helpers::testing::send(
+            test.app.clone(),
+            request(json!({
+                "receipt": first, "query":{"op":"incremental","limit":2}
+            })),
+        )
+        .await;
+        assert_eq!(too_early.body["data"]["result"]["state"], "unavailable");
+        let next = json!({"receipt":first,"query":{"op":"older_page","limit":2}});
+        let (same, older, browser) = read(agent, next.clone()).await;
+        agent = same;
+        assert_eq!(older["view"], initial["view"]);
+        assert_ne!(older["read"]["nonce"], initial["read"]["nonce"]);
+        respond(&mut agent, &older, json!({"state":"page","activity":{
+            "generation":"fixture:activity:1","entries":[],"has_older":false,"can_read_changes":false
+        }})).await;
+        let answer = browser.await.unwrap();
+        let next_receipt = answer.body["data"]["receipt"].clone();
+        assert_ne!(next_receipt, first);
+        let replay = crate::helpers::testing::send(test.app.clone(), request(next)).await;
+        assert_eq!(replay.body["data"]["result"]["state"], "cursor_reset");
+        let (mut agent, delta, browser) = read(
+            agent,
+            json!({
+                "receipt":next_receipt, "query":{"op":"incremental","limit":2}
+            }),
+        )
+        .await;
+        respond(
+            &mut agent,
+            &delta,
+            json!({"state":"changes","activity":{
+                "generation":"fixture:activity:1","upserts":[],"deleted":["3"],"has_more":false
+            }}),
+        )
+        .await;
+        assert_eq!(
+            browser.await.unwrap().body["data"]["result"]["activity"]["deleted"],
+            json!(["3"])
+        );
     }
 
     #[tokio::test]

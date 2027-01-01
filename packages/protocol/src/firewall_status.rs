@@ -1,10 +1,12 @@
-//! Optional wire types for the live Palladium status exchange.
+//! Opt-in poll extensions and wire types for the live Palladium status exchange.
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "firewall-activity")]
+use crate::firewall_activity::FirewallActivityOffer;
 use crate::{Invalid, Poll, PollAnswer, Secret};
 
-/// A v1 poll with the optional live Status capability.
+/// A v1 poll with optional live firewall read capabilities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LivePoll {
     #[serde(flatten)]
@@ -13,6 +15,9 @@ pub struct LivePoll {
     pub firewall_status: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub firewall_policy: bool,
+    #[cfg(feature = "firewall-activity")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub firewall_activity: bool,
 }
 
 /// A v1 answer carrying an offer only for a poll that opted in.
@@ -24,6 +29,9 @@ pub struct LivePollAnswer {
     pub firewall_status: Option<FirewallRead>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub firewall_policy: Option<FirewallRead>,
+    #[cfg(feature = "firewall-activity")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firewall_activity: Option<FirewallActivityOffer>,
 }
 
 /// The device returns this nonce on the connection that received the read.

@@ -39,6 +39,8 @@ use crate::error::Failure;
 use crate::http::{Connection, Route, encode};
 use crate::identity::Identity;
 use crate::modules::Modules;
+#[cfg(all(target_os = "linux", feature = "palladium"))]
+use crate::modules::palladium::live_activity::ActivityViews;
 use crate::store::{BUFFER, KEY, NEXT_KEY, Saved, Store};
 use crate::system::{end_of, now, platform, random};
 use crate::tls;
@@ -50,6 +52,9 @@ use crate::{VERSION, backoff::Backoff};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Time a poll answer may take beyond its wait.
 const POLL_SLACK: Duration = Duration::from_secs(30);
+/// Room for the integer poll wait to round up and the hub to answer before Activity cleanup.
+#[cfg(all(target_os = "linux", feature = "palladium"))]
+const ACTIVITY_POLL_SLACK: Duration = Duration::from_secs(2);
 /// Raw JSON of one report batch; well inside the hub's body limits even before gzip.
 const BATCH_BYTES: usize = BODY_BYTES - 4 * 1024;
 /// Command ids remembered since start, so a repeated id is ignored.
@@ -94,6 +99,8 @@ impl Default for Timing {
 struct Open {
     http: Connection,
     next: bool,
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    activity: ActivityViews,
 }
 
 /// What one [`Agent::cycle`] learned.
@@ -292,6 +299,10 @@ impl Agent {
                 thread::sleep(pause);
             }
         }
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        {
+            self.connection = None;
+        }
     }
 
     /// One turn of the loop; returns how long to sleep before the next.
@@ -324,7 +335,12 @@ impl Agent {
         let config = tls::client(identity, &self.saved.pins).map_err(io::Error::other)?;
         let http = Connection::open(route(&self.config), config)?;
         tracing::debug!(next, "agent.hub.connected");
-        self.connection = Some(Open { http, next });
+        self.connection = Some(Open {
+            http,
+            next,
+            #[cfg(all(target_os = "linux", feature = "palladium"))]
+            activity: ActivityViews::default(),
+        });
         Ok(())
     }
 
@@ -611,7 +627,17 @@ impl Agent {
             .flatten()
             .min()
             .map(|at| at.saturating_duration_since(now_at));
-        let own = until_report
+        let poll_until = until_report;
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        let until_view = self.connection.as_mut().and_then(|open| {
+            open.activity.expire(now_at);
+            open.activity
+                .next_expiry()
+                .map(|at| at.saturating_duration_since(now_at))
+        });
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        let poll_until = poll_until.into_iter().chain(until_view).min();
+        let own = poll_until
             .map(|until| u32::try_from(until.as_secs() + 1).unwrap_or(u32::MAX))
             .filter(|own| *own < hub_wait);
         let message = Poll {
@@ -621,7 +647,9 @@ impl Agent {
         };
         let timeout = Duration::from_secs(u64::from(own.unwrap_or(hub_wait))) + POLL_SLACK;
         #[cfg(all(target_os = "linux", feature = "palladium"))]
-        let (answer, status_offer, policy_offer) = {
+        let timeout = until_view.map_or(timeout, |until| timeout.min(until + ACTIVITY_POLL_SLACK));
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        let (answer, status_offer, policy_offer, activity_offer) = {
             use headquarter_protocol::{LivePoll, LivePollAnswer};
 
             let eligible = hub_wait > 0
@@ -630,10 +658,12 @@ impl Agent {
                 && self.next.is_none();
             let firewall_status = eligible && self.config.palladium_socket.is_some();
             let firewall_policy = eligible && self.config.palladium_policy_socket.is_some();
+            let firewall_activity = eligible && self.config.palladium_activity_socket.is_some();
             let message = LivePoll {
                 poll: message,
                 firewall_status,
                 firewall_policy,
+                firewall_activity,
             };
             let reply: LivePollAnswer =
                 self.call(paths::POLL, encode(&message), timeout)
@@ -644,14 +674,26 @@ impl Agent {
                             error
                         }
                     })?;
+            let one_offer = [
+                reply.firewall_status.is_some(),
+                reply.firewall_policy.is_some(),
+                reply.firewall_activity.is_some(),
+            ]
+            .into_iter()
+            .filter(|present| *present)
+            .count()
+                == 1;
             (
                 reply.answer,
                 reply
                     .firewall_status
-                    .filter(|_| firewall_status && reply.firewall_policy.is_none()),
+                    .filter(|_| firewall_status && one_offer),
                 reply
                     .firewall_policy
-                    .filter(|_| firewall_policy && reply.firewall_status.is_none()),
+                    .filter(|_| firewall_policy && one_offer),
+                reply
+                    .firewall_activity
+                    .filter(|_| firewall_activity && one_offer),
             )
         };
         #[cfg(not(all(target_os = "linux", feature = "palladium")))]
@@ -663,6 +705,14 @@ impl Agent {
         self.state = Some(answer.state);
         self.settings_due = answer.settings != self.saved.settings.version;
         #[cfg(all(target_os = "linux", feature = "palladium"))]
+        if let Some(open) = &mut self.connection {
+            if answer.state != State::Active || self.settings_due || answer.rotate {
+                open.activity.clear();
+            } else {
+                open.activity.expire(Instant::now());
+            }
+        }
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
         if answer.state == State::Active
             && !self.settings_due
             && !answer.rotate
@@ -673,6 +723,9 @@ impl Agent {
             }
             if let Some(offer) = policy_offer {
                 self.send_firewall_policy(offer);
+            }
+            if let Some(offer) = activity_offer {
+                self.send_firewall_activity(offer);
             }
         }
         #[cfg(feature = "update")]
@@ -785,6 +838,29 @@ impl Agent {
         let response = open
             .http
             .post_before(paths::FIREWALL_POLICY, &body, false, deadline, 1024);
+        if !response.is_ok_and(|response| !response.close && response.status == 204) {
+            self.connection = None;
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    fn send_firewall_activity(
+        &mut self,
+        offer: headquarter_protocol::firewall_activity::FirewallActivityOffer,
+    ) {
+        let Some(open) = self.connection.as_mut().filter(|open| !open.next) else {
+            return;
+        };
+        let Some(path) = self.config.palladium_activity_socket.as_deref() else {
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_millis(u64::from(offer.read.budget_ms));
+        let Some(body) = open.activity.callback(path, &offer, deadline) else {
+            return;
+        };
+        let response =
+            open.http
+                .post_before(paths::FIREWALL_ACTIVITY_REPLY, &body, false, deadline, 1024);
         if !response.is_ok_and(|response| !response.close && response.status == 204) {
             self.connection = None;
         }
