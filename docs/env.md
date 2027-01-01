@@ -23,7 +23,7 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `LOG_LEVEL` | No | `info` | `debug`, `info`, `warn`, or `error` |
 | `WEB_DIR` | No | none (`/web` in the container) | Folder of the built web app (`apps/web/dist`), which the API then serves at `/`. The web dev server needs none |
 | `CORS_ALLOWED_ORIGINS` | No | none | Comma-separated origins (`https://app.example.com`, with the port when it is not the default) that browsers may call from. Localhost over HTTP is always allowed in `local` |
-| `DEVICE_KEY_FILE` | No | `data/device-key.der` (`/data/device-key.der` in the container) | The hub's device listener key (Ed25519, PKCS#8 DER), created with mode `0600` on first start. Enrollment tokens carry its pin ([ADR-009](./adr/009-device-enrollment-identity-and-trust.md)); keep it out of the database backup and back it up separately |
+| `DEVICE_KEY_FILE` | No | `data/device-key.der` (`/data/device-key.der` in the container) | The hub creates its device listener key (Ed25519, PKCS#8 DER) with mode `0600` on first start. Keep both this file and the `.next` key used during rotation accessible only to their owner (`0600` or `0400`). Enrollment tokens carry the key's pin ([ADR-009](./adr/009-device-enrollment-identity-and-trust.md)). Back up the keys separately from the database |
 | `DEVICE_HOST` | No | `0.0.0.0` | Bind address of the device listener, which agents dial with mutual TLS, for example the VPN or LAN address ([device listener](./deployment-container.md#device-listener)) |
 | `DEVICE_PORT` | No | `3443` | Port of the device listener; must differ from `PORT` |
 | `DEVICE_NETWORKS` | No | loopback, private, shared (`100.64.0.0/10`), link-local and unique local ranges | Comma-separated CIDR ranges the device listener accepts connections from; others are closed before the TLS handshake. `0.0.0.0/0,::/0` accepts every address |
@@ -281,7 +281,7 @@ Every Headquarter route belongs to one of four levels ([ADR-010](./adr/010-conse
 | Manager | RSAuth role `manager` or higher | `401` without a session, `403` below the role |
 | Administrator | RSAuth role `administrator` | `401` without a session, `403` below the role |
 
-Always public: `/`, `/health`, `/health/ready`, `/doc`, `/ui`, and RSAuth's own sign-in routes under `/api/auth`. Account administration (`/api/admin/users`) is for administrators.
+The portal at `/`, `/health`, `/health/ready`, and RSAuth's sign-in routes under `/api/auth` are public. The [OpenAPI document and Swagger UI](./openapi.md) at `/doc` and `/ui` are available only with `ENVIRONMENT=local`. Account administration (`/api/admin/users`) is for administrators.
 
 | Routes | Level |
 | --- | --- |

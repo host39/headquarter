@@ -10,7 +10,17 @@ export default defineConfig({
   plugins: [
     pluginReact(),
     pluginPwa({
-      serverPaths: ["/api", "/health", "/.well-known", "/mcp", "/authorize", "/token", "/register"],
+      serverPaths: [
+        "/api",
+        "/health",
+        "/doc",
+        "/ui",
+        "/.well-known",
+        "/mcp",
+        "/authorize",
+        "/token",
+        "/register",
+      ],
       publicFiles: ["/theme.js"],
     }),
   ],

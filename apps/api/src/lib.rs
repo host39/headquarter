@@ -104,7 +104,11 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
             .0
     } else {
         let (router, openapi) = routes::router(&auth).split_for_parts();
-        router.merge(routes::docs::router(openapi))
+        if state.config.environment.is_local() {
+            router.merge(routes::docs::router(openapi))
+        } else {
+            router
+        }
     }
     .method_not_allowed_fallback(method_not_allowed);
     let router = match web_dir {

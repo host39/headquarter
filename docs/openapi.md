@@ -9,7 +9,7 @@ With the API running locally:
 - **OpenAPI JSON**: <http://localhost:3000/doc>
 - **Swagger UI**: <http://localhost:3000/ui> (assets load from the jsDelivr CDN, pinned by Subresource Integrity and allowed by the page's own content security policy; a new Swagger UI version needs new `integrity` hashes, and a changed inline script a new hash in `SWAGGER_UI_POLICY`)
 
-Both endpoints are public (no token required). The document also lists RSAuth's sign-in and account routes under `/api/auth` and `/api/admin` (schemas named `rsauth.*`) with the `bearerAuth` security scheme.
+Both endpoints work without a token when `ENVIRONMENT=local`. In every other environment, both return HTTP 404, even when the server also hosts the portal. The document lists RSAuth's sign-in and account routes under `/api/auth` and `/api/admin` (schemas named `rsauth.*`) with the `bearerAuth` security scheme.
 
 ## Adding a Documented Route
 
