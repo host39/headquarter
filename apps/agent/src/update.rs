@@ -12,6 +12,9 @@
 //!
 //! [ADR-012]: https://github.com/host39/headquarter/blob/main/docs/adr/012-agent-packaging-signing-and-updates.md
 
+#[cfg(target_os = "linux")]
+mod systemd;
+
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -287,6 +290,11 @@ pub fn prepare(
 /// Agent side: records that this agent polled the hub successfully, so the updater knows the new
 /// version came back.
 pub fn healthy(paths: &Paths) -> io::Result<()> {
+    // Older updaters still waiting during the transition need the marker as well.
+    #[cfg(target_os = "linux")]
+    if platform() == Platform::Linux {
+        systemd::notify()?;
+    }
     private::own_directory(&paths.spool, 0o700)?;
     write(&paths.spool.join(HEALTHY), VERSION.as_bytes(), 0o644)
 }
@@ -338,8 +346,41 @@ pub fn apply(config: &Config) -> Result<Option<Done>, String> {
     updater.run().map_err(|error| error.to_string())
 }
 
+/// Evidence of the first successful poll after this installation.
+pub enum HealthCheck {
+    /// OpenWrt, macOS and Windows keep their platform's version marker.
+    Marker,
+    /// The Linux system manager owns the service status.
+    #[cfg(target_os = "linux")]
+    Service(Box<dyn Fn(&str) -> bool>),
+}
+
+impl HealthCheck {
+    fn confirmed(&self, spool: &Spool, version: &str) -> bool {
+        match self {
+            Self::Marker => spool
+                .read(HEALTHY, SMALL_BYTES)
+                .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).trim() == version),
+            #[cfg(target_os = "linux")]
+            Self::Service(check) => check(version),
+        }
+    }
+}
+
 /// Installs a file the updater checked, and restarts the agent.
 pub trait Installer {
+    /// Selects the health check before installation so a failed preflight changes nothing.
+    fn health_check(&self, _install: &Install) -> Result<HealthCheck, String> {
+        #[cfg(target_os = "linux")]
+        {
+            systemd::watch(_install, systemd::show, |pid| {
+                PathBuf::from(format!("/proc/{pid}/exe"))
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        Ok(HealthCheck::Marker)
+    }
+
     /// `file` is a `.deb`, an `.apk`, a `.pkg`, or a bare binary for [`Install::File`] and [`Install::Exe`].
     fn install(&mut self, install: &Install, file: &Path) -> Result<(), String>;
 }
@@ -551,6 +592,7 @@ impl Updater<'_> {
                 copy
             }
         };
+        let check = self.installer.health_check(&self.install)?;
         // The marker of an earlier run must not count for this one.
         spool
             .remove(HEALTHY)
@@ -562,15 +604,13 @@ impl Updater<'_> {
             return Err(format!("installing {version} failed: {reason}; {back}"));
         }
         let deadline = Instant::now() + self.health;
-        loop {
-            let marker = spool.read(HEALTHY, SMALL_BYTES).unwrap_or_default();
-            if String::from_utf8_lossy(&marker).trim() == version {
+        while Instant::now() < deadline {
+            if check.confirmed(spool, &version) && Instant::now() < deadline {
                 return Ok(());
             }
-            if Instant::now() >= deadline {
-                break;
-            }
-            thread::sleep(Duration::from_secs(1).min(self.health));
+            thread::sleep(
+                Duration::from_secs(1).min(deadline.saturating_duration_since(Instant::now())),
+            );
         }
         let back = self.rollback(&previous);
         Err(format!(
@@ -850,6 +890,10 @@ mod tests {
     }
 
     impl Installer for Fake {
+        fn health_check(&self, _install: &Install) -> Result<HealthCheck, String> {
+            Ok(HealthCheck::Marker)
+        }
+
         fn install(&mut self, _install: &Install, file: &Path) -> Result<(), String> {
             self.installed.push(fs::read(file).expect("installed file"));
             if self.fail {
@@ -914,7 +958,7 @@ mod tests {
             )
         }
 
-        fn apply(&self, install: Install, installer: &mut Fake) -> Option<Done> {
+        fn apply(&self, install: Install, installer: &mut dyn Installer) -> Option<Done> {
             Updater {
                 paths: self.paths.clone(),
                 keys: self.releases.keys(),
@@ -941,6 +985,55 @@ mod tests {
             Some(Outcome::Failed { reason }) => reason,
             other => panic!("expected a failure, got {other:?}"),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn systemd_requires_main_notifications_before_install_and_ignores_the_marker() {
+        struct Managed {
+            fake: Fake,
+            access: &'static str,
+        }
+
+        impl Installer for Managed {
+            fn health_check(&self, install: &Install) -> Result<HealthCheck, String> {
+                let access = self.access;
+                systemd::watch(
+                    install,
+                    move || {
+                        Ok(format!(
+                            "ActiveState=active\nSubState=running\nMainPID=41\n\
+                             InvocationID=11111111111111111111111111111111\n\
+                             NotifyAccess={access}\nStatusText=\n"
+                        ))
+                    },
+                    |_| unreachable!(),
+                )
+            }
+
+            fn install(&mut self, install: &Install, file: &Path) -> Result<(), String> {
+                self.fake.install(install, file)
+            }
+        }
+
+        let setup = setup();
+        let mut managed = Managed {
+            fake: setup.fake(Some("0.1.0")),
+            access: "none",
+        };
+        setup.prepare(&setup.file(), "0.1.0").expect("prepared");
+        let reason = failed(setup.apply(setup.file(), &mut managed));
+        assert!(reason.contains("NotifyAccess=main"), "{reason}");
+        assert!(managed.fake.installed.is_empty());
+
+        managed.access = "main";
+        setup.prepare(&setup.file(), "0.1.0").expect("prepared");
+        let reason = failed(setup.apply(setup.file(), &mut managed));
+        assert!(reason.contains("rolled back"), "{reason}");
+        assert_eq!(
+            managed.fake.installed,
+            [b"new agent".to_vec(), b"running agent".to_vec()]
+        );
     }
 
     #[test]

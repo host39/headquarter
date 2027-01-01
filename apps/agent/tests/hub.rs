@@ -18,7 +18,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use headquarter_agent::store::{KEY, Seal};
 use headquarter_agent::system::platform;
-use headquarter_agent::update::{ISA, Install, Installer, Updater};
+use headquarter_agent::update::{HealthCheck, ISA, Install, Installer, Updater};
 use headquarter_agent::{Agent, Config, Modules, Timing, enroll};
 use headquarter_api::create_device_app;
 use headquarter_api::helpers::hub_keys::HubKeyFiles;
@@ -1143,6 +1143,10 @@ struct Comes {
 }
 
 impl Installer for Comes {
+    fn health_check(&self, _install: &Install) -> Result<HealthCheck, String> {
+        Ok(HealthCheck::Marker)
+    }
+
     fn install(&mut self, _install: &Install, file: &Path) -> Result<(), String> {
         let bytes = fs::read(file).expect("installed file");
         let version = String::from_utf8_lossy(&bytes)
