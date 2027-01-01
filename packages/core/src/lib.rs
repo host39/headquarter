@@ -38,7 +38,9 @@ pub use crate::domains::logs::{
     LogConfig, LogCounts, LogFilter, LogMatch, LogQuery, LogRepository, LogRequest, LogSelector,
     LogService, LogStatus, LogStore, LogTarget, LogsIngested, StoredLine,
 };
-pub use crate::domains::releases::{KEEP, Release, ReleaseRepository, ReleaseService};
+pub use crate::domains::releases::{
+    ArtifactReader, KEEP, Release, ReleaseDownload, ReleaseRepository, ReleaseService,
+};
 pub use crate::domains::telemetry::{
     Bucket, FieldChange, FieldState, INSTANCES, Ingested, LogChange, Overview, Point, RAW_WINDOW,
     Range, Reading, Series, SharedCapability, SharedField, Sharing, SharingUpdate, Status, Stored,

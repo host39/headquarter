@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use headquarter_protocol::limits::ARTIFACT_BYTES;
 use headquarter_protocol::release::{MANIFEST, SIGNATURE};
 use headquarter_protocol::{Download, Keys, Version};
 use sha2::{Digest, Sha256};
@@ -21,6 +22,51 @@ use crate::shared::types::{Caller, Level};
 /// Releases the hub keeps: the latest, and older ones so agents still on them have a copy of
 /// their own release to roll back to.
 pub const KEEP: usize = 3;
+
+/// Bound each database result and each buffered chunk per agent.
+const CHUNK_BYTES: usize = 256 * 1024;
+
+pub enum ReleaseDownload {
+    Inline(Vec<u8>),
+    Artifact(ArtifactReader),
+}
+
+/// Keeps the approved manifest across reads, without keeping a connection checked out.
+pub struct ArtifactReader {
+    releases: Arc<dyn ReleaseRepository>,
+    version: String,
+    file: String,
+    manifest: Vec<u8>,
+    size: usize,
+    offset: usize,
+}
+
+impl ArtifactReader {
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    pub async fn next_chunk(&mut self) -> DomainResult<Option<Vec<u8>>> {
+        if self.offset == self.size {
+            return Ok(None);
+        }
+        let end = (self.offset + CHUNK_BYTES).min(self.size);
+        let bytes = self
+            .releases
+            .release_chunk(
+                &self.version,
+                &self.file,
+                &self.manifest,
+                self.size,
+                self.offset..end,
+            )
+            .await?
+            .filter(|chunk| chunk.len() == end - self.offset)
+            .ok_or_else(|| DomainError::not_found("Release file", self.file.clone()))?;
+        self.offset = end;
+        Ok(Some(bytes))
+    }
+}
 
 #[derive(Clone)]
 pub struct ReleaseService {
@@ -98,7 +144,11 @@ impl ReleaseService {
 
     /// A file of a release for an active device's agent: the manifest, its signature or an
     /// artifact the hub holds.
-    pub async fn download(&self, device: &Device, request: &Download) -> DomainResult<Vec<u8>> {
+    pub async fn download(
+        &self,
+        device: &Device,
+        request: &Download,
+    ) -> DomainResult<ReleaseDownload> {
         if device.state != DeviceState::Active {
             return Err(DomainError::forbidden(
                 "Only active devices download agent releases.",
@@ -113,13 +163,24 @@ impl ReleaseService {
             .find(|release| release.version() == request.version)
             .ok_or_else(missing)?;
         match request.file.as_str() {
-            MANIFEST => Ok(release.raw),
-            SIGNATURE => Ok(release.signature.into_bytes()),
-            file if release.files.contains(file) => self
-                .releases
-                .release_file(&request.version, file)
-                .await?
-                .ok_or_else(missing),
+            MANIFEST => Ok(ReleaseDownload::Inline(release.raw)),
+            SIGNATURE => Ok(ReleaseDownload::Inline(release.signature.into_bytes())),
+            file if release.files.contains(file) => {
+                let size = release
+                    .manifest
+                    .file(file)
+                    .and_then(|artifact| usize::try_from(artifact.size).ok())
+                    .filter(|size| (1..=ARTIFACT_BYTES).contains(size))
+                    .ok_or_else(missing)?;
+                Ok(ReleaseDownload::Artifact(ArtifactReader {
+                    releases: self.releases.clone(),
+                    version: request.version.clone(),
+                    file: request.file.clone(),
+                    manifest: release.raw,
+                    size,
+                    offset: 0,
+                }))
+            }
             _ => Err(missing()),
         }
     }
@@ -249,6 +310,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reads_exact_chunks_and_stops_when_the_manifest_changes() {
+        let pair = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).expect("pair");
+        let (service, _) = service(&pair);
+        let import = async |bytes: Vec<u8>| {
+            let (manifest, signature) = release(&pair, "0.2.0", &bytes);
+            service
+                .import(manifest, signature, vec![("agent.deb".to_owned(), bytes)])
+                .await
+                .expect("import");
+        };
+        let open = async || {
+            let active = device(DeviceState::Active);
+            let request = download("0.2.0", "agent.deb");
+            let ReleaseDownload::Artifact(reader) =
+                service.download(&active, &request).await.expect("download")
+            else {
+                panic!("expected an artifact");
+            };
+            reader
+        };
+        let mut bytes = vec![1; CHUNK_BYTES];
+        bytes.extend([2, 3]);
+        import(bytes).await;
+        let mut reader = open().await;
+        assert_eq!(reader.size(), CHUNK_BYTES + 2);
+        assert_eq!(
+            reader.next_chunk().await.expect("first"),
+            Some(vec![1; CHUNK_BYTES])
+        );
+        assert_eq!(reader.next_chunk().await.expect("last"), Some(vec![2, 3]));
+        assert!(reader.next_chunk().await.expect("end").is_none());
+
+        let mut reader = open().await;
+        assert!(reader.next_chunk().await.expect("first").is_some());
+        import(vec![4; CHUNK_BYTES + 2]).await;
+        assert!(matches!(
+            reader.next_chunk().await,
+            Err(DomainError::EntityNotFound { .. })
+        ));
+    }
+
+    #[tokio::test]
     async fn serves_files_to_active_devices_only() {
         let pair = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).expect("pair");
         let (service, _) = service(&pair);
@@ -260,12 +363,20 @@ mod tests {
             .expect("import");
         let active = device(DeviceState::Active);
         let get = async |file: &str| service.download(&active, &download("0.2.0", file)).await;
-        assert_eq!(get(MANIFEST).await.expect("manifest"), manifest);
-        assert_eq!(
-            get(SIGNATURE).await.expect("signature"),
-            signature.into_bytes()
+        assert!(
+            matches!(get(MANIFEST).await, Ok(ReleaseDownload::Inline(bytes)) if bytes == manifest)
         );
-        assert_eq!(get("agent.deb").await.expect("deb"), b"deb bytes");
+        assert!(
+            matches!(get(SIGNATURE).await, Ok(ReleaseDownload::Inline(bytes)) if bytes == signature.as_bytes())
+        );
+        let ReleaseDownload::Artifact(mut reader) = get("agent.deb").await.expect("deb") else {
+            panic!("expected an artifact");
+        };
+        assert_eq!(
+            reader.next_chunk().await.expect("chunk").as_deref(),
+            Some(b"deb bytes".as_slice())
+        );
+        assert!(reader.next_chunk().await.expect("end").is_none());
         // Listed but not imported, and not listed at all.
         for file in ["agent.apk", "other"] {
             assert!(matches!(

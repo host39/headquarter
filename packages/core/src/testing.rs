@@ -845,12 +845,23 @@ impl ReleaseRepository for MemoryDevices {
             .collect())
     }
 
-    async fn release_file(&self, version: &str, file: &str) -> DomainResult<Option<Vec<u8>>> {
+    async fn release_chunk(
+        &self,
+        version: &str,
+        file: &str,
+        manifest: &[u8],
+        size: usize,
+        range: std::ops::Range<usize>,
+    ) -> DomainResult<Option<Vec<u8>>> {
         Ok(self
             .store()
             .releases
             .get(version)
-            .and_then(|(_, files)| files.get(file).cloned()))
+            .filter(|(release, _)| release.raw == manifest)
+            .and_then(|(_, files)| files.get(file))
+            .filter(|bytes| bytes.len() == size)
+            .and_then(|bytes| bytes.get(range))
+            .map(<[u8]>::to_vec))
     }
 
     async fn delete_release(&self, version: &str) -> DomainResult<()> {

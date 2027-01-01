@@ -16,18 +16,20 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use axum::body::Body;
 use axum::extract::Request;
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER};
+use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER};
 use axum::http::{HeaderValue, StatusCode, Uri};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Extension, Json, Router};
+use futures_util::{StreamExt, stream};
 use headquarter_contracts::ErrorResponse;
 use headquarter_core::{
     AgentService, AppService, Device, DeviceService, DomainError, Enroll, LogService,
-    ReleaseService, TelemetryService,
+    ReleaseDownload, ReleaseService, TelemetryService,
 };
 use headquarter_middleware::{
     HttpError, JsonBody, catch_panics, method_not_allowed, not_found, request_id, request_logger,
@@ -601,14 +603,42 @@ async fn update(
         .validate()
         .map_err(|error| DomainError::validation(error.to_string()))?;
     let device = authenticate(&state, &peer, None).await?;
-    let bytes = state.releases.download(&device, &message).await?;
+    let download = state.releases.download(&device, &message).await?;
+    let response = release_response(download).await?;
     tracing::info!(
         device = %device.id,
         version = message.version,
         file = message.file,
         "api.agent.update.download"
     );
-    Ok(([(CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+    Ok(response)
+}
+
+async fn release_response(download: ReleaseDownload) -> Result<Response, DomainError> {
+    let (size, body) = match download {
+        ReleaseDownload::Inline(bytes) => (bytes.len(), Body::from(bytes)),
+        ReleaseDownload::Artifact(mut reader) => {
+            let size = reader.size();
+            // Report initial storage errors before sending 200. Subsequent reads happen
+            // only as the HTTP body is polled, and a failed read aborts the response.
+            let first = stream::iter(reader.next_chunk().await?.map(Ok));
+            let rest = stream::try_unfold(reader, |mut reader| async move {
+                reader
+                    .next_chunk()
+                    .await
+                    .map(|chunk| chunk.map(|bytes| (bytes, reader)))
+            });
+            (size, Body::from_stream(first.chain(rest)))
+        }
+    };
+    let headers = [
+        (
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        ),
+        (CONTENT_LENGTH, HeaderValue::from(size)),
+    ];
+    Ok((headers, body).into_response())
 }
 
 /// Another protocol version gets 426 with the one the hub speaks; anything else is not found.
@@ -3514,6 +3544,87 @@ mod tests {
             .expect("device id")
             .parse()
             .expect("uuid")
+    }
+
+    #[tokio::test]
+    async fn release_body_fetches_only_the_next_chunk_and_aborts_on_replacement() {
+        use headquarter_core::{Release, ReleaseRepository};
+        use headquarter_protocol::{Artifact, Manifest, Package};
+
+        let repository = Arc::new(MemoryDevices::default());
+        let service = ReleaseService::new(
+            repository.clone(),
+            Arc::new(FixedClock::new()),
+            Keys::builtin(),
+        );
+        let device = headquarter_core::testing::device(Platform::Linux);
+        let request = Download {
+            version: "0.2.0".to_owned(),
+            file: "agent.tar.gz".to_owned(),
+            sent: 1,
+        };
+        let bytes = vec![1; 512 * 1024 + 1];
+        let manifest = Manifest {
+            name: "headquarter-agent".to_owned(),
+            version: request.version.clone(),
+            artifacts: vec![Artifact {
+                file: request.file.clone(),
+                kind: Package::Tarball,
+                isa: "x86_64".to_owned(),
+                arch: None,
+                target: "x86_64-unknown-linux-musl".to_owned(),
+                sha256: "0".repeat(64),
+                size: u64::try_from(bytes.len()).expect("size"),
+            }],
+        };
+        let mut release = Release {
+            raw: serde_json::to_vec(&manifest).expect("manifest"),
+            manifest,
+            signature: "signature".to_owned(),
+            files: [request.file.clone()].into(),
+            imported: device.created_at,
+        };
+        let files = [(request.file.clone(), bytes)];
+        repository
+            .insert_release(&release, &files)
+            .await
+            .expect("fixture");
+        let open = async || {
+            let download = service.download(&device, &request).await.expect("approved");
+            release_response(download).await.expect("response")
+        };
+        let response = open().await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[CONTENT_TYPE], "application/octet-stream");
+        assert_eq!(
+            response.headers()[CONTENT_LENGTH],
+            files[0].1.len().to_string()
+        );
+        assert_eq!(
+            response
+                .into_body()
+                .collect()
+                .await
+                .expect("body")
+                .to_bytes(),
+            files[0].1
+        );
+
+        let mut body = open().await.into_body();
+        let first = body
+            .frame()
+            .await
+            .expect("first")
+            .expect("data")
+            .into_data()
+            .expect("chunk");
+        assert!(first.len() < files[0].1.len());
+        release.raw.push(b' ');
+        repository
+            .insert_release(&release, &files)
+            .await
+            .expect("replace");
+        assert!(body.frame().await.expect("next frame").is_err());
     }
 
     /// Bodies no agent sends: not JSON, the wrong shape, and numbers and names at their ends.

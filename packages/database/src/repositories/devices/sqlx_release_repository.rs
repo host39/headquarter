@@ -2,6 +2,7 @@
 //! repository so the command checks reach releases through it.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use async_trait::async_trait;
 use headquarter_core::{DomainResult, Release, ReleaseRepository};
@@ -83,13 +84,30 @@ impl ReleaseRepository for SqlxDeviceRepository {
             .collect()
     }
 
-    async fn release_file(&self, version: &str, file: &str) -> DomainResult<Option<Vec<u8>>> {
-        sqlx::query_scalar("SELECT bytes FROM release_files WHERE version = $1 AND file = $2")
-            .bind(version)
-            .bind(file)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(failed("database.release-files.select.failed"))
+    async fn release_chunk(
+        &self,
+        version: &str,
+        file: &str,
+        manifest: &[u8],
+        size: usize,
+        range: Range<usize>,
+    ) -> DomainResult<Option<Vec<u8>>> {
+        let integer = |n| i32::try_from(n).map_err(|_| invalid("release-files.range"));
+        sqlx::query_scalar(
+            "SELECT substring(f.bytes FROM $4 + 1 FOR $5) \
+             FROM release_files f JOIN releases r ON r.version = f.version \
+             WHERE f.version = $1 AND f.file = $2 AND r.manifest = $3 \
+             AND octet_length(f.bytes) = $6",
+        )
+        .bind(version)
+        .bind(file)
+        .bind(manifest)
+        .bind(integer(range.start)?)
+        .bind(integer(range.len())?)
+        .bind(integer(size)?)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("database.release-files.select.failed"))
     }
 
     async fn delete_release(&self, version: &str) -> DomainResult<()> {
@@ -153,17 +171,36 @@ mod tests {
         assert_eq!(stored[0].raw, release.raw);
         assert_eq!(stored[0].signature, "signature");
         assert_eq!(stored[0].files, release.files);
+        let read = async |manifest: &[u8], range| {
+            repository
+                .release_chunk(&version, "agent.tar.gz", manifest, 3, range)
+                .await
+        };
+        assert_eq!(read(&release.raw, 0..2).await?, Some(vec![1, 2]));
+        assert_eq!(read(&release.raw, 2..3).await?, Some(vec![3]));
         assert_eq!(
-            repository.release_file(&version, "agent.tar.gz").await?,
-            Some(vec![1, 2, 3])
-        );
-        assert_eq!(repository.release_file(&version, "other").await?, None);
-
-        repository.delete_release(&version).await?;
-        assert_eq!(
-            repository.release_file(&version, "agent.tar.gz").await?,
+            repository
+                .release_chunk(&version, "other", &release.raw, 3, 0..1)
+                .await?,
             None
         );
+        assert_eq!(
+            repository
+                .release_chunk(&version, "agent.tar.gz", &release.raw, 2, 0..1)
+                .await?,
+            None
+        );
+        let mut replacement = release.clone();
+        replacement.manifest.artifacts[0].sha256 = "1".repeat(64);
+        replacement.raw = serde_json::to_vec(&replacement.manifest)?;
+        repository
+            .insert_release(&replacement, &[("agent.tar.gz".to_owned(), vec![4, 5, 6])])
+            .await?;
+        assert_eq!(read(&release.raw, 2..3).await?, None);
+        assert_eq!(read(&replacement.raw, 2..3).await?, Some(vec![6]));
+
+        repository.delete_release(&version).await?;
+        assert_eq!(read(&replacement.raw, 0..1).await?, None);
         assert!(
             repository
                 .releases()
