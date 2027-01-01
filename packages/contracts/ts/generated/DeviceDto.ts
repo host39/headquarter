@@ -24,4 +24,8 @@ archivedAt: string | null,
 /**
  * `null` for managers looking at someone else's device.
  */
-details: DeviceDetailsDto | null, };
+details: DeviceDetailsDto | null, 
+/**
+ * Present on device detail when this interactive caller can request a live rule preview.
+ */
+firewallPreview?: boolean, };

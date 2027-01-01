@@ -66,6 +66,12 @@ A page marked `recovered: true` means Palladium recovered from storage damage an
 
 The Activity view is bound to the browser sign-in, device, grant revision and exact enrolled connection. Its receipts expire within 45 seconds. The hub discards affected receipts and pending reads on sign-out, session revocation, device lifecycle changes or disconnect. Revoking other sessions preserves the current session’s view. Password changes and account access resets through the API discard views and policy state for the affected reader and for views they authorized as a device owner. If `unavailable` includes the same receipt, retry with it. A new connection, a changed grant, a stale receipt or an ambiguous delivery requires a fresh view. The agent keeps Palladium cursors in memory and closes its short-lived session when the view ends. The hub holds receipt and position metadata in memory and may cache a complete first page under the conditions above. Activity responses carry `Cache-Control: no-store`. The hub discards the cached page when the view ends and keeps Activity payloads out of persistent stores and logs.
 
+The Linux Firewall tab offers rule preview when device detail includes `firewallPreview: true`.
+The Hub sets this field for an eligible online device and a current interactive firewall
+management grant. The browser also needs a readable Policy snapshot. The preview uses the
+active rules revision and, for containers, the verified workload incarnation. A preview returns the Agent's validation result without
+changing the device. Refresh Policy before previewing again after a revision or target change.
+
 ### Agent requirements
 
 The x86-64 and ARM64 Linux packages build the `palladium` feature. A custom build needs the same feature and must enroll as a Linux device. The device must be active on a held poll. Configure absolute Unix socket paths individually for the reads you need.

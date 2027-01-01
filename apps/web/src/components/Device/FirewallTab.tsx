@@ -1,13 +1,16 @@
 import type { DeviceDto, FirewallPolicyDto, FirewallStatusDto } from "@headquarter/contracts";
 import { ApiError } from "@web/api/client";
 import { fetchFirewallPolicy, fetchFirewallStatus } from "@web/api/firewall";
+import type { PreviewTarget, RuleMode } from "@web/api/firewallPreview";
 import { useUser } from "@web/auth/session";
 import { Button, ButtonLink } from "@web/components/Button/Button";
 import { Card } from "@web/components/Card/Card";
 import { FirewallActivity } from "@web/components/Device/FirewallActivity";
+import { FirewallRulePreview, RULE_MODE_NAMES } from "@web/components/Device/FirewallRulePreview";
 import { usePageVisibility } from "@web/hooks/usePageVisibility";
+import { reveal } from "@web/lib/reveal";
 import { devicePath } from "@web/routes/path";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { LuRefreshCw } from "react-icons/lu";
 
 const MESSAGES = {
@@ -25,7 +28,6 @@ const MESSAGES = {
   string
 >;
 
-const MODES = { allow: "Allow", block: "Block", limit: "Limit", except: "Except" };
 const COVERAGE = {
   active: "Active",
   inactive: "Inactive",
@@ -92,10 +94,53 @@ function StatusReading({
   );
 }
 
-function Rules({ policy }: { policy: Policy }) {
-  const names = new Map(
-    policy.workloads.map(({ target, displayName }) => [`${target.kind}:${target.id}`, displayName])
+type Workload = Policy["workloads"][number];
+type Rule = Policy["rules"][number];
+type OpenPreview = { name: string; mode: RuleMode; target: PreviewTarget };
+
+function previewTarget(revision: string, rule: Rule, workload: Workload | undefined) {
+  if (!revision) return undefined;
+  const { target } = rule;
+  if (target.kind === "application") {
+    return { target, expected_revision: revision, expected_incarnation: null };
+  }
+  // An unbound or offline workload has no current enforceable identity for a preview.
+  if (
+    rule.coverage === "unsupported" &&
+    workload?.reason === "firstPacketUnverified" &&
+    workload.coverage === "unsupported" &&
+    workload.runtime &&
+    workload.instance &&
+    workload.ownerUid !== null &&
+    workload.incarnation
+  ) {
+    return { target, expected_revision: revision, expected_incarnation: workload.incarnation };
+  }
+}
+
+function Rules({
+  policy,
+  id,
+  canPreview,
+  visible,
+  onReload,
+}: {
+  policy: Policy;
+  id: string;
+  canPreview: boolean;
+  visible: boolean;
+  onReload: () => void;
+}) {
+  const [opened, setOpened] = useState<OpenPreview>();
+  const [needsReload, setNeedsReload] = useState(false);
+  const close = useCallback(() => setOpened(undefined), []);
+  const workloads = new Map(
+    policy.workloads.map((workload) => [`${workload.target.kind}:${workload.target.id}`, workload])
   );
+  const showActions = canPreview && visible && !needsReload;
+  const columns = showActions
+    ? "md:grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))_auto]"
+    : "md:grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))]";
   return (
     <>
       <Card title="Target Rules" note={policy.rules.length}>
@@ -103,46 +148,75 @@ function Rules({ policy }: { policy: Policy }) {
           <Notice>No application or container rules.</Notice>
         ) : (
           <ul className="divide-y divide-line">
-            {policy.rules.map(({ target, savedMode, effectiveMode, coverage, pending, reason }) => {
+            {policy.rules.map((rule) => {
+              const { target, savedMode, effectiveMode, coverage, pending, reason } = rule;
               const key = `${target.kind}:${target.id}`;
+              const workload = workloads.get(key);
+              const name = String(reveal(workload?.displayName || target.id));
+              const preview =
+                showActions && previewTarget(policy.revisions.rulesRevision, rule, workload);
               return (
-                <li
-                  key={key}
-                  className="grid gap-x-4 gap-y-2 px-4 py-3 text-sm md:grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))]"
-                >
+                <li key={key} className={`grid gap-x-4 gap-y-2 px-4 py-3 text-sm ${columns}`}>
                   <div className="min-w-0">
-                    <p className="break-all font-medium">{names.get(key) || target.id}</p>
+                    <p className="break-all font-medium">{name}</p>
                     <p className="text-muted">
                       {target.kind === "container" ? "Container" : "Application"}
                     </p>
                   </div>
                   <div>
                     <span className="text-muted">Saved </span>
-                    {savedMode ? MODES[savedMode] : "No rule"}
+                    {savedMode ? RULE_MODE_NAMES[savedMode] : "No rule"}
                   </div>
                   <div>
                     <span className="text-muted">Effective </span>
-                    {effectiveMode ? MODES[effectiveMode] : "No rule"}
+                    {effectiveMode ? RULE_MODE_NAMES[effectiveMode] : "No rule"}
                   </div>
                   <div>
                     {COVERAGE[coverage]}
                     {pending && <p className="font-medium">Pending</p>}
                     {reason && <p className="text-muted">{REASONS[reason]}</p>}
                   </div>
+                  {preview && (
+                    <Button
+                      small
+                      className="justify-self-start md:justify-self-end"
+                      aria-label={`Preview Rule for ${name}`}
+                      onClick={() =>
+                        setOpened({
+                          name,
+                          mode: savedMode ?? effectiveMode ?? "allow",
+                          target: preview,
+                        })
+                      }
+                    >
+                      Preview Rule
+                    </Button>
+                  )}
                 </li>
               );
             })}
           </ul>
         )}
       </Card>
+      {visible && opened && (
+        <FirewallRulePreview
+          deviceId={id}
+          name={opened.name}
+          mode={opened.mode}
+          target={opened.target}
+          onClose={close}
+          onReload={onReload}
+          onConflict={() => setNeedsReload(true)}
+        />
+      )}
       {!!policy.imageRules?.length && (
         <Card title="Container Image Rules" note={policy.imageRules.length}>
           <ul className="divide-y divide-line">
             {policy.imageRules.map(({ repository, savedMode, pending }) => (
               <li key={repository} className="px-4 py-3 text-sm">
-                <p className="break-all font-medium">{repository}</p>
+                <p className="break-all font-medium">{String(reveal(repository))}</p>
                 <span className="text-muted">Saved </span>
-                {savedMode ? MODES[savedMode] : "No rule"}
+                {savedMode ? RULE_MODE_NAMES[savedMode] : "No rule"}
                 {pending && <p className="font-medium">Pending</p>}
               </li>
             ))}
@@ -153,9 +227,14 @@ function Rules({ policy }: { policy: Policy }) {
   );
 }
 
-function LiveFirewall({ id }: { id: string }) {
+function LiveFirewall({ id, canPreview }: { id: string; canPreview: boolean }) {
+  const visible = usePageVisibility();
   const [revision, setRevision] = useState(0);
   const [snapshot, setSnapshot] = useState<Snapshot>();
+  function refresh() {
+    setSnapshot(undefined);
+    setRevision((value) => value + 1);
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -186,14 +265,7 @@ function LiveFirewall({ id }: { id: string }) {
       <Card
         title="Firewall"
         actions={
-          <Button
-            small
-            disabled={!snapshot}
-            onClick={() => {
-              setSnapshot(undefined);
-              setRevision((value) => value + 1);
-            }}
-          >
+          <Button small disabled={!snapshot} onClick={refresh}>
             <LuRefreshCw aria-hidden />
             Refresh
           </Button>
@@ -204,19 +276,55 @@ function LiveFirewall({ id }: { id: string }) {
         )}
         {banner && <Notice>{banner}</Notice>}
       </Card>
-      {policy?.state === "available" && <Rules policy={policy.policy} />}
+      {policy?.state === "available" && (
+        <Rules
+          key={JSON.stringify([canPreview, policy.policy.revisions])}
+          policy={policy.policy}
+          id={id}
+          canPreview={canPreview}
+          visible={visible}
+          onReload={refresh}
+        />
+      )}
       {status?.state === "available" && policy?.state !== "offline" && <FirewallActivity id={id} />}
     </div>
   );
 }
 
-export function FirewallTab({ device }: { device: DeviceDto }) {
+function subscribeOnline(changed: () => void) {
+  window.addEventListener("online", changed);
+  window.addEventListener("offline", changed);
+  return () => {
+    window.removeEventListener("online", changed);
+    window.removeEventListener("offline", changed);
+  };
+}
+
+const browserOnline = () => navigator.onLine;
+
+export function FirewallTab({
+  device,
+  canPreviewFirewall = false,
+}: {
+  device: DeviceDto;
+  canPreviewFirewall?: boolean;
+}) {
   const { id } = useUser();
-  return device.online ? (
-    <LiveFirewall key={`${id}:${device.id}`} id={device.id} />
-  ) : (
+  const online = useSyncExternalStore(subscribeOnline, browserOnline);
+  if (device.online && online) {
+    return (
+      <LiveFirewall
+        key={JSON.stringify([id, device.id, device.ownerId])}
+        id={device.id}
+        canPreview={device.firewallPreview === true && canPreviewFirewall}
+      />
+    );
+  }
+  return (
     <Card title="Firewall">
-      <Notice>{MESSAGES.offline}</Notice>
+      <Notice>
+        {online ? MESSAGES.offline : "You’re offline. Reconnect to load the firewall."}
+      </Notice>
     </Card>
   );
 }

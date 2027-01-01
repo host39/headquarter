@@ -1789,6 +1789,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn device_detail_advertises_firewall_preview_only_with_current_management_access() {
+        use headquarter_core::{Clock, FirewallReadGrantInput, FirewallReadScope};
+
+        use crate::helpers::testing;
+
+        let (test, _agent) = LiveFirewallTest::start(ReadKind::Policy).await;
+        let get = async |path: &str, token: &str| {
+            let request = Request::get(path)
+                .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = testing::send(test.app.clone(), request).await;
+            assert_eq!(response.status, StatusCode::OK);
+            response.body
+        };
+        let path = format!("/api/v1/devices/{}", test.id);
+        let owner = Caller::Account {
+            id: test.admin.id,
+            level: Level::Administrator,
+        };
+        assert_eq!(
+            get(&path, &test.admin.token).await["data"]["firewallPreview"],
+            true
+        );
+        let list = get("/api/v1/devices", &test.admin.token).await;
+        assert!(list["items"][0].get("firewallPreview").is_none());
+
+        let delegate = testing::account(
+            &test.auth,
+            &test.admin,
+            "preview_delegate",
+            rsauth::Role::Administrator,
+        )
+        .await;
+        assert!(
+            get(&path, &delegate.token).await["data"]
+                .get("firewallPreview")
+                .is_none()
+        );
+        let revision = test
+            .hub
+            .devices
+            .set_firewall_read_grant(
+                &owner,
+                test.id,
+                0,
+                FirewallReadGrantInput {
+                    grantee: delegate.id,
+                    scope: FirewallReadScope {
+                        policy: false,
+                        activity: false,
+                        destinations: false,
+                        policy_destinations: false,
+                        management: true,
+                    },
+                    expires_at: Some(test.hub.clock.now() + jiff::SignedDuration::from_secs(5)),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            get(&path, &delegate.token).await["data"]["firewallPreview"],
+            true
+        );
+
+        test.hub.clock.advance(jiff::SignedDuration::from_secs(6));
+        let expired = get(&path, &delegate.token).await;
+        assert_eq!(expired["data"]["online"], true);
+        assert!(expired["data"].get("firewallPreview").is_none());
+
+        test.hub
+            .devices
+            .revoke_firewall_read_grant(&owner, test.id, revision, delegate.id)
+            .await
+            .unwrap();
+        assert!(
+            get(&path, &delegate.token).await["data"]
+                .get("firewallPreview")
+                .is_none()
+        );
+
+        let restrict = Request::patch(&path)
+            .header(
+                axum::http::header::AUTHORIZATION,
+                format!("Bearer {}", test.admin.token),
+            )
+            .header(CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(r#"{"readOnly":true}"#))
+            .unwrap();
+        assert_eq!(
+            testing::send(test.app.clone(), restrict).await.status,
+            StatusCode::OK
+        );
+        let read_only = get(&path, &test.admin.token).await;
+        assert_eq!(read_only["data"]["readOnly"], true);
+        assert!(read_only["data"].get("firewallPreview").is_none());
+
+        test.hub.clock.advance(jiff::SignedDuration::from_secs(120));
+        let offline = get(&path, &test.admin.token).await;
+        assert_eq!(offline["data"]["online"], false);
+        assert!(offline["data"].get("firewallPreview").is_none());
+    }
+
+    #[tokio::test]
     async fn firewall_policy_http_reuses_only_with_live_proof_and_bypasses_on_refresh() {
         let (test, agent) = LiveFirewallTest::start(ReadKind::Policy).await;
         let proof = json!({"version":1,"stamp":{

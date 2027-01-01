@@ -37,6 +37,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::config::AppState;
+use crate::helpers::firewall_management;
 use crate::helpers::firewall_reads::{DeviceStamp, ReadUnavailable};
 use crate::routes::devices::firewall::ReadRefresh;
 use crate::routes::devices::serializer::{expiry, id, to_platform};
@@ -220,10 +221,29 @@ pub async fn list_devices(
 pub async fn get_device(
     State(state): State<AppState>,
     Identity(caller): Identity,
+    session: Result<Session, HttpError>,
     PathParams(device_id): PathParams<String>,
 ) -> DeviceResponse {
     let device = state.devices.get(&caller, parse(&device_id)?).await?;
-    respond(&state, device, &caller).await
+    let id = device.id;
+    let owner = device.owner;
+    let revision = device.revision;
+    let eligible = DeviceStamp::eligible(&device).is_some();
+    let mut response = respond(&state, device, &caller).await?;
+    if response.data.online
+        && eligible
+        && caller.reaches(Level::Administrator)
+        && let Ok(session) = session
+        && firewall_management::authorize(&state.devices, &state.auth, &session, &caller, id)
+            .await
+            .is_ok_and(|binding| {
+                binding.authority.device_revision == revision
+                    && Some(binding.authority.owner) == owner
+            })
+    {
+        response.data.firewall_preview = Some(true);
+    }
+    Ok(response)
 }
 
 #[utoipa::path(

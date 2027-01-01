@@ -3,7 +3,7 @@ import {
   firewallPolicySchema,
   firewallStatusSchema,
 } from "@headquarter/contracts";
-import { apiFetch, withQuery } from "@web/api/client";
+import { apiFetch, send, withQuery } from "@web/api/client";
 
 const status = detailsResponseSchema(firewallStatusSchema);
 const policy = detailsResponseSchema(firewallPolicySchema);
@@ -25,11 +25,11 @@ export async function fetchFirewallStatus(id: string, refresh: boolean, signal: 
 }
 
 export async function fetchFirewallPolicy(id: string, refresh: boolean, signal: AbortSignal) {
-  return (
-    await apiFetch(readOptions(id, "policy", refresh), policy, {
-      method: "POST",
-      cache: "no-store",
-      signal,
-    })
-  ).data;
+  const response = await send(readOptions(id, "policy", refresh), {
+    method: "POST",
+    cache: "no-store",
+    signal,
+  });
+  // Revisions and workload identities must round-trip exactly when previewing a rule.
+  return policy.parse(await response.json()).data;
 }
