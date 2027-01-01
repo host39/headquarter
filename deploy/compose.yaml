@@ -71,7 +71,7 @@ services:
   # container's address. The server deletes lines past each source's retention and keeps
   # the store under LOGS_MAX_MB; VictoriaLogs' own limits below are the backstop.
   victorialogs:
-    image: victoriametrics/victoria-logs:v1.56.0
+    image: victoriametrics/victoria-logs:v1.57.0
     profiles: [logs]
     restart: unless-stopped
     read_only: true
