@@ -320,6 +320,7 @@ export const firewallPolicySchema = z.discriminatedUnion("state", [
       }),
       policyVersion: z.number().int(),
       savedPolicyVersion: z.number().int(),
+      withDestinations: z.boolean().optional(),
       rules: z.array(
         z.object({
           target: firewallTargetSchema,
@@ -327,6 +328,14 @@ export const firewallPolicySchema = z.discriminatedUnion("state", [
           effectiveMode: firewallModeSchema.nullable(),
           coverage: firewallCoverageSchema,
           pending: z.boolean(),
+          destinations: z
+            .object({
+              savedSites: z.array(z.string()).nullable(),
+              effectiveSites: z.array(z.string()).nullable(),
+              savedNetworks: z.object({ wifi: z.boolean(), mobile: z.boolean() }).nullable(),
+              savedSkipExit: z.boolean().nullable(),
+            })
+            .optional(),
         })
       ),
       workloads: z.array(
@@ -368,6 +377,7 @@ export const firewallReadScopeSchema = z.strictObject({
   policy: z.boolean(),
   activity: z.boolean(),
   destinations: z.boolean(),
+  policyDestinations: z.boolean().default(false),
   management: z.boolean().default(false),
 }) satisfies z.ZodType<FirewallReadScopeDto>;
 

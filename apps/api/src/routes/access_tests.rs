@@ -160,35 +160,45 @@ async fn a_device_owner_can_grant_and_revoke_with_the_current_revision() {
     .await;
     assert_eq!(created.status, StatusCode::OK);
     assert_eq!(created.headers[CACHE_CONTROL], "no-store");
-    let revision = created.body["data"].as_str().expect("grant revision");
+    let mut revision = created.body["data"]
+        .as_str()
+        .expect("grant revision")
+        .to_owned();
     let listed = send(app.clone(), build("GET", &grants, Some(&owner), None)).await;
     assert_eq!(listed.body["data"]["revision"], revision);
     let entry = &listed.body["data"]["grants"][0];
     assert_eq!(entry["accountId"], reader.id.to_string());
     let mut default_scope = grant_input("0")["scope"].clone();
     default_scope["management"] = json!(false);
+    default_scope["policyDestinations"] = json!(false);
     assert_eq!(entry["scope"], default_scope);
 
-    let management =
-        json!({"policy": false, "activity": false, "destinations": false, "management": true});
-    let replaced = send(
-        app.clone(),
-        build(
-            "PUT",
-            &grant,
-            Some(&owner),
-            Some(json!({
-                "revision": revision, "scope": management, "expiresAt": null
-            })),
-        ),
-    )
-    .await;
-    assert_eq!(replaced.status, StatusCode::OK);
-    let revision = replaced.body["data"]
-        .as_str()
-        .expect("replacement revision");
-    let listed = send(app.clone(), build("GET", &grants, Some(&owner), None)).await;
-    assert_eq!(listed.body["data"]["grants"][0]["scope"], management);
+    for scope in [
+        json!({"policy": false, "activity": false, "destinations": false,
+            "policyDestinations": false, "management": true}),
+        json!({"policy": true, "activity": false, "destinations": false,
+            "policyDestinations": true, "management": false}),
+    ] {
+        let replaced = send(
+            app.clone(),
+            build(
+                "PUT",
+                &grant,
+                Some(&owner),
+                Some(json!({
+                    "revision": revision, "scope": scope, "expiresAt": null
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(replaced.status, StatusCode::OK);
+        revision = replaced.body["data"]
+            .as_str()
+            .expect("replacement revision")
+            .to_owned();
+        let listed = send(app.clone(), build("GET", &grants, Some(&owner), None)).await;
+        assert_eq!(listed.body["data"]["grants"][0]["scope"], scope);
+    }
 
     let revoke = format!("{grant}?revision={revision}");
     let revoked = send(app.clone(), build("DELETE", &revoke, Some(&owner), None)).await;
@@ -196,7 +206,7 @@ async fn a_device_owner_can_grant_and_revoke_with_the_current_revision() {
     assert_eq!(revoked.headers[CACHE_CONTROL], "no-store");
     let stale = send(
         app.clone(),
-        build("PUT", &grant, Some(&owner), Some(grant_input(revision))),
+        build("PUT", &grant, Some(&owner), Some(grant_input(&revision))),
     )
     .await;
     assert_eq!(stale.status, StatusCode::UNPROCESSABLE_ENTITY);

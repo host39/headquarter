@@ -665,6 +665,7 @@ impl Agent {
                 firewall_status_conditional: firewall_status,
                 firewall_policy,
                 firewall_policy_conditional: firewall_policy,
+                firewall_policy_destinations: firewall_policy,
                 firewall_activity,
                 firewall_activity_repeat: firewall_activity,
             };

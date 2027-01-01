@@ -12,6 +12,9 @@ pub struct FirewallReadScopeDto {
     pub destinations: bool,
     #[serde(default)]
     #[cfg_attr(test, ts(optional, as = "Option<_>"))]
+    pub policy_destinations: bool,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional, as = "Option<_>"))]
     pub management: bool,
 }
 
@@ -66,6 +69,9 @@ pub struct FirewallPolicySnapshotDto {
     pub revisions: FirewallPolicyRevisionsDto,
     pub policy_version: u8,
     pub saved_policy_version: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(optional, as = "Option<_>"))]
+    pub with_destinations: bool,
     pub rules: Vec<FirewallPolicyRuleDto>,
     pub workloads: Vec<FirewallPolicyWorkloadDto>,
 }
@@ -144,6 +150,27 @@ pub struct FirewallPolicyRuleDto {
     pub effective_mode: Option<FirewallPolicyModeDto>,
     pub coverage: FirewallPolicyCoverageDto,
     pub pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub destinations: Option<FirewallPolicyRuleDestinationsDto>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallPolicyRuleDestinationsDto {
+    pub saved_sites: Option<Vec<String>>,
+    pub effective_sites: Option<Vec<String>>,
+    pub saved_networks: Option<FirewallPolicyNetworksDto>,
+    pub saved_skip_exit: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallPolicyNetworksDto {
+    pub wifi: bool,
+    pub mobile: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]

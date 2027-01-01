@@ -35,6 +35,8 @@ pub enum ReadQuery<'a> {
     Status,
     Workloads,
     Rules,
+    #[serde(rename = "export")]
+    PolicyExport,
     Activity {
         #[serde(skip_serializing_if = "Option::is_none")]
         filter: Option<ActivityFilter<'a>>,
@@ -229,6 +231,9 @@ fn read_query(
     session: Option<&str>,
     deadline: Instant,
 ) -> Result<Value, ReadError> {
+    if matches!(query, ReadQuery::PolicyExport) && session.is_none() {
+        return Err(ReadError::PermissionDenied);
+    }
     let cursor = match &query {
         ReadQuery::Activity { limit, .. } | ReadQuery::ActivityChanges { limit, .. }
             if !(1..=MAX_PAGE).contains(limit) =>
@@ -348,6 +353,11 @@ fn valid_result(query: &ReadQuery<'_>, value: &Value) -> bool {
         }
         ReadQuery::Workloads => array("workloads") && text("rules_revision"),
         ReadQuery::Rules => array("rules") && text("rules_revision"),
+        ReadQuery::PolicyExport => {
+            value["version"] == 2
+                && value["policy"]["apps"].is_array()
+                && value["containers"].is_array()
+        }
         ReadQuery::Activity { .. } => {
             text("generation")
                 && array("entries")
@@ -502,6 +512,7 @@ mod tests {
             "status" => ReadQuery::Status,
             "workloads" => ReadQuery::Workloads,
             "rules" => ReadQuery::Rules,
+            "export" => ReadQuery::PolicyExport,
             "activity" => ReadQuery::Activity {
                 filter: wire.get("filter").map(|filter| ActivityFilter {
                     kind: filter["kind"].as_str().map(|kind| match kind {
@@ -824,6 +835,18 @@ mod tests {
         );
         assert_eq!(
             expired.close(Instant::now() + MAX_WAIT),
+            Err(ReadError::PermissionDenied)
+        );
+    }
+
+    #[test]
+    fn refuses_policy_export_without_a_scoped_session() {
+        assert_eq!(
+            read(
+                Path::new("without-a-socket"),
+                ReadQuery::PolicyExport,
+                Instant::now() + MAX_WAIT,
+            ),
             Err(ReadError::PermissionDenied)
         );
     }

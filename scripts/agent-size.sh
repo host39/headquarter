@@ -16,9 +16,10 @@ case "$target" in
   # The 64-bit Linux binaries ship opt-in Palladium status, policy and Activity in the
   # same packages for standalone use and ZTNET (#208). Compared with the feature-off
   # builds, x86_64 adds 214 KiB stripped (77 KiB xz), and aarch64 adds 171 KiB (71 KiB xz).
-  # Add each measured increase to the previous budget and round up to 5 KiB.
-  x86_64-unknown-linux-musl) budget_kib=2595 ;;
-  aarch64-unknown-linux-musl) budget_kib=2075 ;;
+  # Full Policy reads add 36.6 KiB on x86_64 and 26.1 KiB on aarch64 for the
+  # scoped confirmed export and rule validation. Keep the prior margin, rounded to 5 KiB.
+  x86_64-unknown-linux-musl) budget_kib=2635 ;;
+  aarch64-unknown-linux-musl) budget_kib=2105 ;;
   armv7-unknown-linux-musleabihf) budget_kib=1605 ;; # 1528 KiB
   mipsel-unknown-linux-musl) budget_kib=2410 ;; # 2296 KiB
   mips-unknown-linux-musl) budget_kib=2410 ;; # 2294 KiB

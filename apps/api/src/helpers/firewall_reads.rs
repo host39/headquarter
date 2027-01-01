@@ -32,7 +32,7 @@ pub use crate::helpers::firewall_reads::activity::{
 };
 use crate::helpers::firewall_reads::activity::{ActivityView, PendingActivity};
 use crate::helpers::firewall_reads::cache::{
-    CacheKind, PolicyRead, PolicyResult, ReadCache, StatusRead,
+    CacheKind, PolicyQuery, PolicyRead, PolicyResult, ReadCache, StatusRead,
 };
 
 /// A connection is live while its listener task owns the strong reference.
@@ -168,6 +168,7 @@ pub enum ReadSupport {
     None,
     Basic,
     Conditional,
+    FullPolicy,
 }
 
 impl ReadSupport {
@@ -239,13 +240,13 @@ struct Scope {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FlightKey {
     Status(Scope, bool),
-    Policy(Scope, bool),
+    Policy(Scope, bool, bool),
 }
 
 impl FlightKey {
     fn scope(self) -> Scope {
         match self {
-            Self::Status(scope, _) | Self::Policy(scope, _) => scope,
+            Self::Status(scope, _) | Self::Policy(scope, _, _) => scope,
         }
     }
 }
@@ -469,7 +470,11 @@ impl FirewallReads {
     ) {
         let mut slots = self.lock();
         let wall = slots.clock.now();
-        let conditional = support == ReadSupport::Conditional;
+        let full = support == ReadSupport::FullPolicy;
+        let conditional = full || support == ReadSupport::Conditional;
+        if !full {
+            slots.cache.forget_policy_destinations(device);
+        }
         slots.cache.observe(
             device,
             connection,
@@ -481,7 +486,9 @@ impl FirewallReads {
             pending.kind == ReadKind::Policy
                 && (support == ReadSupport::None
                     || !stamp.is_some_and(|stamp| pending.matches_stamp(stamp, wall))
-                    || (pending.policy.is_some() && !conditional))
+                    || pending.policy.as_ref().is_some_and(|read| {
+                        !conditional || (read.condition.with_destinations && !full)
+                    }))
         }) {
             slots.pending.remove(&device);
         }
@@ -684,7 +691,11 @@ impl FirewallReads {
         session: Option<(Uuid, Uuid)>,
         refresh: bool,
         authority: FirewallReadAuthorization,
+        with_destinations: bool,
     ) -> Result<LiveRead, ReadUnavailable> {
+        if with_destinations && (session.is_none() || !authority.destinations) {
+            return Err(ReadUnavailable::Unavailable);
+        }
         let flight = session.map(|(caller, session)| {
             FlightKey::Policy(
                 Scope {
@@ -693,6 +704,7 @@ impl FirewallReads {
                     session,
                 },
                 refresh,
+                with_destinations,
             )
         });
         self.start_read(
@@ -795,7 +807,9 @@ impl FirewallReads {
             ReadKind::Policy => held.policy,
             ReadKind::Activity => held.activity,
         };
-        if support == ReadSupport::None {
+        let with_destinations = matches!(flight_key, Some(FlightKey::Policy(_, _, true)));
+        if support == ReadSupport::None || (with_destinations && support != ReadSupport::FullPolicy)
+        {
             return Err(ReadUnavailable::UnsupportedAgent.into());
         }
         let connection = held.connection.clone();
@@ -816,15 +830,18 @@ impl FirewallReads {
         };
         let policy = match (flight_key, held.policy, authority) {
             (
-                Some(FlightKey::Policy(scope, refresh)),
-                ReadSupport::Conditional,
+                Some(FlightKey::Policy(scope, refresh, with_destinations)),
+                ReadSupport::Conditional | ReadSupport::FullPolicy,
                 Some(authority),
             ) => Some(slots.cache.prepare(
                 scope,
                 &connection,
                 stamp,
                 authority,
-                refresh,
+                PolicyQuery {
+                    refresh,
+                    with_destinations,
+                },
                 Instant::now(),
             )),
             _ => None,
@@ -1346,6 +1363,7 @@ mod tests {
                 Some((Uuid::now_v7(), Uuid::now_v7())),
                 false,
                 authority,
+                false,
             )
             .unwrap();
         let _kept_hold = broker.hold(kept, connection.clone(), stamp);
@@ -1385,7 +1403,7 @@ mod tests {
             ReadSupport::None,
         );
         assert!(matches!(
-            broker.start_policy(device, stamp, None, false, authority),
+            broker.start_policy(device, stamp, None, false, authority, false),
             Err(ReadUnavailable::Unavailable)
         ));
         assert!(matches!(
@@ -1417,7 +1435,7 @@ mod tests {
                 ReadSupport::None,
             );
             let read = broker
-                .start_policy(device, stamp, None, false, authority)
+                .start_policy(device, stamp, None, false, authority, false)
                 .unwrap();
             let nonce = (&mut held.offer).await.unwrap().read.nonce;
             let browser = tokio::spawn(read.response(async || true));
@@ -1481,7 +1499,14 @@ mod tests {
         assert!(broker.start_status(device, stamp, None, false).is_err());
         assert!(
             broker
-                .start_policy(device, stamp, Some((caller, session)), false, authority)
+                .start_policy(
+                    device,
+                    stamp,
+                    Some((caller, session)),
+                    false,
+                    authority,
+                    false
+                )
                 .is_err()
         );
 
@@ -1571,20 +1596,35 @@ mod tests {
             ReadSupport::Basic,
             ReadSupport::None,
         );
-        let start =
-            || broker.start_policy(device, stamp, Some((caller, session)), false, authority);
+        let start = || {
+            broker.start_policy(
+                device,
+                stamp,
+                Some((caller, session)),
+                false,
+                authority,
+                false,
+            )
+        };
 
         let leader = start().unwrap();
         let follower = start().unwrap();
         assert!(
             broker
-                .start_policy(device, stamp, None, false, authority)
+                .start_policy(device, stamp, None, false, authority, false)
                 .is_err()
         );
         assert!(broker.start_status(device, stamp, None, false).is_err());
         assert!(
             broker
-                .start_policy(device, stamp, Some((caller, session)), true, authority)
+                .start_policy(
+                    device,
+                    stamp,
+                    Some((caller, session)),
+                    true,
+                    authority,
+                    false
+                )
                 .is_err()
         );
         assert!(
@@ -1594,7 +1634,8 @@ mod tests {
                     stamp,
                     Some((caller, Uuid::now_v7())),
                     false,
-                    authority
+                    authority,
+                    false
                 )
                 .is_err()
         );
@@ -1605,7 +1646,8 @@ mod tests {
                     stamp,
                     Some((Uuid::now_v7(), session)),
                     false,
-                    authority
+                    authority,
+                    false
                 )
                 .is_err()
         );
@@ -1617,7 +1659,8 @@ mod tests {
                     other_stamp,
                     Some((caller, session)),
                     false,
-                    authority
+                    authority,
+                    false
                 )
                 .is_err()
         );
@@ -1670,8 +1713,16 @@ mod tests {
         let (original, replacement) = (Arc::new(()), Arc::new(()));
         let connection = ConnectionId::new(&original);
         let (stamp, authority) = DeviceStamp::test_authority();
-        let start =
-            || broker.start_policy(device, stamp, Some((caller, session)), false, authority);
+        let start = || {
+            broker.start_policy(
+                device,
+                stamp,
+                Some((caller, session)),
+                false,
+                authority,
+                false,
+            )
+        };
         let hold = || {
             broker.hold_reads(
                 device,
@@ -1730,8 +1781,16 @@ mod tests {
         let lifetime = Arc::new(());
         let connection = ConnectionId::new(&lifetime);
         let (stamp, authority) = DeviceStamp::test_authority();
-        let start =
-            || broker.start_policy(device, stamp, Some((caller, session)), false, authority);
+        let start = || {
+            broker.start_policy(
+                device,
+                stamp,
+                Some((caller, session)),
+                false,
+                authority,
+                false,
+            )
+        };
         let mut held = broker.hold_reads(
             device,
             connection.clone(),

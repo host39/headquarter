@@ -32,6 +32,12 @@ pub(super) struct PolicyRead {
     candidate: Option<u64>,
 }
 
+#[derive(Default)]
+pub(super) struct PolicyQuery {
+    pub refresh: bool,
+    pub with_destinations: bool,
+}
+
 #[derive(Clone)]
 pub(super) struct PolicyResult {
     pub result: FirewallPolicyResult,
@@ -56,14 +62,16 @@ struct CacheKey {
     scope: Scope,
     kind: CacheKind,
     view: Option<ActivityViewId>,
+    with_destinations: bool,
 }
 
 impl CacheKey {
-    fn policy(scope: Scope) -> Self {
+    fn policy(scope: Scope, with_destinations: bool) -> Self {
         Self {
             scope,
             kind: CacheKind::Policy,
             view: None,
+            with_destinations,
         }
     }
 
@@ -72,6 +80,7 @@ impl CacheKey {
             scope,
             kind: CacheKind::Status,
             view: None,
+            with_destinations: false,
         }
     }
 
@@ -80,6 +89,7 @@ impl CacheKey {
             scope: view.scope,
             kind: CacheKind::Activity,
             view: Some(view.id),
+            with_destinations: false,
         }
     }
 }
@@ -294,6 +304,11 @@ impl ReadCache {
             .retain(|_, entry| !entry.connection.same(connection));
     }
 
+    pub(super) fn forget_policy_destinations(&mut self, device: Uuid) {
+        self.entries
+            .retain(|key, _| key.scope.device != device || !key.with_destinations);
+    }
+
     pub(super) fn purge_sessions(&mut self, revoked: impl Fn(Scope) -> bool) {
         self.entries.retain(|key, _| !revoked(key.scope));
     }
@@ -315,14 +330,14 @@ impl ReadCache {
         connection: &ConnectionId,
         device: DeviceStamp,
         authority: FirewallReadAuthorization,
-        refresh: bool,
+        query: PolicyQuery,
         now: Instant,
     ) -> PolicyRead {
-        let entry = if refresh {
+        let entry = if query.refresh {
             None
         } else {
             self.entry(
-                CacheKey::policy(scope),
+                CacheKey::policy(scope, query.with_destinations),
                 connection,
                 device,
                 Some(authority),
@@ -335,6 +350,7 @@ impl ReadCache {
             candidate: entry.map(|entry| entry.id),
             condition: PolicyConditional {
                 known: entry.and_then(|entry| entry.stamp.policy()).cloned(),
+                with_destinations: query.with_destinations,
             },
         }
     }
@@ -411,7 +427,10 @@ impl ReadCache {
             return FirewallPolicyResult::Unavailable;
         }
         let access = self.next();
-        let Some(entry) = self.entries.get_mut(&CacheKey::policy(read.scope)) else {
+        let Some(entry) = self.entries.get_mut(&CacheKey::policy(
+            read.scope,
+            read.condition.with_destinations,
+        )) else {
             return FirewallPolicyResult::Unavailable;
         };
         entry.accessed = access;
@@ -446,7 +465,7 @@ impl ReadCache {
         now: Instant,
     ) -> bool {
         self.entry(
-            CacheKey::policy(read.scope),
+            CacheKey::policy(read.scope, read.condition.with_destinations),
             connection,
             device,
             Some(read.authority),
@@ -467,7 +486,7 @@ impl ReadCache {
         snapshot: &PolicySnapshot,
         now: Instant,
     ) {
-        let key = CacheKey::policy(read.scope);
+        let key = CacheKey::policy(read.scope, read.condition.with_destinations);
         self.entries.remove(&key);
         if !stamp.can_reuse() || stamp.revisions != snapshot.revisions {
             return;
@@ -731,6 +750,7 @@ mod tests {
             revisions: proof.stamp.revisions.clone(),
             policy_version: 1,
             saved_policy_version: 1,
+            with_destinations: false,
             rules: Vec::new(),
             workloads: Vec::new(),
         }
@@ -750,7 +770,14 @@ mod tests {
         let now = Instant::now();
         let mut policy = proof();
         policy.stamp.cache.status_ttl_seconds = 3;
-        let seed = cache.prepare(scope, &connection, device, authority, false, now);
+        let seed = cache.prepare(
+            scope,
+            &connection,
+            device,
+            authority,
+            PolicyQuery::default(),
+            now,
+        );
         cache.insert(
             &seed,
             connection.clone(),
@@ -780,7 +807,14 @@ mod tests {
         );
         assert!(
             cache
-                .prepare(scope, &connection, device, authority, false, now)
+                .prepare(
+                    scope,
+                    &connection,
+                    device,
+                    authority,
+                    PolicyQuery::default(),
+                    now
+                )
                 .condition
                 .known
                 .is_none()
@@ -831,7 +865,14 @@ mod tests {
         };
         let now = Instant::now();
         let proof = proof();
-        let fresh = cache.prepare(scope, &connection, device, authority, false, now);
+        let fresh = cache.prepare(
+            scope,
+            &connection,
+            device,
+            authority,
+            PolicyQuery::default(),
+            now,
+        );
         assert!(fresh.condition.known.is_none());
         assert!(matches!(
             cache.deliver(
@@ -849,7 +890,14 @@ mod tests {
         ));
         assert!(
             cache
-                .prepare(scope, &other, device, authority, false, now)
+                .prepare(
+                    scope,
+                    &other,
+                    device,
+                    authority,
+                    PolicyQuery::default(),
+                    now
+                )
                 .condition
                 .known
                 .is_none()
@@ -864,7 +912,7 @@ mod tests {
                     &connection,
                     device,
                     authority,
-                    false,
+                    PolicyQuery::default(),
                     now
                 )
                 .condition
@@ -873,12 +921,29 @@ mod tests {
         );
         assert!(
             cache
-                .prepare(scope, &connection, device, authority, true, now)
+                .prepare(
+                    scope,
+                    &connection,
+                    device,
+                    authority,
+                    PolicyQuery {
+                        refresh: true,
+                        ..PolicyQuery::default()
+                    },
+                    now
+                )
                 .condition
                 .known
                 .is_none()
         );
-        let candidate = cache.prepare(scope, &connection, device, authority, false, now);
+        let candidate = cache.prepare(
+            scope,
+            &connection,
+            device,
+            authority,
+            PolicyQuery::default(),
+            now,
+        );
         assert_eq!(candidate.condition.known.as_ref(), Some(&proof.stamp));
         let reissued = FirewallReadAuthorization {
             revision: authority.revision + 1,
@@ -886,7 +951,14 @@ mod tests {
         };
         assert!(
             cache
-                .prepare(scope, &connection, device, reissued, false, now)
+                .prepare(
+                    scope,
+                    &connection,
+                    device,
+                    reissued,
+                    PolicyQuery::default(),
+                    now
+                )
                 .condition
                 .known
                 .is_none()
@@ -935,7 +1007,17 @@ mod tests {
         let now = Instant::now();
         let proof = proof();
         let insert = |cache: &mut ReadCache| {
-            let read = cache.prepare(scope, &connection, device, authority, true, now);
+            let read = cache.prepare(
+                scope,
+                &connection,
+                device,
+                authority,
+                PolicyQuery {
+                    refresh: true,
+                    ..PolicyQuery::default()
+                },
+                now,
+            );
             let _ = cache.deliver(
                 Some(&read),
                 scope.device,
@@ -949,7 +1031,14 @@ mod tests {
             );
         };
         insert(&mut cache);
-        let old = cache.prepare(scope, &connection, device, authority, false, now);
+        let old = cache.prepare(
+            scope,
+            &connection,
+            device,
+            authority,
+            PolicyQuery::default(),
+            now,
+        );
         cache.invalidate(Some(scope.device));
         insert(&mut cache);
         assert!(matches!(
@@ -958,7 +1047,14 @@ mod tests {
         ));
         assert!(
             cache
-                .prepare(scope, &connection, device, authority, false, now)
+                .prepare(
+                    scope,
+                    &connection,
+                    device,
+                    authority,
+                    PolicyQuery::default(),
+                    now
+                )
                 .condition
                 .known
                 .is_some()
@@ -966,7 +1062,14 @@ mod tests {
         drop(lifetime);
         assert!(
             cache
-                .prepare(scope, &connection, device, authority, false, now)
+                .prepare(
+                    scope,
+                    &connection,
+                    device,
+                    authority,
+                    PolicyQuery::default(),
+                    now
+                )
                 .condition
                 .known
                 .is_none()
@@ -994,7 +1097,17 @@ mod tests {
             })
             .collect();
         let insert = |cache: &mut ReadCache, scope| {
-            let read = cache.prepare(scope, &connection, device, authority, true, now);
+            let read = cache.prepare(
+                scope,
+                &connection,
+                device,
+                authority,
+                PolicyQuery {
+                    refresh: true,
+                    ..PolicyQuery::default()
+                },
+                now,
+            );
             cache.insert(
                 &read,
                 connection.clone(),
@@ -1007,7 +1120,14 @@ mod tests {
         for &scope in &sessions[..MAX_ENTRIES] {
             insert(&mut cache, scope);
         }
-        let first = cache.prepare(sessions[0], &connection, device, authority, false, now);
+        let first = cache.prepare(
+            sessions[0],
+            &connection,
+            device,
+            authority,
+            PolicyQuery::default(),
+            now,
+        );
         assert!(matches!(
             cache.confirm(&first, &connection, device, &proof, now),
             FirewallPolicyResult::Available(_)
@@ -1037,10 +1157,22 @@ mod tests {
         );
         assert_eq!(cache.entries.len(), MAX_ENTRIES);
         assert!(cache.entries.contains_key(&status_key));
-        assert!(cache.entries.contains_key(&CacheKey::policy(sessions[0])));
-        assert!(!cache.entries.contains_key(&CacheKey::policy(sessions[1])));
+        assert!(
+            cache
+                .entries
+                .contains_key(&CacheKey::policy(sessions[0], false))
+        );
+        assert!(
+            !cache
+                .entries
+                .contains_key(&CacheKey::policy(sessions[1], false))
+        );
         cache.purge_sessions(|scope| scope.session == sessions[0].session);
-        assert!(!cache.entries.contains_key(&CacheKey::policy(sessions[0])));
+        assert!(
+            !cache
+                .entries
+                .contains_key(&CacheKey::policy(sessions[0], false))
+        );
         cache.leave(&connection);
         assert!(cache.entries.is_empty());
     }

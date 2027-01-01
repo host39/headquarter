@@ -23,6 +23,7 @@ struct GrantRow {
     policy_read: bool,
     activity_read: bool,
     destinations: bool,
+    policy_destinations: bool,
     management_consent: bool,
 }
 
@@ -40,6 +41,7 @@ pub(super) async fn read(
          COALESCE(g.policy_read, false) AS policy_read, \
          COALESCE(g.activity_read, false) AS activity_read, \
          COALESCE(g.destinations, false) AS destinations, \
+         COALESCE(g.policy_destinations, false) AS policy_destinations, \
          COALESCE(g.management_consent, false) AS management_consent \
          FROM devices d LEFT JOIN firewall_read_grants g ON d.id = g.device_id \
            AND ($3::uuid IS NULL OR g.grantee_id = $3) \
@@ -68,6 +70,7 @@ pub(super) async fn read(
                     policy: row.policy_read,
                     activity: row.activity_read,
                     destinations: row.destinations,
+                    policy_destinations: row.policy_destinations,
                     management: row.management_consent,
                 },
                 issued_at: issued_at.into(),
@@ -147,12 +150,13 @@ async fn set(
 ) -> DomainResult<()> {
     sqlx::query(
         "INSERT INTO firewall_read_grants \
-         (device_id, grantee_id, issued_at, expires_at, policy_read, activity_read, destinations, management_consent) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+         (device_id, grantee_id, issued_at, expires_at, policy_read, activity_read, destinations, \
+          policy_destinations, management_consent) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
          ON CONFLICT (device_id, grantee_id) DO UPDATE SET issued_at = EXCLUDED.issued_at, \
          expires_at = EXCLUDED.expires_at, policy_read = EXCLUDED.policy_read, \
          activity_read = EXCLUDED.activity_read, destinations = EXCLUDED.destinations, \
-         management_consent = EXCLUDED.management_consent",
+         policy_destinations = EXCLUDED.policy_destinations, management_consent = EXCLUDED.management_consent",
     )
     .bind(device)
     .bind(grant.grantee)
@@ -161,6 +165,7 @@ async fn set(
     .bind(grant.scope.policy)
     .bind(grant.scope.activity)
     .bind(grant.scope.destinations)
+    .bind(grant.scope.policy_destinations)
     .bind(grant.scope.management)
     .execute(&mut **tx)
     .await

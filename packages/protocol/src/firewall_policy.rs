@@ -18,6 +18,8 @@ pub struct PolicySnapshot {
     pub revisions: PolicyRevisions,
     pub policy_version: u8,
     pub saved_policy_version: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_destinations: bool,
     pub rules: Vec<PolicyRule>,
     pub workloads: Vec<PolicyWorkload>,
 }
@@ -72,6 +74,36 @@ pub struct PolicyRule {
     pub effective_mode: Option<PolicyMode>,
     pub coverage: PolicyCoverage,
     pub pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destinations: Option<PolicyRuleDestinations>,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyRuleDestinations {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_sites: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_sites: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_networks: Option<PolicyNetworks>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_skip_exit: Option<bool>,
+}
+
+impl std::fmt::Debug for PolicyRuleDestinations {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PolicyRuleDestinations")
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyNetworks {
+    pub wifi: bool,
+    pub mobile: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -137,7 +169,10 @@ impl PolicySnapshot {
                 .all(|version| matches!(version, 1 | 2))
             || !distinct_targets(self.rules.iter().map(|row| &row.target))
             || !distinct_targets(self.workloads.iter().map(|row| &row.target))
-            || !self.rules.iter().all(|row| valid_rule(row, &live_bindings))
+            || !self.rules.iter().all(|row| {
+                row.destinations.is_some() == self.with_destinations
+                    && valid_rule(row, &live_bindings)
+            })
             || !self
                 .workloads
                 .iter()
@@ -186,6 +221,8 @@ pub struct PolicyConditional {
     /// An absent stamp requests a fresh full snapshot and optional proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known: Option<PolicyCacheStamp>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_destinations: bool,
 }
 
 /// Evidence for the read-only policy projection, obtained from a scoped local capabilities read.
@@ -268,6 +305,11 @@ impl FirewallPolicyReply {
     /// Correlation, authorization, snapshot validity and cache age are checked separately.
     /// An unchanged reply never renews the cached snapshot's original lifetime.
     pub fn validate_cache_proof(&self, condition: Option<&PolicyConditional>) -> bool {
+        if let FirewallPolicyResult::Available(snapshot) = &self.result
+            && snapshot.with_destinations != condition.is_some_and(|query| query.with_destinations)
+        {
+            return false;
+        }
         match (&self.result, &self.proof) {
             (FirewallPolicyResult::Unchanged, Some(proof)) => {
                 proof.version == PolicyCacheProof::VERSION
@@ -298,7 +340,30 @@ fn bounded(text: &str, max: usize) -> bool {
     !text.is_empty() && text.len() <= max && !text.chars().any(char::is_control)
 }
 
+fn valid_sites(mode: Option<PolicyMode>, sites: Option<&[String]>) -> bool {
+    match (mode, sites) {
+        (None, None) => true,
+        (Some(PolicyMode::Allow | PolicyMode::Block), Some(sites)) => sites.is_empty(),
+        (Some(PolicyMode::Limit | PolicyMode::Except), Some(sites)) => {
+            !sites.is_empty()
+                && sites
+                    .iter()
+                    .all(|site| bounded(site, crate::limits::TEXT_BYTES))
+        }
+        _ => false,
+    }
+}
+
 fn valid_rule(rule: &PolicyRule, live_bindings: &BTreeSet<&PolicyTarget>) -> bool {
+    if let Some(fields) = &rule.destinations
+        && (!valid_sites(rule.saved_mode, fields.saved_sites.as_deref())
+            || !valid_sites(rule.effective_mode, fields.effective_sites.as_deref())
+            || fields.saved_skip_exit.is_some()
+                != (rule.target.kind == PolicyTargetKind::Application && rule.saved_mode.is_some())
+            || (fields.saved_networks.is_some() && fields.saved_skip_exit.is_none()))
+    {
+        return false;
+    }
     match (rule.target.kind, rule.coverage) {
         (PolicyTargetKind::Application, PolicyCoverage::Active) => rule.effective_mode.is_some(),
         (PolicyTargetKind::Container, PolicyCoverage::Unsupported) => {

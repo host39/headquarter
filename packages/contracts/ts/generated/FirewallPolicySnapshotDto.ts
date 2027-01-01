@@ -3,4 +3,4 @@ import type { FirewallPolicyRevisionsDto } from "./FirewallPolicyRevisionsDto";
 import type { FirewallPolicyRuleDto } from "./FirewallPolicyRuleDto";
 import type { FirewallPolicyWorkloadDto } from "./FirewallPolicyWorkloadDto";
 
-export type FirewallPolicySnapshotDto = { revisions: FirewallPolicyRevisionsDto, policyVersion: number, savedPolicyVersion: number, rules: Array<FirewallPolicyRuleDto>, workloads: Array<FirewallPolicyWorkloadDto>, };
+export type FirewallPolicySnapshotDto = { revisions: FirewallPolicyRevisionsDto, policyVersion: number, savedPolicyVersion: number, withDestinations?: boolean, rules: Array<FirewallPolicyRuleDto>, workloads: Array<FirewallPolicyWorkloadDto>, };
