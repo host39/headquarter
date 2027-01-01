@@ -16,7 +16,8 @@ use crate::domains::apps::{AppRepository, PinEnvelope, PinPreference};
 use crate::domains::commands::{Command, CommandRepository, CommandState};
 use crate::domains::devices::{
     ActivityQuery, Announcement, Audit, Device, DeviceQuery, DeviceRepository, DeviceState,
-    Enrollment, EnrollmentToken, Forget, LogSettings,
+    Enrollment, EnrollmentToken, FirewallGrantChange, FirewallReadGrants, Forget, LogSettings,
+    StoredFirewallGrants,
 };
 use crate::domains::logs::{
     APP_FIELD, Deletion, LogCounts, LogFilter, LogQuery, LogRepository, LogStore, StoredLine,
@@ -97,6 +98,7 @@ impl Clock for FixedClock {
 struct Store {
     tokens: HashMap<TokenId, EnrollmentToken>,
     devices: HashMap<Uuid, Device>,
+    firewall_grants: HashMap<Uuid, FirewallReadGrants>,
     retired: HashSet<KeyHash>,
     audit: Vec<Audit>,
     readings: HashMap<(Uuid, FieldId), Reading>,
@@ -209,7 +211,24 @@ impl Store {
             history: stored.history.clone(),
             ..device.clone()
         };
+        self.write_device(device);
+    }
+
+    fn write_device(&mut self, device: Device) {
+        if self.devices.get(&device.id).is_some_and(|previous| {
+            previous.owner != device.owner
+                || (previous.state == DeviceState::Active && device.state != previous.state)
+        }) {
+            self.clear_firewall_grants(device.id);
+        }
         self.devices.insert(device.id, device);
+    }
+
+    fn clear_firewall_grants(&mut self, device: Uuid) {
+        let grants = self.firewall_grants.entry(device).or_default();
+        grants.revision +=
+            i64::try_from(grants.entries.len()).expect("test grant count fits i64") + 1;
+        grants.entries.clear();
     }
 
     fn forget(&mut self, id: Uuid, forget: &Forget, at: Timestamp) {
@@ -548,13 +567,10 @@ impl DeviceRepository for MemoryDevices {
             return Ok(false);
         }
         let settings = store.devices[&device.id].settings + 1;
-        store.devices.insert(
-            device.id,
-            Device {
-                settings,
-                ..device.clone()
-            },
-        );
+        store.write_device(Device {
+            settings,
+            ..device.clone()
+        });
         store.forget(device.id, forget, device.updated_at);
         store.record(audits);
         Ok(true)
@@ -577,8 +593,10 @@ impl DeviceRepository for MemoryDevices {
             .collect();
         let settings = previous.settings + 1;
         store.devices.remove(&pending.id);
+        store.firewall_grants.remove(&pending.id);
         store.retired.extend(keys);
         store.write(target);
+        store.clear_firewall_grants(target.id);
         if let Some(device) = store.devices.get_mut(&target.id) {
             device.settings = settings;
             device.settings_seen = 0;
@@ -593,6 +611,7 @@ impl DeviceRepository for MemoryDevices {
             return Ok(false);
         }
         store.devices.remove(&device.id);
+        store.firewall_grants.remove(&device.id);
         store
             .commands
             .retain(|_, command| command.device != device.id);
@@ -616,6 +635,77 @@ impl DeviceRepository for MemoryDevices {
         });
         store.audit.push(audit.clone());
         Ok(true)
+    }
+
+    async fn firewall_read_grants(
+        &self,
+        device: Uuid,
+        owner: Uuid,
+        grantee: Option<Uuid>,
+    ) -> DomainResult<Option<StoredFirewallGrants>> {
+        let store = self.store();
+        let Some(device) = store
+            .devices
+            .get(&device)
+            .filter(|device| device.owner == Some(owner))
+        else {
+            return Ok(None);
+        };
+        let mut grants = store
+            .firewall_grants
+            .get(&device.id)
+            .cloned()
+            .unwrap_or_default();
+        grants
+            .entries
+            .retain(|grant| grantee.is_none_or(|id| id == grant.grantee));
+        grants.entries.sort_by_key(|grant| grant.grantee);
+        Ok(Some(StoredFirewallGrants {
+            device_revision: device.revision,
+            grants,
+        }))
+    }
+
+    async fn change_firewall_read_grant(
+        &self,
+        expected: &Device,
+        expected_revision: i64,
+        change: FirewallGrantChange,
+        audit: &Audit,
+    ) -> DomainResult<Option<i64>> {
+        let mut store = self.store();
+        let Some(device) = store.devices.get(&expected.id) else {
+            return Ok(None);
+        };
+        if device.owner.is_none()
+            || device.owner != expected.owner
+            || device.revision != expected.revision
+            || (matches!(change, FirewallGrantChange::Set(_))
+                && (device.state != DeviceState::Active || device.platform != Platform::Linux))
+        {
+            return Ok(None);
+        }
+        let grants = store.firewall_grants.entry(expected.id).or_default();
+        if grants.revision != expected_revision {
+            return Ok(None);
+        }
+        match change {
+            FirewallGrantChange::Set(grant) => {
+                grants.entries.retain(|held| held.grantee != grant.grantee);
+                grants.entries.push(grant);
+            }
+            FirewallGrantChange::Revoke(grantee) => {
+                let count = grants.entries.len();
+                grants.entries.retain(|held| held.grantee != grantee);
+                if grants.entries.len() == count {
+                    return Ok(Some(grants.revision));
+                }
+            }
+        }
+        grants.revision += 1;
+        let revision = grants.revision;
+        store.record(std::slice::from_ref(audit));
+        Ok(Some(revision))
     }
 
     async fn by_key(&self, key: KeyHash) -> DomainResult<Option<Device>> {
@@ -1205,14 +1295,21 @@ pub struct MemoryAccounts(Mutex<HashMap<Uuid, Option<Account>>>);
 impl MemoryAccounts {
     /// The account is at `level` now; `None` disables it.
     pub fn set(&self, id: Uuid, level: Option<Level>) {
-        let account = Account {
-            level,
-            ..Self::administrator(id)
-        };
-        self.0
-            .lock()
-            .expect("accounts lock")
-            .insert(id, Some(account));
+        let mut accounts = self.0.lock().expect("accounts lock");
+        let account = accounts
+            .entry(id)
+            .or_insert_with(|| Some(Self::administrator(id)));
+        account.get_or_insert_with(|| Self::administrator(id)).level = level;
+    }
+
+    pub fn end_access(&self, id: Uuid, at: Timestamp) {
+        let mut accounts = self.0.lock().expect("accounts lock");
+        if let Some(account) = accounts
+            .entry(id)
+            .or_insert_with(|| Some(Self::administrator(id)))
+        {
+            account.access_ended_at = account.access_ended_at.max(Some(at));
+        }
     }
 
     /// The account is deleted.
@@ -1225,6 +1322,7 @@ impl MemoryAccounts {
             id,
             username: format!("account-{id}"),
             level: Some(Level::Administrator),
+            access_ended_at: None,
         }
     }
 }

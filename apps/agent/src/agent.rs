@@ -25,8 +25,8 @@ use headquarter_protocol::limits::{
 };
 use headquarter_protocol::{
     Action, Background, Capabilities, Command, CommandResult, DevicePolicy, FieldId, Keys, Line,
-    Logs, Outcome, Platform, Poll, PollAnswer, Refusal, Report, Results, Rotate, Sample, Settings,
-    State, paths,
+    Logs, Outcome, Platform, Poll, Refusal, Report, Results, Rotate, Sample, Settings, State,
+    paths,
 };
 #[cfg(feature = "update")]
 use headquarter_protocol::{Download, limits::ARTIFACT_BYTES};
@@ -39,6 +39,8 @@ use crate::error::Failure;
 use crate::http::{Connection, Route, encode};
 use crate::identity::Identity;
 use crate::modules::Modules;
+#[cfg(all(target_os = "linux", feature = "palladium"))]
+use crate::modules::palladium::live_activity::ActivityViews;
 use crate::store::{BUFFER, KEY, NEXT_KEY, Saved, Store};
 use crate::system::{end_of, now, platform, random};
 use crate::tls;
@@ -50,6 +52,9 @@ use crate::{VERSION, backoff::Backoff};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Time a poll answer may take beyond its wait.
 const POLL_SLACK: Duration = Duration::from_secs(30);
+/// Room for the integer poll wait to round up and the hub to answer before Activity cleanup.
+#[cfg(all(target_os = "linux", feature = "palladium"))]
+const ACTIVITY_POLL_SLACK: Duration = Duration::from_secs(2);
 /// Raw JSON of one report batch; well inside the hub's body limits even before gzip.
 const BATCH_BYTES: usize = BODY_BYTES - 4 * 1024;
 /// Command ids remembered since start, so a repeated id is ignored.
@@ -94,6 +99,8 @@ impl Default for Timing {
 struct Open {
     http: Connection,
     next: bool,
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    activity: ActivityViews,
 }
 
 /// What one [`Agent::cycle`] learned.
@@ -292,6 +299,10 @@ impl Agent {
                 thread::sleep(pause);
             }
         }
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        {
+            self.connection = None;
+        }
     }
 
     /// One turn of the loop; returns how long to sleep before the next.
@@ -324,7 +335,12 @@ impl Agent {
         let config = tls::client(identity, &self.saved.pins).map_err(io::Error::other)?;
         let http = Connection::open(route(&self.config), config)?;
         tracing::debug!(next, "agent.hub.connected");
-        self.connection = Some(Open { http, next });
+        self.connection = Some(Open {
+            http,
+            next,
+            #[cfg(all(target_os = "linux", feature = "palladium"))]
+            activity: ActivityViews::default(),
+        });
         Ok(())
     }
 
@@ -611,7 +627,17 @@ impl Agent {
             .flatten()
             .min()
             .map(|at| at.saturating_duration_since(now_at));
-        let own = until_report
+        let poll_until = until_report;
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        let until_view = self.connection.as_mut().and_then(|open| {
+            open.activity.expire(now_at);
+            open.activity
+                .next_expiry()
+                .map(|at| at.saturating_duration_since(now_at))
+        });
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        let poll_until = poll_until.into_iter().chain(until_view).min();
+        let own = poll_until
             .map(|until| u32::try_from(until.as_secs() + 1).unwrap_or(u32::MAX))
             .filter(|own| *own < hub_wait);
         let message = Poll {
@@ -620,16 +646,112 @@ impl Agent {
             sent: now(),
         };
         let timeout = Duration::from_secs(u64::from(own.unwrap_or(hub_wait))) + POLL_SLACK;
-        let answer: PollAnswer = self.call(paths::POLL, encode(&message), timeout)?;
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        let timeout = until_view.map_or(timeout, |until| timeout.min(until + ACTIVITY_POLL_SLACK));
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        let (answer, status_offer, policy_offer, activity_offer, preview_offer) = {
+            use headquarter_protocol::{LivePoll, LivePollAnswer};
+
+            let eligible = hub_wait > 0
+                && self.platform == Platform::Linux
+                && self.state == Some(State::Active)
+                && self.next.is_none();
+            let firewall_status = eligible && self.config.palladium_socket.is_some();
+            let firewall_policy = eligible && self.config.palladium_policy_socket.is_some();
+            let firewall_policy_preview =
+                eligible && self.config.palladium_policy_preview_socket.is_some();
+            let firewall_activity = eligible && self.config.palladium_activity_socket.is_some();
+            let message = LivePoll {
+                poll: message,
+                firewall_status,
+                firewall_status_conditional: firewall_status,
+                firewall_policy,
+                firewall_policy_preview,
+                firewall_policy_conditional: firewall_policy,
+                firewall_policy_destinations: firewall_policy,
+                firewall_activity,
+                firewall_activity_repeat: firewall_activity,
+            };
+            let reply: LivePollAnswer =
+                self.call(paths::POLL, encode(&message), timeout)
+                    .map_err(|error| {
+                        if matches!(error, Failure::Answer(_)) {
+                            Failure::Answer("invalid poll reply".to_owned())
+                        } else {
+                            error
+                        }
+                    })?;
+            let one_offer = [
+                reply.firewall_status.is_some(),
+                reply.firewall_policy.is_some(),
+                reply.firewall_activity.is_some(),
+                reply.firewall_policy_preview.is_some(),
+            ]
+            .into_iter()
+            .filter(|present| *present)
+            .count()
+                == 1
+                && (reply.firewall_status_conditional.is_none()
+                    || (firewall_status && reply.firewall_status.is_some()))
+                && (reply.firewall_policy_conditional.is_none()
+                    || (firewall_policy && reply.firewall_policy.is_some()));
+            (
+                reply.answer,
+                reply
+                    .firewall_status
+                    .filter(|_| firewall_status && one_offer)
+                    .map(|read| (read, reply.firewall_status_conditional)),
+                reply
+                    .firewall_policy
+                    .filter(|_| firewall_policy && one_offer)
+                    .map(|read| (read, reply.firewall_policy_conditional)),
+                reply
+                    .firewall_activity
+                    .filter(|_| firewall_activity && one_offer),
+                reply
+                    .firewall_policy_preview
+                    .filter(|_| firewall_policy_preview && one_offer),
+            )
+        };
+        #[cfg(not(all(target_os = "linux", feature = "palladium")))]
+        let answer: headquarter_protocol::PollAnswer =
+            self.call(paths::POLL, encode(&message), timeout)?;
         if self.state != Some(answer.state) {
             tracing::info!(state = ?answer.state, "agent.state.changed");
         }
         self.state = Some(answer.state);
+        self.settings_due = answer.settings != self.saved.settings.version;
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        if let Some(open) = &mut self.connection {
+            if answer.state != State::Active || self.settings_due || answer.rotate {
+                open.activity.clear();
+            } else {
+                open.activity.expire(Instant::now());
+            }
+        }
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        if answer.state == State::Active
+            && !self.settings_due
+            && !answer.rotate
+            && answer.commands.is_empty()
+        {
+            if let Some((offer, condition)) = status_offer {
+                self.send_firewall_status(offer, condition.as_ref());
+            }
+            if let Some((offer, condition)) = policy_offer {
+                self.send_firewall_policy(offer, condition.as_ref());
+            }
+            if let Some(offer) = activity_offer {
+                self.send_firewall_activity(offer);
+            }
+            if let Some(offer) = preview_offer {
+                self.send_firewall_policy_preview(offer);
+            }
+        }
         #[cfg(feature = "update")]
         if answer.state == State::Active {
             self.check_update();
         }
-        self.settings_due = answer.settings != self.saved.settings.version;
         for command in answer.commands.iter().take(POLL_COMMANDS) {
             if let Some(result) = self.command(command) {
                 self.keep(result);
@@ -643,6 +765,212 @@ impl Agent {
             return Ok(until_report.unwrap_or_else(|| self.interval()));
         }
         Ok(Duration::ZERO)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    fn send_firewall_status(
+        &mut self,
+        offer: headquarter_protocol::FirewallRead,
+        condition: Option<&headquarter_protocol::firewall_status::StatusConditional>,
+    ) {
+        use headquarter_protocol::{FirewallStatusReply, FirewallStatusResult as ResultCode};
+
+        use crate::modules::palladium::ReadError;
+        use crate::modules::palladium::status::{StatusRead, read_status};
+
+        if offer.validate().is_err() {
+            return;
+        }
+        let Some(open) = self.connection.as_mut().filter(|open| !open.next) else {
+            return;
+        };
+        let Some(path) = self.config.palladium_socket.as_ref() else {
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_millis(u64::from(offer.budget_ms));
+        let (result, cache_proof) = match read_status(path, condition, deadline) {
+            Ok(StatusRead::Full(status, proof)) => (ResultCode::Available(status), proof),
+            Ok(StatusRead::Unchanged(stamp)) => (ResultCode::Unchanged, Some(stamp)),
+            Err(error) => {
+                let result = match error {
+                    ReadError::ServiceStopped => ResultCode::Stopped,
+                    ReadError::PermissionDenied => ResultCode::Denied,
+                    ReadError::Incompatible => ResultCode::Incompatible,
+                    _ => ResultCode::Unavailable,
+                };
+                (result, None)
+            }
+        };
+        if Instant::now() >= deadline {
+            return;
+        }
+        let (body, gzip) = encode(&FirewallStatusReply {
+            nonce: offer.nonce,
+            result,
+            sent: now(),
+            cache_proof,
+        });
+        let response = open
+            .http
+            .post_before(paths::FIREWALL_STATUS, &body, gzip, deadline, 1024);
+        if !response.is_ok_and(|response| !response.close && response.status == 204) {
+            self.connection = None;
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    fn send_firewall_policy(
+        &mut self,
+        offer: headquarter_protocol::FirewallRead,
+        condition: Option<&headquarter_protocol::firewall_policy::PolicyConditional>,
+    ) {
+        use headquarter_protocol::firewall_policy::{
+            FirewallPolicyReply, FirewallPolicyResult as ResultCode, MAX_POLICY_REPLY_BYTES,
+            PolicyCacheProof,
+        };
+
+        use crate::modules::palladium::policy::{ConditionalSnapshot, read_conditional_policy};
+        use crate::modules::palladium::{PolicySnapshotError, ReadError, read_policy_snapshot};
+
+        if offer.validate().is_err() {
+            return;
+        }
+        let Some(open) = self.connection.as_mut().filter(|open| !open.next) else {
+            return;
+        };
+        let Some(path) = self.config.palladium_policy_socket.as_ref() else {
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_millis(u64::from(offer.budget_ms));
+        let response = match condition {
+            Some(condition) => read_conditional_policy(path, condition, deadline),
+            None => read_policy_snapshot(path, deadline)
+                .map(|snapshot| ConditionalSnapshot::Full(snapshot, None)),
+        };
+        let (result, stamp) = match response {
+            Ok(ConditionalSnapshot::Full(snapshot, stamp)) => {
+                (ResultCode::Available(snapshot), stamp)
+            }
+            Ok(ConditionalSnapshot::Unchanged(stamp)) => (ResultCode::Unchanged, Some(stamp)),
+            Err(error) => {
+                let result = match error {
+                    PolicySnapshotError::Changed => ResultCode::Changed,
+                    PolicySnapshotError::Read(ReadError::ServiceStopped) => ResultCode::Stopped,
+                    PolicySnapshotError::Read(ReadError::PermissionDenied) => ResultCode::Denied,
+                    PolicySnapshotError::Read(ReadError::Incompatible) => ResultCode::Incompatible,
+                    PolicySnapshotError::Read(ReadError::Oversized) => ResultCode::Oversized,
+                    _ => ResultCode::Unavailable,
+                };
+                (result, None)
+            }
+        };
+        let mut reply = FirewallPolicyReply {
+            nonce: offer.nonce,
+            result,
+            sent: now(),
+            proof: stamp.map(|stamp| PolicyCacheProof {
+                version: PolicyCacheProof::VERSION,
+                stamp,
+            }),
+        };
+        let mut body = serde_json::to_vec(&reply).expect("typed policy reply");
+        if body.len() > MAX_POLICY_REPLY_BYTES
+            && matches!(reply.result, ResultCode::Available(_))
+            && reply.proof.take().is_some()
+        {
+            body = serde_json::to_vec(&reply).expect("typed policy reply without proof");
+        }
+        if body.len() > MAX_POLICY_REPLY_BYTES {
+            reply.result = ResultCode::Oversized;
+            reply.proof = None;
+            body = serde_json::to_vec(&reply).expect("typed policy reply");
+        }
+        if Instant::now() >= deadline {
+            return;
+        }
+        let response = open
+            .http
+            .post_before(paths::FIREWALL_POLICY, &body, false, deadline, 1024);
+        if !response.is_ok_and(|response| !response.close && response.status == 204) {
+            self.connection = None;
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    fn send_firewall_policy_preview(
+        &mut self,
+        offer: headquarter_protocol::firewall_management::PolicyPreviewOffer,
+    ) {
+        use headquarter_protocol::firewall_management::{
+            PolicyPreviewOutcome as Outcome, PolicyPreviewReply,
+        };
+
+        use crate::modules::palladium::{ReadError, management::preview_rule};
+
+        if offer.read.validate().is_err() {
+            return;
+        }
+        let Some(open) = self.connection.as_mut().filter(|open| !open.next) else {
+            return;
+        };
+        let Some(path) = self.config.palladium_policy_preview_socket.as_deref() else {
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_millis(u64::from(offer.read.budget_ms));
+        let result = match preview_rule(path, &offer.preview, deadline) {
+            Ok(result) => Outcome::Available(result),
+            Err(error) => match error {
+                ReadError::InvalidRequest => Outcome::Invalid,
+                ReadError::StaleRevision => Outcome::StaleRevision,
+                ReadError::StaleTarget => Outcome::StaleTarget,
+                ReadError::PermissionDenied => Outcome::Denied,
+                ReadError::ServiceStopped => Outcome::Stopped,
+                ReadError::Incompatible | ReadError::Oversized => Outcome::Incompatible,
+                ReadError::Unsupported => Outcome::Unsupported,
+                _ => Outcome::Unavailable,
+            },
+        };
+        if Instant::now() >= deadline {
+            return;
+        }
+        let (body, gzip) = encode(&PolicyPreviewReply {
+            nonce: offer.read.nonce,
+            sent: now(),
+            result,
+        });
+        let response = open.http.post_before(
+            paths::FIREWALL_POLICY_PREVIEW_REPLY,
+            &body,
+            gzip,
+            deadline,
+            1024,
+        );
+        if !response.is_ok_and(|response| !response.close && response.status == 204) {
+            self.connection = None;
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    fn send_firewall_activity(
+        &mut self,
+        offer: headquarter_protocol::firewall_activity::FirewallActivityOffer,
+    ) {
+        let Some(open) = self.connection.as_mut().filter(|open| !open.next) else {
+            return;
+        };
+        let Some(path) = self.config.palladium_activity_socket.as_deref() else {
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_millis(u64::from(offer.read.budget_ms));
+        let Some(body) = open.activity.callback(path, &offer, deadline) else {
+            return;
+        };
+        let response =
+            open.http
+                .post_before(paths::FIREWALL_ACTIVITY_REPLY, &body, false, deadline, 1024);
+        if !response.is_ok_and(|response| !response.close && response.status == 204) {
+            self.connection = None;
+        }
     }
 
     /// Generates the next key (unless one waits from an earlier attempt), tells the hub its hash

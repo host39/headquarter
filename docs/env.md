@@ -59,6 +59,32 @@ Device logs (#36) are off unless `VICTORIALOGS_URL` names a VictoriaLogs server;
 | --- | --- | --- | --- |
 | `APPS_FILE` | No | none (no apps) | The apps file, such as `/etc/headquarter/apps.yaml`; reloaded when it changes ([apps.md](./apps.md)) |
 
+## Palladium
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `PALLADIUM_ENABLED` | No | `false` | Show the Palladium integration for authorized administrators on enrolled Linux devices |
+| `PALLADIUM_URLS` | No | none | A JSON object mapping stable Headquarter device UUIDs to optional browser URLs |
+
+Set these on the API. Use the device ID from the device page URL and include the independent
+Palladium deployment's path. For example, configure one host as follows.
+
+```dotenv
+PALLADIUM_ENABLED=true
+PALLADIUM_URLS='{"01900000-0000-7000-8000-000000000001":"https://firewall.example.com/palladium/"}'
+```
+
+For multiple hosts, replace the single-host map with one entry per device.
+
+```dotenv
+PALLADIUM_URLS='{"01900000-0000-7000-8000-000000000001":"https://firewall.example.com/palladium/","01900000-0000-7000-8000-000000000002":"https://second.example.com/firewall/"}'
+```
+
+Each link must be an absolute HTTP or HTTPS URL with a host and without credentials, a query,
+or a fragment. A missing or invalid entry hides the optional link. Device firewall reads still
+use the enrolled Agent when separately authorized and supported. Headquarter opens the configured
+address only on click, and Palladium handles its own sign-in.
+
 ## Alerts
 
 The built-in rules run without any of these; alerts then show in the portal only ([alerts.md](./alerts.md)).
@@ -71,6 +97,108 @@ The built-in rules run without any of these; alerts then show in the portal only
 | `ALERTS_SMTP_URL` | No | none (no email) | `smtps://user:password@host:465`, or `smtp://user:password@host:587?tls=required` for STARTTLS. Escape special characters in the password (`@` is `%40`) |
 | `ALERTS_SMTP_FROM` | With the SMTP URL | none | The sender, `Headquarter <hq@example.com>` |
 | `ALERTS_EMAIL_TO` | With the SMTP URL | none | Comma-separated recipients |
+
+## Firewall Read Cache
+
+The Hub caches live firewall reads in process memory by default. In Valkey mode, the
+worker that owns the enrolled Agent connection can cache Status, redacted Policy, and a
+complete first page of redacted Activity. The Hub checks the isolated cache service before
+reading or writing and checks it again before returning confirmed data. Every reuse
+also requires live Agent proof and the requester's current authorization.
+
+Status and Policy misses request a full snapshot from the Agent. A missed Activity
+repeat before dispatch leaves the current receipt available to continue or close the view.
+An Activity repeat that fails verification after dispatch needs a fresh view. Reads that
+include destinations bypass Valkey. A same-host forwarder can reuse the owner's cache
+for Status, redacted Policy and redacted Activity through the private socket below.
+
+The optional `firewall-cache` job at `/api/v1/jobs` reports the service check without the
+connection URL or its credentials. A missing or invalid URL, connection failure, or unsafe
+server configuration marks the job failed.
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `FIREWALL_CACHE_BACKEND` | No | `memory` | Set to `memory` or `valkey`. An unknown value is a configuration error |
+| `FIREWALL_VALKEY_URL` | For Valkey caching | none | Use `redis://headquarter:<password>@host:6379/0` on a dedicated private network. The port and database `0` path are optional. Percent-encode reserved characters in the password |
+
+The [Valkey Compose override](../deploy/firewall-cache.compose.yaml) runs the dedicated
+service on an isolated network with the Hub.
+
+Supply the following paths when using the override. Keep the files outside the repository
+and any backup. Set file permissions so the Docker daemon can mount them and the service
+user (UID/GID `10001:10001` inside the container) can read them.
+
+| Compose variable | File contents |
+| --- | --- |
+| `FIREWALL_VALKEY_PASSWORD_FILE` | One high-entropy password on a single line |
+| `FIREWALL_VALKEY_ACL_FILE` | Valkey ACL rules matching the password |
+
+Generate a dedicated password, for example with `openssl rand -hex 32`. Substitute the
+SHA-256 digest of the password bytes without the terminating newline in the ACL rule.
+Keep the `#` before the digest.
+
+```text
+user default off resetpass resetkeys resetchannels -@all
+user headquarter on #<password-sha256> ~hq:firewall:* resetchannels -@all +config|get +info +get +psetex +unlink +ping
+```
+
+From `deploy/`, add `FIREWALL_CACHE_BACKEND=valkey` and the connection URL to the API's
+`.env` using the same password as the service. Keep the URL out of shared copies of the
+environment file. Apply the override to start the service and attach the API to its network.
+
+```sh
+docker compose -f compose.yaml -f firewall-cache.compose.yaml up -d api firewall-cache
+```
+
+The service is reachable at `firewall-cache:6379` on the private cache network. Its mounted
+configuration is read-only and its data directory is a tmpfs with no persistent volume.
+Keep the instance dedicated, disable host swap for this workload where required, and keep
+administrative commands outside the application's ACL. The admission check verifies current
+persistence, replication, memory, and logging settings. It cannot certify the server's
+history or prevent privileged host changes. Use `sh scripts/firewall-cache-smoke.sh` from
+the repository root to exercise the profile with a disposable Valkey instance.
+
+### Same-Host Firewall Read Workers
+
+The default `standalone` role serves the portal and enrolled Agents in one process. On Linux,
+the `owner` role adds a private Unix socket for Status, redacted Policy and redacted
+Activity. It uses the same Hub authorization and enrolled Agent connection as the
+owner's main listener. A `forwarder` serves only those read routes and health checks. It runs with the same database and RSAuth
+configuration, a distinct HTTP bind address or port, and its own writable data directory.
+Leave `DEVICE_KEY_FILE` unset for the worker's separate default, or set it to a path
+distinct from the owner's key. The forwarder runs without an Agent listener, schema
+migration, apps file loading or periodic upkeep jobs.
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `FIREWALL_WORKER_ROLE` | No | `standalone` | On Linux, set to `owner` or `forwarder` to enable same-host firewall reads |
+| `FIREWALL_WORKER_SOCKET` | With owner or forwarder | none | Use the same absolute Unix socket pathname on both processes |
+
+Run both processes under the same dedicated service UID. Place the socket in an existing
+mode `0700` directory owned by that UID. All ancestors must be owned by root or the
+service UID, without symlinks or group or world write access. Both peers authenticate
+the other process using the kernel's Unix socket credentials. The owner removes its socket
+on graceful shutdown. After an abrupt termination, remove a stale socket file only after
+confirming the old listener is stopped.
+
+The forwarder accepts Status, redacted Policy and redacted Activity POST requests under
+`/api/v1/devices/{deviceId}/firewall/`. Status and Policy can use `?refresh=true`.
+With `PALLADIUM_ENABLED=true` on both workers, redacted Policy accepts
+`containerBindings=true` to verify a container for the current session. Activity
+accepts its usual JSON body, including the selected container binding and one-use
+receipts. The owner checks that an Activity receipt belongs to a redacted view
+before dispatch to the Agent.
+
+Keep destination-bearing requests, rule previews, device detail, Agent traffic, sign-out,
+device changes, and all other
+browser routes on the owner. If the proxy cannot distinguish Policy queries or Activity
+projections and their continuations, route all requests for that operation to the owner.
+
+The forwarder checks authorization before sending the request. The owner revalidates the
+same session and applicable grant and releases data only after fresh enrolled Agent confirmation.
+The forwarder discards a reply if its grant expires in transit. If the worker loses the
+owner's reply while continuing an Activity view, the client receives `cursor_reset` and can
+open a fresh view. The forwarder keeps no cache and does not retry.
 
 ## Migrate and Seed Binaries
 

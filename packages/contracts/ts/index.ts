@@ -39,6 +39,7 @@ import type { DeviceDetailsDto } from "@contracts/generated/DeviceDetailsDto";
 import type { DeviceDto } from "@contracts/generated/DeviceDto";
 import type { DeviceLogStorageDto } from "@contracts/generated/DeviceLogStorageDto";
 import type { DeviceLogsDto } from "@contracts/generated/DeviceLogsDto";
+import type { DevicePalladiumDto } from "@contracts/generated/DevicePalladiumDto";
 import type { DevicePlatform } from "@contracts/generated/DevicePlatform";
 import type { DeviceState } from "@contracts/generated/DeviceState";
 import type { EnrollmentTokenDto } from "@contracts/generated/EnrollmentTokenDto";
@@ -46,6 +47,11 @@ import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 import type { FieldCategory } from "@contracts/generated/FieldCategory";
 import type { FieldClass } from "@contracts/generated/FieldClass";
 import type { FieldStatus } from "@contracts/generated/FieldStatus";
+import type { FirewallPolicyDto } from "@contracts/generated/FirewallPolicyDto";
+import type { FirewallReadGrantDto } from "@contracts/generated/FirewallReadGrantDto";
+import type { FirewallReadGrantsDto } from "@contracts/generated/FirewallReadGrantsDto";
+import type { FirewallReadScopeDto } from "@contracts/generated/FirewallReadScopeDto";
+import type { FirewallStatusDto } from "@contracts/generated/FirewallStatusDto";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
 import type { HistoryChoice } from "@contracts/generated/HistoryChoice";
 import type { HistoryPointDto } from "@contracts/generated/HistoryPointDto";
@@ -65,6 +71,7 @@ import type { ReleaseArtifactDto } from "@contracts/generated/ReleaseArtifactDto
 import type { ReleaseDto } from "@contracts/generated/ReleaseDto";
 import type { ReleasePackage } from "@contracts/generated/ReleasePackage";
 import type { SaveAppPinPreference } from "@contracts/generated/SaveAppPinPreference";
+import type { SetFirewallReadGrantRequest } from "@contracts/generated/SetFirewallReadGrantRequest";
 import type { SharingCapabilityDto } from "@contracts/generated/SharingCapabilityDto";
 import type { SharingDto } from "@contracts/generated/SharingDto";
 import type { SharingFieldChange } from "@contracts/generated/SharingFieldChange";
@@ -126,6 +133,12 @@ export type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 export type { FieldCategory } from "@contracts/generated/FieldCategory";
 export type { FieldClass } from "@contracts/generated/FieldClass";
 export type { FieldStatus } from "@contracts/generated/FieldStatus";
+export type { FirewallPolicyDto } from "@contracts/generated/FirewallPolicyDto";
+export type { FirewallReadGrantDto } from "@contracts/generated/FirewallReadGrantDto";
+export type { FirewallReadGrantsDto } from "@contracts/generated/FirewallReadGrantsDto";
+export type { FirewallReadScopeDto } from "@contracts/generated/FirewallReadScopeDto";
+export type { FirewallStatusDetailsDto } from "@contracts/generated/FirewallStatusDetailsDto";
+export type { FirewallStatusDto } from "@contracts/generated/FirewallStatusDto";
 export type { HealthResponse } from "@contracts/generated/HealthResponse";
 export type { HistoryChoice } from "@contracts/generated/HistoryChoice";
 export type { HistoryPointDto } from "@contracts/generated/HistoryPointDto";
@@ -146,6 +159,7 @@ export type { ReleaseArtifactDto } from "@contracts/generated/ReleaseArtifactDto
 export type { ReleaseDto } from "@contracts/generated/ReleaseDto";
 export type { ReleasePackage } from "@contracts/generated/ReleasePackage";
 export type { SaveAppPinPreference } from "@contracts/generated/SaveAppPinPreference";
+export type { SetFirewallReadGrantRequest } from "@contracts/generated/SetFirewallReadGrantRequest";
 export type { SharingCapabilityDto } from "@contracts/generated/SharingCapabilityDto";
 export type { SharingDto } from "@contracts/generated/SharingDto";
 export type { SharingFieldChange } from "@contracts/generated/SharingFieldChange";
@@ -263,6 +277,13 @@ export const deviceDetailsSchema = z.object({
   background: backgroundSchema.nullable(),
 }) satisfies z.ZodType<DeviceDetailsDto>;
 
+const devicePalladiumSchema = z.object({
+  browserUrl: z.string().nullable(),
+  policy: z.boolean(),
+  policyDestinations: z.boolean(),
+  activity: z.boolean(),
+}) satisfies z.ZodType<DevicePalladiumDto>;
+
 export const deviceSchema = z.object({
   id: z.uuid(),
   name: z.string(),
@@ -278,7 +299,135 @@ export const deviceSchema = z.object({
   approvedAt: z.iso.datetime({ offset: true }).nullable(),
   archivedAt: z.iso.datetime({ offset: true }).nullable(),
   details: deviceDetailsSchema.nullable(),
+  palladium: devicePalladiumSchema.optional(),
+  firewallPreview: z.boolean().optional(),
 }) satisfies z.ZodType<DeviceDto>;
+
+export const firewallStatusSchema = z.discriminatedUnion("state", [
+  z.object({
+    state: z.literal("available"),
+    status: z.object({
+      on: z.boolean(),
+      enforcing: z.boolean(),
+      statusRevision: z.string(),
+    }),
+  }),
+  z.object({ state: z.literal("stopped") }),
+  z.object({ state: z.literal("denied") }),
+  z.object({ state: z.literal("incompatible") }),
+  z.object({ state: z.literal("unavailable") }),
+  z.object({ state: z.literal("timedOut") }),
+  z.object({ state: z.literal("offline") }),
+  z.object({ state: z.literal("unsupportedAgent") }),
+]) satisfies z.ZodType<FirewallStatusDto>;
+
+const firewallTargetSchema = z.object({
+  kind: z.enum(["application", "container"]),
+  id: z.string(),
+});
+const firewallModeSchema = z.enum(["allow", "block", "limit", "except"]);
+const firewallCoverageSchema = z.enum(["active", "inactive", "unsupported", "offline"]);
+const firewallCoverageReasonSchema = z.enum([
+  "firstPacketUnverified",
+  "containerStopped",
+  "runtimeOffline",
+  "missingContainer",
+  "repairBinding",
+  "unbound",
+]);
+
+export const firewallPolicySchema = z.discriminatedUnion("state", [
+  z.object({
+    state: z.literal("available"),
+    policy: z.object({
+      revisions: z.object({
+        rulesRevision: z.string(),
+        statusRevision: z.string(),
+        inventoryRevision: z.string().nullable(),
+      }),
+      policyVersion: z.number().int(),
+      savedPolicyVersion: z.number().int(),
+      withDestinations: z.boolean().optional(),
+      rules: z.array(
+        z.object({
+          target: firewallTargetSchema,
+          savedMode: firewallModeSchema.nullable(),
+          effectiveMode: firewallModeSchema.nullable(),
+          coverage: firewallCoverageSchema,
+          pending: z.boolean(),
+          reason: firewallCoverageReasonSchema.optional(),
+          destinations: z
+            .object({
+              savedSites: z.array(z.string()).nullable(),
+              effectiveSites: z.array(z.string()).nullable(),
+              savedNetworks: z.object({ wifi: z.boolean(), mobile: z.boolean() }).nullable(),
+              savedSkipExit: z.boolean().nullable(),
+            })
+            .optional(),
+        })
+      ),
+      imageRules: z
+        .array(
+          z.object({
+            repository: z.string(),
+            savedMode: firewallModeSchema.nullable(),
+            pending: z.boolean(),
+            savedSites: z.array(z.string()).optional(),
+          })
+        )
+        .optional(),
+      workloads: z.array(
+        z.object({
+          target: firewallTargetSchema,
+          displayName: z.string(),
+          runtime: z.enum(["docker", "podman"]).nullable(),
+          instance: z.string().nullable(),
+          ownerUid: z.number().int().nonnegative().nullable(),
+          incarnation: z.string().nullable(),
+          coverage: firewallCoverageSchema.nullable(),
+          reason: firewallCoverageReasonSchema.nullable(),
+        })
+      ),
+    }),
+  }),
+  z.object({ state: z.literal("changed") }),
+  z.object({ state: z.literal("stopped") }),
+  z.object({ state: z.literal("denied") }),
+  z.object({ state: z.literal("incompatible") }),
+  z.object({ state: z.literal("oversized") }),
+  z.object({ state: z.literal("unavailable") }),
+  z.object({ state: z.literal("timedOut") }),
+  z.object({ state: z.literal("offline") }),
+  z.object({ state: z.literal("unsupportedAgent") }),
+]) satisfies z.ZodType<FirewallPolicyDto>;
+
+export const firewallGrantRevisionSchema = z.string().regex(/^[0-9]+$/);
+
+export const firewallReadScopeSchema = z.strictObject({
+  policy: z.boolean(),
+  activity: z.boolean(),
+  destinations: z.boolean(),
+  policyDestinations: z.boolean().default(false),
+  management: z.boolean().default(false),
+}) satisfies z.ZodType<FirewallReadScopeDto>;
+
+export const firewallReadGrantSchema = z.object({
+  accountId: z.uuid(),
+  scope: firewallReadScopeSchema,
+  issuedAt: z.iso.datetime({ offset: true }),
+  expiresAt: z.iso.datetime({ offset: true }).nullable(),
+}) satisfies z.ZodType<FirewallReadGrantDto>;
+
+export const firewallReadGrantsSchema = z.object({
+  revision: firewallGrantRevisionSchema,
+  grants: z.array(firewallReadGrantSchema),
+}) satisfies z.ZodType<FirewallReadGrantsDto>;
+
+export const setFirewallReadGrantRequestSchema = z.strictObject({
+  revision: firewallGrantRevisionSchema,
+  scope: firewallReadScopeSchema,
+  expiresAt: z.iso.datetime({ offset: true }).nullable(),
+}) satisfies z.ZodType<SetFirewallReadGrantRequest>;
 
 export const hubKeySchema = z.object({
   pin: z.string(),

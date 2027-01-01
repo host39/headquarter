@@ -9,15 +9,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use headquarter_api::AppConfig;
 use headquarter_api::helpers::bootstrap::{self, Accounts, ApiContext, purge};
 use headquarter_api::helpers::listener::{self, DeviceLimits};
 use headquarter_api::helpers::serve::{Limits, serve as serve_app};
-use headquarter_api::helpers::{alerts, apps};
+use headquarter_api::helpers::{alerts, apps, firewall_cache, firewall_worker};
+use headquarter_api::{AppConfig, FirewallCacheConfig, FirewallWorker};
 use headquarter_core::BoxError;
 use headquarter_database::Env;
 use headquarter_database::operations::{migrate, restored};
 use headquarter_logger::Output;
+use rsauth::RsAuth;
 use rustls::ServerConfig;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -222,6 +223,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         config,
         app,
         device_app,
+        polls,
         tls,
         db,
         auth,
@@ -235,7 +237,6 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         jobs: runs,
     } = context;
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
-    let agents = agents(&config, tls, device_app).await?;
     tracing::info!(
         host = config.host,
         port = config.port,
@@ -243,10 +244,29 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         "api.server.listening"
     );
 
+    if config.firewall_worker.is_forwarder() {
+        let served = serve_app(listener, app, Limits::default(), shutdown()).await;
+        close_pools(&auth, &db).await;
+        return served.map_err(Into::into);
+    }
+
+    let agents = agents(&config, tls, device_app, polls.firewall.clone()).await?;
+    let owner = match &config.firewall_worker {
+        FirewallWorker::Owner(socket) => {
+            Some(firewall_worker::start_owner(socket, app.clone()).await?)
+        }
+        _ => None,
+    };
     let cleanup = tokio::spawn(purge(auth.clone(), devices, runs.clone()));
     let jobs = tokio::spawn(bootstrap::telemetry(telemetry, runs.clone()));
     let expiry = tokio::spawn(bootstrap::commands(commands, runs.clone()));
     let storage = tokio::spawn(bootstrap::logs(logs, catalog.clone(), runs.clone()));
+    let valkey_probe = match config.firewall_cache {
+        FirewallCacheConfig::Memory => None,
+        FirewallCacheConfig::Valkey(endpoint) => {
+            Some(tokio::spawn(firewall_cache::watch(endpoint, runs.clone())))
+        }
+    };
     let alerting = tokio::spawn(alerts::watch(watched, config.alerts.file.clone(), runs));
     let health = tokio::spawn(apps::check(catalog.clone()));
     let watcher = apps_file.map(|(path, seen)| tokio::spawn(apps::watch(catalog, path, seen)));
@@ -257,19 +277,29 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     storage.abort();
     alerting.abort();
     health.abort();
+    if let Some(probe) = valkey_probe {
+        probe.abort();
+    }
     if let Some(watcher) = watcher {
         watcher.abort();
     }
     agents.abort();
+    if let Some(owner) = owner {
+        owner.abort();
+        let _ = owner.await;
+    }
     served?;
+    close_pools(&auth, &db).await;
+    Ok(())
+}
 
+async fn close_pools(auth: &RsAuth, db: &headquarter_database::DbPool) {
     // Closing waits for every connection in use, and a dropped request may still hold one.
     let (_, pool) = tokio::join!(auth.drain(CLOSE), tokio::time::timeout(CLOSE, db.close()));
     if pool.is_err() {
         tracing::warn!("api.server.pool.busy");
     }
     tracing::info!("api.server.stopped");
-    Ok(())
 }
 
 /// Binds the device listener and serves it in the background. Agents hold long polls, so it
@@ -278,6 +308,7 @@ async fn agents(
     config: &AppConfig,
     tls: Arc<ServerConfig>,
     app: Router,
+    firewall: Arc<headquarter_api::helpers::firewall_reads::FirewallReads>,
 ) -> Result<JoinHandle<()>, BoxError> {
     let socket = TcpListener::bind((config.device_host.as_str(), config.device_port)).await?;
     tracing::info!(
@@ -292,6 +323,7 @@ async fn agents(
         networks,
         DeviceLimits::default(),
         app,
+        firewall,
     )))
 }
 

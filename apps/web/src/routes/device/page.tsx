@@ -8,6 +8,7 @@ import { Card, Fact } from "@web/components/Card/Card";
 import { Approval } from "@web/components/Device/Approval";
 import { DeviceIcon } from "@web/components/Device/DeviceIcon";
 import { DeviceMenu } from "@web/components/Device/DeviceMenu";
+import { FirewallSummary, FirewallTab } from "@web/components/Device/FirewallTab";
 import {
   ContainersTab,
   HistoryTab,
@@ -38,7 +39,11 @@ import type { FC, ReactNode } from "react";
 import { LuLock, LuShield, LuSquareTerminal } from "react-icons/lu";
 import { NavLink, useParams } from "react-router-dom";
 
-type TabProps = { device: DeviceDto; report: TelemetryDto | undefined };
+type TabProps = {
+  device: DeviceDto;
+  report: TelemetryDto | undefined;
+  canPreviewFirewall?: boolean;
+};
 type Tab = { key: string; name: string; Content: FC<TabProps> };
 
 const DeviceActivity: FC<TabProps> = ({ device }) => (
@@ -91,6 +96,8 @@ const HISTORY: Tab = { key: "history", name: "History", Content: HistoryTab };
 const LOGS: Tab = { key: "logs", name: "Logs", Content: LogsTab };
 const PERMISSIONS: Tab = { key: "permissions", name: "Permissions", Content: PermissionsTab };
 const ACTIVITY: Tab = { key: "activity", name: "Activity", Content: DeviceActivity };
+
+const LINUX_FIREWALL: Tab = { key: "firewall", name: "Firewall", Content: FirewallTab };
 
 const TABS: Record<DeviceDto["platform"], Tab[]> = {
   linux: [
@@ -236,9 +243,9 @@ const WaitingChanges: FC<{ device: DeviceDto }> = ({ device }) => {
   ));
 };
 
-type DeviceScreenProps = { device: DeviceDto; tab: Tab; tabs: Tab[] };
+type DeviceScreenProps = { device: DeviceDto; tab: Tab; tabs: Tab[]; canPreviewFirewall: boolean };
 
-const DeviceScreen: FC<DeviceScreenProps> = ({ device, tab, tabs }) => {
+const DeviceScreen: FC<DeviceScreenProps> = ({ device, tab, tabs, canPreviewFirewall }) => {
   const user = useUser();
   const administrator = isAdministrator(user);
   const reads = useReads();
@@ -271,7 +278,8 @@ const DeviceScreen: FC<DeviceScreenProps> = ({ device, tab, tabs }) => {
         <>
           {(administrator || device.ownerId === user.id) && <WaitingChanges device={device} />}
           <TabBar device={device} tabs={tabs} />
-          <tab.Content device={device} report={report} />
+          {tab.key === "" && tabs.includes(LINUX_FIREWALL) && <FirewallSummary device={device} />}
+          <tab.Content device={device} report={report} canPreviewFirewall={canPreviewFirewall} />
         </>
       ) : (
         <DeviceFacts device={device} />
@@ -282,20 +290,34 @@ const DeviceScreen: FC<DeviceScreenProps> = ({ device, tab, tabs }) => {
 
 const DevicePage: FC = () => {
   const { id = "", tab = "" } = useParams();
+  const administrator = isAdministrator(useUser());
   const query = useFetch((signal) => fetchDevice(id, signal), {
     key: [id],
     topic: "devices",
     pollMs: REFRESH_MS,
   });
   useRowKeys();
-  const device = query.data;
+  // Other details may remain visible during a failed refresh. Drop the scoped integration.
+  const device =
+    query.isError && query.data?.palladium ? { ...query.data, palladium: undefined } : query.data;
   const tabs = device ? TABS[device.platform] : [];
-  const current = tabs.find(({ key }) => key === tab);
+  const visibleTabs =
+    device?.platform === "linux" && administrator && device.palladium
+      ? [...tabs, LINUX_FIREWALL]
+      : tabs;
+  const current = visibleTabs.find(({ key }) => key === tab);
   const missing = query.error instanceof ApiError && query.error.status === 404;
   if (missing || (device && !current)) return <NotFoundPage />;
   return (
     <Loaded of={query}>
-      {device && current && <DeviceScreen device={device} tab={current} tabs={tabs} />}
+      {device && current && (
+        <DeviceScreen
+          device={device}
+          tab={current}
+          tabs={visibleTabs}
+          canPreviewFirewall={!query.isError}
+        />
+      )}
     </Loaded>
   );
 };

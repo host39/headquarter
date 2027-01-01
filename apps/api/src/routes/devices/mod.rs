@@ -3,34 +3,47 @@
 //! | Route | Level |
 //! | --- | --- |
 //! | `GET /api/v1/devices`, `GET /api/v1/devices/{deviceId}` | User (own devices; managers and administrators see all) |
+//! | `/api/v1/devices/{deviceId}/firewall/grants` and grant items | Interactive device owner |
 //! | Everything else | Administrator |
 //!
 //! The agent's calls arrive on the device listener ([`crate::routes::agent`]), never here. A
 //! change an agent must learn about wakes its held poll.
 
+mod firewall;
+mod firewall_grants;
 mod serializer;
+
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL};
+use axum::http::{HeaderMap, StatusCode};
 use headquarter_contracts::{
     CreateEnrollmentTokenRequest, CreatedEnrollmentTokenDto, DetailsResponse, DeviceDto,
-    EnrollmentTokenDto, ErrorResponse, ListResponse, UpdateDeviceRequest,
+    DevicePalladiumDto, EnrollmentTokenDto, ErrorResponse, FirewallStatusDetailsDto,
+    FirewallStatusDto, ListResponse, UpdateDeviceRequest,
 };
 use headquarter_core::{
-    Caller, DEFAULT_PAGE_SIZE, Device, DeviceUpdate, DomainError, Level, NewToken,
-    PaginationOptions,
+    Caller, DEFAULT_PAGE_SIZE, Device, DeviceState, DeviceUpdate, DomainError, FirewallReadKind,
+    Level, NewToken, PaginationOptions,
 };
 use headquarter_middleware::{
-    HttpError, Identity, JsonBody, PathParams, QueryParams, RsAuth, guard,
+    HttpError, Identity, JsonBody, PathParams, QueryParams, RsAuth, Session, guard,
 };
+use headquarter_protocol::{FirewallRead, FirewallStatusResult};
 use serde::Deserialize;
+use tokio::time::Instant;
 use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use crate::config::AppState;
+use crate::config::{AppState, FirewallWorker};
+use crate::helpers::firewall_management;
+use crate::helpers::firewall_reads::{DeviceStamp, LiveDelivery, ReadUnavailable};
+use crate::helpers::firewall_worker;
+use crate::routes::devices::firewall::ReadRefresh;
 use crate::routes::devices::serializer::{expiry, id, to_platform};
 
 /// The largest page a list returns.
@@ -40,6 +53,11 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
     let signed_in = OpenApiRouter::new()
         .routes(routes!(list_devices))
         .routes(routes!(get_device))
+        .routes(routes!(firewall_grants::list_firewall_grants))
+        .routes(routes!(
+            firewall_grants::set_firewall_grant,
+            firewall_grants::revoke_firewall_grant
+        ))
         .layer(guard(auth, Level::User));
     let administrators = OpenApiRouter::new()
         .routes(routes!(create_token, list_tokens))
@@ -50,10 +68,28 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .routes(routes!(revoke_device))
         .routes(routes!(rotate_device_key))
         .layer(guard(auth, Level::Administrator));
-    signed_in.merge(administrators)
+    signed_in
+        .merge(administrators)
+        .merge(firewall_worker_routes(auth))
+}
+
+pub(crate) fn firewall_worker_routes(auth: &RsAuth) -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(firewall_status))
+        .routes(routes!(firewall::policy))
+        .routes(routes!(firewall::preview))
+        .routes(routes!(firewall::activity))
+        .layer(guard(auth, Level::Administrator))
 }
 
 type DeviceResponse = Result<Json<DetailsResponse<DeviceDto>>, HttpError>;
+type LiveDeviceResponse = Result<
+    (
+        [(axum::http::HeaderName, &'static str); 1],
+        Json<DetailsResponse<DeviceDto>>,
+    ),
+    HttpError,
+>;
 
 #[utoipa::path(
     post,
@@ -203,10 +239,209 @@ pub async fn list_devices(
 pub async fn get_device(
     State(state): State<AppState>,
     Identity(caller): Identity,
+    session: Result<Session, HttpError>,
     PathParams(device_id): PathParams<String>,
-) -> DeviceResponse {
+) -> LiveDeviceResponse {
     let device = state.devices.get(&caller, parse(&device_id)?).await?;
-    respond(&state, device, &caller).await
+    let palladium = match &session {
+        Ok(session) => palladium_for(&state, &device, &caller, session).await,
+        Err(_) => None,
+    };
+    let id = device.id;
+    let owner = device.owner;
+    let revision = device.revision;
+    let eligible = DeviceStamp::eligible(&device).is_some();
+    let Json(mut response) = respond(&state, device, &caller).await?;
+    if response.data.online
+        && eligible
+        && palladium.as_ref().is_some_and(|access| access.policy)
+        && let Ok(session) = session
+        && firewall_management::authorize(&state.devices, &state.auth, &session, &caller, id)
+            .await
+            .is_ok_and(|binding| {
+                binding.authority.device_revision == revision
+                    && Some(binding.authority.owner) == owner
+            })
+    {
+        response.data.firewall_preview = Some(true);
+    }
+    response.data.palladium = palladium;
+    Ok(([(CACHE_CONTROL, "no-store")], Json(response)))
+}
+
+async fn palladium_for(
+    state: &AppState,
+    device: &Device,
+    caller: &Caller,
+    session: &Session,
+) -> Option<DevicePalladiumDto> {
+    let settings = &state.config.palladium;
+    if !settings.enabled
+        || device.platform != headquarter_protocol::Platform::Linux
+        || device.state != DeviceState::Active
+        || device.archived_at.is_some()
+        || !caller.reaches(Level::Administrator)
+    {
+        return None;
+    }
+    let binding = session.binding(&state.auth).await.ok()?;
+    if &binding.0 != caller {
+        return None;
+    }
+    let (policy, activity) = tokio::join!(
+        state
+            .devices
+            .authorize_firewall_read(caller, device.id, FirewallReadKind::Policy),
+        state
+            .devices
+            .authorize_firewall_read(caller, device.id, FirewallReadKind::Activity),
+    );
+    let policy_destinations = policy
+        .as_ref()
+        .is_ok_and(|permission| permission.destinations);
+    let (policy, activity) = (policy.is_ok(), activity.is_ok());
+    if (!policy && !activity) || session.binding(&state.auth).await.ok()? != binding {
+        return None;
+    }
+    Some(DevicePalladiumDto {
+        browser_url: if policy {
+            settings.browser_url(device.id).map(str::to_owned)
+        } else {
+            None
+        },
+        policy,
+        policy_destinations,
+        activity,
+    })
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/devices/{deviceId}/firewall/status",
+    tag = "devices",
+    params(("deviceId" = String, Path, description = "Device id"), ReadRefresh),
+    responses(
+        (status = OK, description = "One live firewall status result or unavailability", body = DetailsResponse<FirewallStatusDto>),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "Not an administrator", body = ErrorResponse),
+        (status = NOT_FOUND, description = "No such device", body = ErrorResponse)
+    )
+)]
+async fn firewall_status(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    session: Session,
+    PathParams(device_id): PathParams<String>,
+    QueryParams(query): QueryParams<ReadRefresh>,
+    headers: HeaderMap,
+) -> Result<
+    (
+        [(axum::http::HeaderName, &'static str); 1],
+        Json<DetailsResponse<FirewallStatusDto>>,
+    ),
+    HttpError,
+> {
+    let deadline = Instant::now() + Duration::from_millis(FirewallRead::MAX_BUDGET_MS.into());
+    let id = parse(&device_id)?;
+    if !caller.reaches(Level::Administrator) {
+        return Err(DomainError::forbidden("Administrator access is required.").into());
+    }
+    let binding = session
+        .binding(&state.auth)
+        .await
+        .ok()
+        .filter(|(current, _)| *current == caller);
+    let authorize = async || {
+        let current = match binding {
+            Some(binding) => session.binding(&state.auth).await? == binding,
+            None => session.caller(&state.auth).await? == caller,
+        };
+        if !current {
+            return Err(DomainError::forbidden("Administrator access is required."));
+        }
+        let device = state.devices.get(&caller, id).await?;
+        Ok((
+            DeviceStamp::eligible(&device),
+            state.telemetry.online(&device),
+        ))
+    };
+    let (stamp, online) = authorize().await?;
+    let data = match (&state.config.firewall_worker, stamp) {
+        (_, None) => FirewallStatusDto::Unavailable,
+        (FirewallWorker::Forwarder(socket), Some(stamp)) => {
+            let result = if let Some(authorization) = headers.get(AUTHORIZATION).cloned() {
+                firewall_worker::forward(socket, id, query.refresh, authorization, deadline).await
+            } else {
+                Ok(None)
+            };
+            // The owner rechecks this same bearer immediately before releasing live data.
+            match result {
+                Ok(Some(data)) if Instant::now() < deadline => data,
+                Err(_) | Ok(Some(_)) if authorize().await?.0 == Some(stamp) => {
+                    FirewallStatusDto::TimedOut
+                }
+                _ => FirewallStatusDto::Unavailable,
+            }
+        }
+        (_, Some(stamp)) => {
+            let session =
+                binding.and_then(|(_, session)| caller.id().map(|account| (account, session)));
+            match state
+                .polls
+                .firewall
+                .start_status(id, stamp, session, query.refresh)
+            {
+                Ok(read) => {
+                    let mut delivery = read
+                        .response_with_deadline(async || matches!(authorize().await, Ok((Some(current), _)) if current == stamp))
+                        .await;
+                    if let Ok(Some(delivery)) = delivery.as_mut() {
+                        delivery.verify_valkey().await;
+                    }
+                    if authorize().await?.0 == Some(stamp) {
+                        match delivery.and_then(|delivery| {
+                            LiveDelivery::finish_before_deadline(
+                                delivery,
+                                LiveDelivery::into_fresh_result,
+                            )
+                        }) {
+                            Ok(result) => {
+                                result.map_or(FirewallStatusDto::Unavailable, firewall_status_dto)
+                            }
+                            Err(_) => FirewallStatusDto::TimedOut,
+                        }
+                    } else {
+                        FirewallStatusDto::Unavailable
+                    }
+                }
+                Err(ReadUnavailable::UnsupportedAgent) => FirewallStatusDto::UnsupportedAgent,
+                Err(ReadUnavailable::NoLocalPoll) if !online => FirewallStatusDto::Offline,
+                Err(_) => FirewallStatusDto::Unavailable,
+            }
+        }
+    };
+    Ok((
+        [(CACHE_CONTROL, "no-store")],
+        Json(DetailsResponse { data }),
+    ))
+}
+
+fn firewall_status_dto(status: FirewallStatusResult) -> FirewallStatusDto {
+    match status {
+        FirewallStatusResult::Available(status) => {
+            FirewallStatusDto::Available(FirewallStatusDetailsDto {
+                on: status.on,
+                enforcing: status.enforcing,
+                status_revision: status.status_revision().to_owned(),
+            })
+        }
+        FirewallStatusResult::Stopped => FirewallStatusDto::Stopped,
+        FirewallStatusResult::Denied => FirewallStatusDto::Denied,
+        FirewallStatusResult::Incompatible => FirewallStatusDto::Incompatible,
+        FirewallStatusResult::Unavailable | FirewallStatusResult::Unchanged => {
+            FirewallStatusDto::Unavailable
+        }
+    }
 }
 
 #[utoipa::path(
@@ -239,7 +474,7 @@ pub async fn update_device(
         .devices
         .update(&caller, parse(&device_id)?, changes)
         .await?;
-    state.polls.wake(device.id);
+    state.polls.wake_device_change(device.id);
     respond(&state, device, &caller).await
 }
 
@@ -263,7 +498,7 @@ pub async fn delete_device(
 ) -> Result<StatusCode, HttpError> {
     let id = parse(&device_id)?;
     state.devices.delete(&caller, id).await?;
-    state.polls.wake(id);
+    state.polls.wake_device_change(id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -286,7 +521,7 @@ pub async fn approve_device(
     PathParams(device_id): PathParams<String>,
 ) -> DeviceResponse {
     let device = state.devices.approve(&caller, parse(&device_id)?).await?;
-    state.polls.wake(device.id);
+    state.polls.wake_device_change(device.id);
     respond(&state, device, &caller).await
 }
 
@@ -309,7 +544,7 @@ pub async fn reject_device(
     PathParams(device_id): PathParams<String>,
 ) -> DeviceResponse {
     let device = state.devices.reject(&caller, parse(&device_id)?).await?;
-    state.polls.wake(device.id);
+    state.polls.wake_device_change(device.id);
     respond(&state, device, &caller).await
 }
 
@@ -332,7 +567,7 @@ pub async fn revoke_device(
     PathParams(device_id): PathParams<String>,
 ) -> DeviceResponse {
     let device = state.devices.revoke(&caller, parse(&device_id)?).await?;
-    state.polls.wake(device.id);
+    state.polls.wake_device_change(device.id);
     respond(&state, device, &caller).await
 }
 
@@ -358,7 +593,7 @@ pub async fn rotate_device_key(
         .devices
         .rotate_key(&caller, parse(&device_id)?)
         .await?;
-    state.polls.wake(device.id);
+    state.polls.wake_device_change(device.id);
     respond(&state, device, &caller).await
 }
 
@@ -461,8 +696,12 @@ mod tests {
 
         /// Enrolls a device the way the device listener does, and returns its id.
         async fn enroll(&self, owner: &Account, key: u8) -> String {
+            self.enroll_platform(owner, key, Platform::OpenWrt).await
+        }
+
+        async fn enroll_platform(&self, owner: &Account, key: u8, platform: Platform) -> String {
             let token = self
-                .token(json!({ "name": "Router", "platform": "openwrt", "ownerId": owner.id }))
+                .token(json!({ "name": "Router", "platform": platform, "ownerId": owner.id }))
                 .await;
             let device = self
                 .devices
@@ -470,7 +709,7 @@ mod tests {
                     message: headquarter_protocol::Enroll {
                         token: token.id,
                         secret: token.secret,
-                        platform: Platform::OpenWrt,
+                        platform,
                         hostname: "OpenWrt".to_owned(),
                         agent: "0.1.0".to_owned(),
                         supported: Default::default(),
@@ -484,6 +723,119 @@ mod tests {
                 .expect("enrolled");
             device.id.to_string()
         }
+    }
+
+    #[tokio::test]
+    async fn palladium_links_are_scoped_to_the_current_device_and_policy_reader() {
+        let world = world().await;
+        let first = world
+            .enroll_platform(&world.admin, 91, Platform::Linux)
+            .await;
+        let second = world
+            .enroll_platform(&world.admin, 92, Platform::Linux)
+            .await;
+        let guest_admin = account(
+            &world.auth,
+            &world.admin,
+            "other_admin",
+            Role::Administrator,
+        )
+        .await;
+        let first_path = format!("/api/v1/devices/{first}");
+        let second_path = format!("/api/v1/devices/{second}");
+        let first_url = "https://first.example/palladium/";
+        let second_url = "https://second.example/firewall/";
+        for path in [&first_path, &second_path] {
+            let approved = world
+                .call(
+                    Method::POST,
+                    &format!("{path}/approve"),
+                    Some(&world.admin),
+                    None,
+                )
+                .await;
+            assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+        }
+        let disabled = world
+            .call(Method::GET, &first_path, Some(&world.admin), None)
+            .await;
+        assert_eq!(disabled.status, StatusCode::OK);
+        assert!(disabled.body["data"].get("palladium").is_none());
+
+        let mut settings = config();
+        let urls = json!({ first.clone(): first_url, second.clone(): second_url }).to_string();
+        settings.palladium = crate::config::PalladiumConfig::new(true, Some(&urls));
+        let mut services = services();
+        services.devices = world.devices.clone();
+        let app = with_services(settings, world.auth.clone(), services);
+        let world = World { app, ..world };
+
+        for (path, url) in [(&first_path, first_url), (&second_path, second_url)] {
+            let answer = world
+                .call(Method::GET, path, Some(&world.admin), None)
+                .await;
+            assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+            assert_eq!(answer.headers["cache-control"], "no-store");
+            assert_eq!(
+                answer.body["data"]["palladium"],
+                json!({ "browserUrl": url, "policy": true, "policyDestinations": true, "activity": true })
+            );
+        }
+        let list = world
+            .call(Method::GET, "/api/v1/devices", Some(&world.admin), None)
+            .await;
+        assert_eq!(list.status, StatusCode::OK);
+        let items = list.body["items"].as_array().expect("device list");
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|item| item.get("palladium").is_none()));
+
+        for caller in [&world.manager, &guest_admin] {
+            let answer = world
+                .call(Method::GET, &first_path, Some(caller), None)
+                .await;
+            assert_eq!(answer.status, StatusCode::OK);
+            assert!(answer.body["data"].get("palladium").is_none());
+        }
+        let grant = world
+            .call(
+                Method::PUT,
+                &format!("{first_path}/firewall/grants/{}", guest_admin.id),
+                Some(&world.admin),
+                Some(json!({
+                    "revision": "0",
+                    "scope": { "policy": false, "activity": true, "destinations": false }
+                })),
+            )
+            .await;
+        assert_eq!(grant.status, StatusCode::OK, "{}", grant.body);
+        let answer = world
+            .call(Method::GET, &first_path, Some(&guest_admin), None)
+            .await;
+        assert_eq!(
+            answer.body["data"]["palladium"],
+            json!({ "browserUrl": null, "policy": false, "policyDestinations": false, "activity": true })
+        );
+
+        let revision = grant.body["data"].as_str().expect("grant revision");
+        let grant = world
+            .call(
+                Method::PUT,
+                &format!("{first_path}/firewall/grants/{}", guest_admin.id),
+                Some(&world.admin),
+                Some(json!({
+                    "revision": revision,
+                    "scope": { "policy": true, "activity": false, "destinations": false }
+                })),
+            )
+            .await;
+        assert_eq!(grant.status, StatusCode::OK, "{}", grant.body);
+        let answer = world
+            .call(Method::GET, &first_path, Some(&guest_admin), None)
+            .await;
+        assert_eq!(
+            answer.body["data"]["palladium"],
+            json!({ "browserUrl": first_url, "policy": true, "policyDestinations": false, "activity": false })
+        );
     }
 
     /// Every route with the lowest level it allows.

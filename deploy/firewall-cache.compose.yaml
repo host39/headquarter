@@ -1,0 +1,51 @@
+# Opt in with -f compose.yaml -f firewall-cache.compose.yaml from deploy/.
+services:
+  api:
+    networks: [firewall-cache]
+
+  firewall-cache:
+    image: valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
+    entrypoint: ["valkey-server"]
+    command: ["/etc/valkey/valkey.conf"]
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits:
+      core: 0
+    # Replace the image's /data volume with a private temporary filesystem.
+    tmpfs:
+      - /data:rw,noexec,nosuid,nodev,size=1m,mode=0700,uid=10001,gid=10001
+    volumes:
+      - type: bind
+        source: ./firewall-cache/valkey.conf
+        target: /etc/valkey/valkey.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./firewall-cache/verify-volatile.sh
+        target: /etc/valkey/verify-volatile.sh
+        read_only: true
+        bind:
+          create_host_path: false
+    secrets:
+      - firewall_valkey_acl
+      - firewall_valkey_password
+    healthcheck:
+      test: ["CMD", "/bin/sh", "/etc/valkey/verify-volatile.sh"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks: [firewall-cache]
+
+networks:
+  firewall-cache:
+    internal: true
+
+secrets:
+  firewall_valkey_acl:
+    file: ${FIREWALL_VALKEY_ACL_FILE:?set FIREWALL_VALKEY_ACL_FILE for the firewall cache}
+  firewall_valkey_password:
+    file: ${FIREWALL_VALKEY_PASSWORD_FILE:?set FIREWALL_VALKEY_PASSWORD_FILE for the firewall cache}

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use headquarter_core::{Environment, LogLevel, MAX_LOG_DAYS};
 use headquarter_database::{DbConfig, Env, EnvError, EnvParser};
 
+use crate::config::{FirewallCacheConfig, FirewallWorker, PalladiumConfig};
 use crate::helpers::limits::Network;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -26,10 +27,13 @@ pub struct AppConfig {
     pub device_networks: Vec<Network>,
     /// Device logs (ADR-011): on only with a VictoriaLogs address.
     pub logs: LogsConfig,
+    pub firewall_cache: FirewallCacheConfig,
+    pub firewall_worker: FirewallWorker,
     /// The apps file (#39), such as `/etc/headquarter/apps.yaml`; without one the hub lists no
     /// apps.
     pub apps_file: Option<PathBuf>,
     pub alerts: AlertsConfig,
+    pub palladium: PalladiumConfig,
     /// The built web app, which the server then serves; it holds `index.html`.
     pub web_dir: Option<PathBuf>,
     pub db: DbConfig,
@@ -88,6 +92,7 @@ impl AppConfig {
         let port = parser.parse_or::<u16>("PORT", 3000);
         let log_level = parser.parse_or("LOG_LEVEL", LogLevel::Info);
         let auto_migrate = parser.parse_or("AUTO_MIGRATE", true);
+        let firewall_worker = FirewallWorker::parse(env, &mut parser);
         let entries = parser
             .optional("CORS_ALLOWED_ORIGINS")
             .map(|value| comma_list(&value))
@@ -97,9 +102,14 @@ impl AppConfig {
         if cors_allowed_origins.len() != entries.len() {
             parser.reject("CORS_ALLOWED_ORIGINS");
         }
+        let default_key_path = if firewall_worker.is_forwarder() {
+            "data/status-worker-key.der"
+        } else {
+            "data/device-key.der"
+        };
         let device_key_file = parser
             .optional("DEVICE_KEY_FILE")
-            .map_or_else(|| PathBuf::from("data/device-key.der"), PathBuf::from);
+            .map_or_else(|| PathBuf::from(default_key_path), PathBuf::from);
         let device_host = parser
             .optional("DEVICE_HOST")
             .unwrap_or_else(|| "0.0.0.0".to_owned());
@@ -120,6 +130,7 @@ impl AppConfig {
         }
         let logs_days = parser.parse_or::<u16>("LOGS_RETENTION_DAYS", 14);
         let logs_cap = parser.parse_or::<u64>("LOGS_MAX_MB", 1024);
+        let firewall_cache = FirewallCacheConfig::parse(env, &mut parser);
         let apps_file = parser
             .optional("APPS_FILE")
             .filter(|path| !path.trim().is_empty())
@@ -135,6 +146,7 @@ impl AppConfig {
                 .map(|value| comma_list(&value))
                 .unwrap_or_default(),
         };
+        let palladium = PalladiumConfig::parse(&mut parser);
         let web_dir = parser.optional("WEB_DIR").map(PathBuf::from);
 
         if alerts.smtp_url.is_some() {
@@ -170,7 +182,7 @@ impl AppConfig {
             host,
             port,
             log_level,
-            auto_migrate,
+            auto_migrate: auto_migrate && !firewall_worker.is_forwarder(),
             cors_allowed_origins,
             device_key_file,
             device_host,
@@ -182,8 +194,11 @@ impl AppConfig {
                 days: logs_days,
                 cap: logs_cap.saturating_mul(MIB),
             },
+            firewall_cache,
+            firewall_worker,
             apps_file,
             alerts,
+            palladium,
             web_dir,
             db: DbConfig::parse(env)?,
         })
@@ -241,7 +256,66 @@ mod tests {
         );
         assert_eq!(config.logs, LogsConfig::default());
         assert_eq!(config.logs.cap, 1024 * MIB);
+        assert_eq!(config.firewall_cache, FirewallCacheConfig::Memory);
+        assert_eq!(config.firewall_worker, FirewallWorker::Standalone);
         assert_eq!(config.apps_file, None);
+        assert_eq!(config.palladium, PalladiumConfig::default());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn firewall_forwarder_disables_migrations_and_requires_an_absolute_socket() {
+        let parse = |socket| {
+            AppConfig::parse(&env(&[
+                ("ENVIRONMENT", "local"),
+                ("FIREWALL_WORKER_ROLE", "forwarder"),
+                ("FIREWALL_WORKER_SOCKET", socket),
+            ]))
+        };
+        let config = parse("/run/headquarter-workers/status.sock").expect("valid");
+        assert!(config.firewall_worker.is_forwarder());
+        assert!(!config.auto_migrate);
+        assert_eq!(
+            config.device_key_file,
+            PathBuf::from("data/status-worker-key.der")
+        );
+        for invalid in [
+            "./status.sock",
+            "/status.sock",
+            "/run/../status.sock",
+            "/run/",
+        ] {
+            assert!(parse(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn selects_firewall_cache_backend() {
+        let parse = |backend, url| {
+            AppConfig::parse(&env(&[
+                ("ENVIRONMENT", "local"),
+                ("FIREWALL_CACHE_BACKEND", backend),
+                ("FIREWALL_VALKEY_URL", url),
+            ]))
+        };
+        assert_eq!(
+            parse("memory", "invalid").expect("valid").firewall_cache,
+            FirewallCacheConfig::Memory
+        );
+        assert_eq!(
+            parse("valkey", "").expect("valid").firewall_cache,
+            FirewallCacheConfig::Valkey(None)
+        );
+        assert_eq!(
+            parse("valkey", "redis://default:pass@cache")
+                .expect("valid")
+                .firewall_cache,
+            FirewallCacheConfig::Valkey(None)
+        );
+        assert_eq!(
+            parse("other", "").expect_err("invalid backend").fields,
+            ["FIREWALL_CACHE_BACKEND"]
+        );
     }
 
     #[test]
@@ -255,6 +329,56 @@ mod tests {
             config.apps_file,
             Some(PathBuf::from("/etc/headquarter/apps.yaml"))
         );
+    }
+
+    #[test]
+    fn reads_only_valid_palladium_urls_when_enabled() {
+        use uuid::Uuid;
+
+        let http = Uuid::from_u128(1);
+        let https = Uuid::from_u128(2);
+        let bad_url = Uuid::from_u128(3);
+        let bad_value = Uuid::from_u128(4);
+        let unknown = Uuid::from_u128(5);
+        let map = serde_json::json!({
+            http.to_string(): "http://[fd00::1]:8080/dash/",
+            https.to_string(): "https://dash.example/infra/palladium",
+            bad_url.to_string(): "https://dash.example/palladium?",
+            bad_value.to_string(): 3,
+            "not-a-uuid": "https://other.example/palladium",
+        })
+        .to_string();
+        let parse = |enabled, urls| {
+            AppConfig::parse(&env(&[
+                ("ENVIRONMENT", "local"),
+                ("PALLADIUM_ENABLED", enabled),
+                ("PALLADIUM_URLS", urls),
+            ]))
+            .expect("valid environment")
+            .palladium
+        };
+
+        let off = parse("false", &map);
+        assert!(!off.enabled);
+        assert_eq!(off.browser_url(http), None);
+
+        let on = parse("true", &map);
+        assert!(on.enabled);
+        assert_eq!(on.browser_url(http), Some("http://[fd00::1]:8080/dash/"));
+        assert_eq!(
+            on.browser_url(https),
+            Some("https://dash.example/infra/palladium")
+        );
+        for id in [bad_url, bad_value, unknown] {
+            assert_eq!(on.browser_url(id), None);
+        }
+        assert!(!format!("{on:?}").contains("dash.example"));
+
+        for invalid in ["", "{", "[]", "null"] {
+            let config = parse("true", invalid);
+            assert!(config.enabled);
+            assert_eq!(config.browser_url(http), None);
+        }
     }
 
     #[test]

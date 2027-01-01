@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use axum::extract::Request;
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::header::{CONTENT_TYPE, RETRY_AFTER};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER};
 use axum::http::{HeaderValue, StatusCode, Uri};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
@@ -32,15 +32,23 @@ use headquarter_core::{
 use headquarter_middleware::{
     HttpError, JsonBody, catch_panics, method_not_allowed, not_found, request_id, request_logger,
 };
+use headquarter_protocol::firewall_activity::{FirewallActivityReply, MAX_ACTIVITY_REPLY_BYTES};
+use headquarter_protocol::firewall_management::{
+    MAX_POLICY_PREVIEW_REPLY_BYTES, PolicyPreviewReply,
+};
+use headquarter_protocol::firewall_policy::{
+    FirewallPolicyReply, FirewallPolicyResult, MAX_POLICY_REPLY_BYTES,
+};
 use headquarter_protocol::limits::{BODY_BYTES, INFLATED_BYTES};
 use headquarter_protocol::{
-    Capabilities, Download, Enrolled, KeyHash, Logs, Poll, PollAnswer, Report, Results, Rotate,
-    Settings, VERSION, VersionMismatch, paths,
+    Capabilities, Download, Enrolled, FirewallStatusReply, KeyHash, LivePoll, LivePollAnswer, Logs,
+    PollAnswer, Report, Results, Rotate, Settings, VERSION, VersionMismatch, paths,
 };
 use tower_http::decompression::RequestDecompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 
 use crate::helpers::addresses::Addresses;
+use crate::helpers::firewall_reads::{DeviceStamp, ReadKind, ReadOffer, ReadSupport};
 use crate::helpers::limits::{Buckets, source};
 use crate::helpers::listener::Peer;
 use crate::helpers::polls::Polls;
@@ -107,6 +115,20 @@ pub fn router(state: AgentState) -> Router {
     Router::new()
         .route(paths::ENROLL, post(enroll))
         .route(paths::POLL, post(poll))
+        .route(paths::FIREWALL_STATUS, post(firewall_status_reply))
+        .route(
+            paths::FIREWALL_POLICY,
+            post(firewall_policy_reply).layer(DefaultBodyLimit::max(MAX_POLICY_REPLY_BYTES)),
+        )
+        .route(
+            paths::FIREWALL_POLICY_PREVIEW_REPLY,
+            post(firewall_preview_reply)
+                .layer(DefaultBodyLimit::max(MAX_POLICY_PREVIEW_REPLY_BYTES)),
+        )
+        .route(
+            paths::FIREWALL_ACTIVITY_REPLY,
+            post(firewall_activity_reply).layer(DefaultBodyLimit::max(MAX_ACTIVITY_REPLY_BYTES)),
+        )
         .route(paths::SETTINGS, post(settings))
         .route(paths::CAPABILITIES, post(capabilities))
         .route(paths::REPORTS, post(reports))
@@ -218,34 +240,252 @@ async fn enroll(
 async fn poll(
     State(state): State<AgentState>,
     Extension(peer): Extension<Peer>,
-    JsonBody(message): JsonBody<Poll>,
-) -> Answer<Json<PollAnswer>> {
+    JsonBody(LivePoll {
+        poll: message,
+        firewall_status,
+        firewall_status_conditional,
+        firewall_policy,
+        firewall_policy_conditional,
+        firewall_policy_destinations,
+        firewall_policy_preview,
+        firewall_activity,
+        firewall_activity_repeat,
+    }): JsonBody<LivePoll>,
+) -> Answer<PollReply> {
     message
         .validate()
         .map_err(|error| DomainError::validation(error.to_string()))?;
     let mut device = authenticate(&state, &peer, Some(message.settings)).await?;
-    let hold = state.polls.hold(device.id);
+    let hold = state.polls.hold_on(device.id, &peer.connection);
     let mut woken = pin!(hold.notify.notified());
     woken.as_mut().enable();
+    let stamp = DeviceStamp::eligible(&device);
+    let status = ReadSupport::from_poll(firewall_status, firewall_status_conditional);
+    state
+        .polls
+        .firewall
+        .observe_status(device.id, &peer.connection, status, stamp);
+    let activity = ReadSupport::from_poll(firewall_activity, firewall_activity_repeat);
+    state
+        .polls
+        .firewall
+        .observe_activity(device.id, &peer.connection, activity, stamp);
+    let policy = if firewall_policy && firewall_policy_conditional && firewall_policy_destinations {
+        ReadSupport::FullPolicy
+    } else {
+        ReadSupport::from_poll(firewall_policy, firewall_policy_conditional)
+    };
+    state
+        .polls
+        .firewall
+        .observe_policy(device.id, &peer.connection, policy, stamp);
+    state.polls.firewall.observe_preview(
+        device.id,
+        &peer.connection,
+        firewall_policy_preview,
+        stamp,
+    );
     let (answer, ready) = state.agent.answer(&device, message.settings).await?;
     if ready {
-        return Ok(Json(answer));
+        return Ok(poll_reply(answer, None));
     }
     // The agent may ask for a shorter wait when its next report is due first. A phone gets no
     // wait at all (ADR-013).
     let hub = device.wait(state.agent.wait());
     let wait = message.wait.map_or(hub, |wait| wait.min(hub));
     let wait = Duration::from_secs(u64::from(wait));
-    tokio::select! {
-        () = woken => {}
-        () = tokio::time::sleep(wait) => return Ok(Json(answer)),
+    let mut firewall = if wait.is_zero() {
+        None
+    } else {
+        stamp.and_then(|stamp| {
+            state.polls.hold_firewall(
+                &hold,
+                peer.connection.clone(),
+                stamp,
+                status,
+                policy,
+                (activity, firewall_policy_preview),
+            )
+        })
+    };
+    let offer = tokio::select! {
+        () = woken => None,
+        () = tokio::time::sleep(wait) => return Ok(poll_reply(answer, None)),
+        offer = async {
+            match firewall.as_mut() {
+                Some(held) => (&mut held.offer).await.ok(),
+                None => std::future::pending().await,
+            }
+        } => offer,
+    };
+    if offer.is_none() {
+        drop(firewall.take());
     }
     if !state.polls.current(&hold) {
         // A newer poll took over.
-        return Ok(Json(answer));
+        return Ok(poll_reply(answer, None));
+    }
+    let offer = if let Some(offer) = offer {
+        state
+            .polls
+            .firewall
+            .approve_dispatch(device.id, &peer.connection, offer.read.nonce)
+            .await
+            .then_some(offer)
+    } else {
+        None
+    };
+    if !state.polls.current(&hold) {
+        return Ok(poll_reply(answer, None));
     }
     device = state.agent.reload(device.id, peer.key).await?;
-    Ok(Json(state.agent.answer(&device, message.settings).await?.0))
+    let (answer, ready) = state.agent.answer(&device, message.settings).await?;
+    let offer = if !ready
+        && state.polls.current(&hold)
+        && let Some(offer) = offer
+        && let Some(stamp) = DeviceStamp::eligible(&device)
+    {
+        state
+            .polls
+            .firewall
+            .for_dispatch(device.id, &peer.connection, stamp, offer.read.nonce)
+    } else {
+        None
+    };
+    Ok(poll_reply(answer, offer))
+}
+
+type PollReply = (
+    [(axum::http::HeaderName, &'static str); 1],
+    Json<LivePollAnswer>,
+);
+
+fn poll_reply(answer: PollAnswer, offer: Option<ReadOffer>) -> PollReply {
+    let mut reply = LivePollAnswer {
+        answer,
+        firewall_status: None,
+        firewall_status_conditional: None,
+        firewall_policy: None,
+        firewall_policy_conditional: None,
+        firewall_policy_preview: None,
+        firewall_activity: None,
+    };
+    if let Some(offer) = offer {
+        match offer.kind {
+            ReadKind::Status => {
+                reply.firewall_status = Some(offer.read);
+                reply.firewall_status_conditional = offer.status_conditional;
+            }
+            ReadKind::Policy => {
+                reply.firewall_policy = Some(offer.read);
+                reply.firewall_policy_conditional = offer.policy_conditional;
+            }
+            ReadKind::PolicyPreview => {
+                reply.firewall_policy_preview = offer.preview.map(|value| *value);
+            }
+            ReadKind::Activity => {
+                reply.firewall_activity = offer.activity.map(|value| *value);
+            }
+        }
+    }
+    ([(CACHE_CONTROL, "no-store")], Json(reply))
+}
+
+async fn firewall_status_reply(
+    State(state): State<AgentState>,
+    Extension(peer): Extension<Peer>,
+    JsonBody(reply): JsonBody<FirewallStatusReply>,
+) -> Answer<StatusCode> {
+    if let Some(id) =
+        state
+            .polls
+            .firewall
+            .callback_device(&peer.connection, reply.nonce, ReadKind::Status)
+        && let Ok(device) = state.agent.reload(id, peer.key).await
+        && let Some(stamp) = DeviceStamp::eligible(&device)
+    {
+        state
+            .polls
+            .firewall
+            .complete(device.id, &peer.connection, stamp, reply);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn firewall_policy_reply(
+    State(state): State<AgentState>,
+    Extension(peer): Extension<Peer>,
+    body: axum::body::Bytes,
+) -> Answer<StatusCode> {
+    if body.len() <= MAX_POLICY_REPLY_BYTES
+        && let Ok(mut reply) = serde_json::from_slice::<FirewallPolicyReply>(&body)
+        && let Some(id) =
+            state
+                .polls
+                .firewall
+                .callback_device(&peer.connection, reply.nonce, ReadKind::Policy)
+        && let Ok(device) = state.agent.reload(id, peer.key).await
+        && let Some(stamp) = DeviceStamp::eligible(&device)
+        && device.owner.is_some()
+        && !matches!(&reply.result, FirewallPolicyResult::Available(snapshot) if snapshot.validate().is_err())
+    {
+        if !serde_json::to_vec(&reply).is_ok_and(|encoded| encoded.len() <= MAX_POLICY_REPLY_BYTES)
+        {
+            reply.result = FirewallPolicyResult::Oversized;
+            reply.proof = None;
+        }
+        state
+            .polls
+            .firewall
+            .complete_policy(device.id, &peer.connection, stamp, reply);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn firewall_preview_reply(
+    State(state): State<AgentState>,
+    Extension(peer): Extension<Peer>,
+    body: axum::body::Bytes,
+) -> Answer<StatusCode> {
+    if body.len() <= MAX_POLICY_PREVIEW_REPLY_BYTES
+        && let Ok(reply) = serde_json::from_slice::<PolicyPreviewReply>(&body)
+        && let Some(id) = state.polls.firewall.callback_device(
+            &peer.connection,
+            reply.nonce,
+            ReadKind::PolicyPreview,
+        )
+        && let Ok(device) = state.agent.reload(id, peer.key).await
+        && let Some(stamp) = DeviceStamp::eligible(&device)
+    {
+        state
+            .polls
+            .firewall
+            .complete_preview(id, &peer.connection, stamp, reply);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn firewall_activity_reply(
+    State(state): State<AgentState>,
+    Extension(peer): Extension<Peer>,
+    body: axum::body::Bytes,
+) -> Answer<StatusCode> {
+    if let Ok(reply) = FirewallActivityReply::from_wire(&body)
+        && let Some(id) =
+            state
+                .polls
+                .firewall
+                .callback_device(&peer.connection, reply.nonce, ReadKind::Activity)
+        && let Ok(device) = state.agent.reload(id, peer.key).await
+        && let Some(stamp) = DeviceStamp::eligible(&device)
+        && device.owner.is_some()
+    {
+        state
+            .polls
+            .firewall
+            .complete_activity(device.id, &peer.connection, stamp, reply);
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn settings(
@@ -475,6 +715,7 @@ mod tests {
         repository: Arc<MemoryDevices>,
         log_store: Arc<MemoryLogs>,
         polls: Arc<Polls>,
+        clock: Arc<FixedClock>,
         admin: Caller,
         directory: PathBuf,
     }
@@ -518,11 +759,11 @@ mod tests {
             repository.clone(),
             repository.clone(),
             Some(log_store.clone()),
-            clock,
+            clock.clone(),
             LogConfig::default(),
         );
         let agent = agent.with_logs(true);
-        let polls = Arc::new(Polls::default());
+        let polls = Arc::new(Polls::with_clock(clock.clone()));
         let app = create_device_app(
             agent,
             devices.clone(),
@@ -546,6 +787,7 @@ mod tests {
             Arc::from(networks),
             limits,
             app,
+            polls.firewall.clone(),
         ));
         Hub {
             address,
@@ -554,6 +796,7 @@ mod tests {
             repository,
             log_store,
             polls,
+            clock,
             admin: Caller::Account {
                 id: Uuid::now_v7(),
                 level: Level::Administrator,
@@ -729,6 +972,2502 @@ mod tests {
             request = request.header(CONTENT_ENCODING, "gzip");
         }
         request.body(Full::new(Bytes::from(body))).expect("request")
+    }
+
+    struct LiveFirewallTest {
+        hub: Hub,
+        identity: Identity,
+        auth: headquarter_middleware::RsAuth,
+        admin: crate::helpers::testing::Account,
+        app: Router,
+        id: Uuid,
+        settings: u64,
+        kind: ReadKind,
+    }
+
+    impl LiveFirewallTest {
+        async fn start(kind: ReadKind) -> (Self, Agent) {
+            Self::start_with_config(kind, crate::helpers::testing::config()).await
+        }
+
+        async fn start_with_config(kind: ReadKind, config: crate::AppConfig) -> (Self, Agent) {
+            use crate::helpers::testing;
+
+            let auth = testing::auth().await;
+            let admin = testing::administrator(&auth).await;
+            let hub = start(Network::PRIVATE).await;
+            let identity = Identity::new();
+            let mut agent = Agent::connect(&hub, Some(&identity), hub.pin())
+                .await
+                .unwrap();
+            let token = hub
+                .devices
+                .create_token(
+                    &hub.admin,
+                    NewToken {
+                        name: Some("Test server".to_owned()),
+                        platform: Some(Platform::Linux),
+                        owner: Some(admin.id),
+                        ..NewToken::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .0;
+            let mut input = enroll(&token);
+            input["platform"] = json!("linux");
+            input["supported"] = json!([]);
+            input["policy"]["capabilities"] = json!([]);
+            input["policy"]["fields"] = json!(["health.cpu"]);
+            let enrolled = agent.post(paths::ENROLL, &input).await;
+            assert_eq!(enrolled.status, StatusCode::OK);
+            let id = device_id(&enrolled);
+            hub.devices.approve(&hub.admin, id).await.unwrap();
+            let settings = hub.devices.get(&hub.admin, id).await.unwrap().settings;
+            let first = agent
+                .post(
+                    paths::POLL,
+                    &json!({"settings": settings, "wait":0, "sent":1}),
+                )
+                .await;
+            assert_eq!(first.body["state"], "active");
+            let mut services = testing::services();
+            services.devices = hub.devices.clone();
+            services.telemetry = TelemetryService::new(
+                hub.repository.clone(),
+                hub.repository.clone(),
+                hub.clock.clone(),
+                1,
+            );
+            let app =
+                testing::with_services_and_polls(config, auth.clone(), services, hub.polls.clone());
+            (
+                Self {
+                    hub,
+                    identity,
+                    auth,
+                    admin,
+                    app,
+                    id,
+                    settings,
+                    kind,
+                },
+                agent,
+            )
+        }
+
+        fn browser_request(&self, token: &str) -> Request<axum::body::Body> {
+            self.browser_request_for(self.kind, token)
+        }
+
+        fn browser_request_for(&self, kind: ReadKind, token: &str) -> Request<axum::body::Body> {
+            let route = match kind {
+                ReadKind::Status => "status",
+                ReadKind::Policy => "policy",
+                ReadKind::Activity | ReadKind::PolicyPreview => {
+                    unreachable!("This operation uses its own request body")
+                }
+            };
+            Request::post(format!("/api/v1/devices/{}/firewall/{route}", self.id))
+                .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap()
+        }
+
+        async fn request(
+            &self,
+            mut agent: Agent,
+        ) -> (
+            Agent,
+            Value,
+            tokio::task::JoinHandle<crate::helpers::testing::TestResponse>,
+        ) {
+            let settings = self.settings;
+            let policy = self.kind == ReadKind::Policy;
+            let waiting = tokio::spawn(async move {
+                let reply = agent.post(paths::POLL, &json!({"settings":settings,"firewall_status":!policy,"firewall_policy":policy,"sent":2})).await;
+                (agent, reply)
+            });
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !self.hub.polls.firewall.is_held(self.id) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("idle poll registered");
+            let result = tokio::spawn(crate::helpers::testing::send(
+                self.app.clone(),
+                self.browser_request(&self.admin.token),
+            ));
+            let (agent, offered) = waiting.await.unwrap();
+            assert_eq!(offered.body["commands"], json!([]));
+            assert_eq!(offered.headers[CACHE_CONTROL], "no-store");
+            let offer_key = if policy {
+                "firewall_policy"
+            } else {
+                "firewall_status"
+            };
+            let nonce = offered.body[offer_key]["nonce"].clone();
+            assert!(nonce.is_string());
+            (agent, nonce, result)
+        }
+
+        async fn conditional_request(
+            &self,
+            agent: Agent,
+            token: &str,
+            refresh: bool,
+            with_destinations: bool,
+        ) -> (
+            Agent,
+            Value,
+            tokio::task::JoinHandle<crate::helpers::testing::TestResponse>,
+        ) {
+            self.conditional_request_with_bindings(agent, token, refresh, with_destinations, false)
+                .await
+        }
+
+        async fn conditional_request_with_bindings(
+            &self,
+            mut agent: Agent,
+            token: &str,
+            refresh: bool,
+            with_destinations: bool,
+            container_bindings: bool,
+        ) -> (
+            Agent,
+            Value,
+            tokio::task::JoinHandle<crate::helpers::testing::TestResponse>,
+        ) {
+            let settings = self.settings;
+            let policy = self.kind == ReadKind::Policy;
+            let waiting = tokio::spawn(async move {
+                let poll = agent
+                    .post(
+                        paths::POLL,
+                        &json!({"settings":settings,
+                            "firewall_policy":policy,"firewall_policy_conditional":policy,"firewall_policy_destinations":policy,
+                            "firewall_status":!policy,"firewall_status_conditional":!policy,"sent":2}),
+                    )
+                    .await;
+                (agent, poll)
+            });
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !self.hub.polls.firewall.is_held(self.id) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let mut request = self.browser_request(token);
+            if policy {
+                *request.uri_mut() = format!(
+                    "{}?refresh={refresh}&withDestinations={with_destinations}&containerBindings={container_bindings}",
+                    request.uri()
+                )
+                .parse()
+                .unwrap();
+            } else if refresh {
+                *request.uri_mut() = format!("{}?refresh=true", request.uri()).parse().unwrap();
+            }
+            let result = tokio::spawn(crate::helpers::testing::send(self.app.clone(), request));
+            let (agent, offer) = waiting.await.unwrap();
+            (agent, offer.body, result)
+        }
+
+        fn activity_request(&self, input: Value) -> Request<axum::body::Body> {
+            Request::post(format!("/api/v1/devices/{}/firewall/activity", self.id))
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {}", self.admin.token),
+                )
+                .header(CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(input.to_string()))
+                .unwrap()
+        }
+
+        async fn activity_offer(
+            &self,
+            mut agent: Agent,
+            input: Value,
+            replay: bool,
+        ) -> (
+            Agent,
+            Value,
+            tokio::task::JoinHandle<crate::helpers::testing::TestResponse>,
+        ) {
+            let settings = self.settings;
+            let waiting = tokio::spawn(async move {
+                let answer = agent
+                    .post(
+                        paths::POLL,
+                        &json!({
+                            "settings":settings,"firewall_activity":true,"firewall_policy":true,
+                            "firewall_activity_repeat":replay,"sent":2
+                        }),
+                    )
+                    .await;
+                (agent, answer)
+            });
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !self.hub.polls.firewall.is_held(self.id) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let browser = tokio::spawn(crate::helpers::testing::send(
+                self.app.clone(),
+                self.activity_request(input),
+            ));
+            let (agent, offered) = waiting.await.unwrap();
+            assert_eq!(offered.headers[CACHE_CONTROL], "no-store");
+            assert!(offered.body.get("firewall_policy").is_none());
+            assert!(offered.body.get("firewall_status").is_none());
+            (agent, offered.body["firewall_activity"].clone(), browser)
+        }
+
+        fn callback(&self) -> &'static str {
+            match self.kind {
+                ReadKind::Status => paths::FIREWALL_STATUS,
+                ReadKind::Policy => paths::FIREWALL_POLICY,
+                ReadKind::Activity => paths::FIREWALL_ACTIVITY_REPLY,
+                ReadKind::PolicyPreview => paths::FIREWALL_POLICY_PREVIEW_REPLY,
+            }
+        }
+
+        fn reply(&self, nonce: Value) -> Value {
+            let payload = match self.kind {
+                ReadKind::Policy => json!({"state":"available", "snapshot":{
+                    "revisions": {"rules_revision":"r:1", "status_revision":"e:status:1:false", "inventory_revision":null},
+                    "policy_version":2, "saved_policy_version":1,
+                    "rules":[{"target":{"kind":"container","id":"local-id"},"saved_mode":"allow","effective_mode":null,"coverage":"offline","pending":false}],
+                    "workloads":[]
+                }}),
+                ReadKind::Status => {
+                    json!({"state":"available", "status":{"on":true,"enforcing":false,"status_revision":"e:status:1:false"}})
+                }
+                ReadKind::Activity | ReadKind::PolicyPreview => {
+                    unreachable!("This operation uses its own reply envelope")
+                }
+            };
+            json!({"nonce":nonce, "result":payload, "sent":4})
+        }
+
+        async fn successful_read(&self, agent: Agent) -> Agent {
+            let (mut agent, nonce, result) = self.request(agent).await;
+            let last_seen = self
+                .hub
+                .devices
+                .get(&self.hub.admin, self.id)
+                .await
+                .unwrap()
+                .last_seen_at;
+            self.hub.clock.advance(jiff::SignedDuration::from_secs(1));
+            let mut wrong_socket = Agent::connect(&self.hub, Some(&self.identity), self.hub.pin())
+                .await
+                .unwrap();
+            let wrong = json!({"nonce":nonce,"result":{"state":"denied"},"sent":3});
+            assert_eq!(
+                wrong_socket.post(self.callback(), &wrong).await.status,
+                StatusCode::NO_CONTENT
+            );
+            if self.kind == ReadKind::Policy {
+                assert_eq!(
+                    agent.post(paths::FIREWALL_STATUS, &wrong).await.status,
+                    StatusCode::NO_CONTENT
+                );
+            }
+            let reply = self.reply(nonce);
+            assert_eq!(
+                agent.post(self.callback(), &reply).await.status,
+                StatusCode::NO_CONTENT
+            );
+            assert_eq!(
+                self.hub
+                    .devices
+                    .get(&self.hub.admin, self.id)
+                    .await
+                    .unwrap()
+                    .last_seen_at,
+                last_seen
+            );
+            let available = result.await.unwrap();
+            assert_eq!(available.status, StatusCode::OK);
+            assert_eq!(available.headers[CACHE_CONTROL], "no-store");
+            assert_eq!(available.body["data"]["state"], "available");
+            match self.kind {
+                ReadKind::Policy => {
+                    assert_eq!(
+                        available.body["data"]["policy"]["revisions"]["statusRevision"],
+                        "e:status:1:false"
+                    );
+                    assert_eq!(
+                        available.body["data"]["policy"]["rules"][0]["coverage"],
+                        "offline"
+                    );
+                }
+                ReadKind::Status => assert_eq!(
+                    available.body["data"]["status"]["statusRevision"],
+                    "e:status:1:false"
+                ),
+                ReadKind::Activity | ReadKind::PolicyPreview => {
+                    unreachable!("This operation uses its own result")
+                }
+            }
+            assert_eq!(
+                agent.post(self.callback(), &reply).await.status,
+                StatusCode::NO_CONTENT
+            );
+            agent
+        }
+    }
+
+    #[tokio::test]
+    async fn live_activity_receipts_bind_to_one_device_connection_and_advance_once() {
+        let (test, mut agent) = LiveFirewallTest::start(ReadKind::Status).await;
+        let request = |input| test.activity_request(input);
+        let read = |agent, input| test.activity_offer(agent, input, false);
+        let respond = async |agent: &mut Agent, offer: &Value, result: Value| {
+            let envelope = json!({"view":offer["view"], "nonce":offer["read"]["nonce"], "sent":3,"result":result});
+            assert_eq!(
+                agent
+                    .post(paths::FIREWALL_ACTIVITY_REPLY, &envelope)
+                    .await
+                    .status,
+                StatusCode::NO_CONTENT
+            );
+        };
+        let start = json!({"query":{"op":"start","projection":"redacted","limit":2}});
+        let (same, initial, browser) = read(agent, start).await;
+        agent = same;
+        assert_eq!(initial["query"]["op"], "start");
+        let history = json!({"state":"page","activity":{"generation":"fixture:activity:1","entries":[{
+            "id":"3","first":1,"last":1,"count":1,"kind":"change","change":"rules"
+        }],"has_older":true,"can_read_changes":true}});
+        let mut wrong = Agent::connect(&test.hub, Some(&test.identity), test.hub.pin())
+            .await
+            .unwrap();
+        respond(&mut wrong, &initial, history.clone()).await;
+        assert!(!browser.is_finished());
+        let lost = crate::helpers::testing::send(
+            test.app.clone(),
+            request(
+                json!({"receipt":headquarter_protocol::Secret([99; 16]),"query":{"op":"close"}}),
+            ),
+        )
+        .await;
+        assert_eq!(lost.body["data"]["result"]["state"], "cursor_reset");
+
+        respond(&mut agent, &initial, history).await;
+        let answer = browser.await.unwrap();
+        assert_eq!(answer.headers[CACHE_CONTROL], "no-store");
+        assert!(answer.body["data"].get("view").is_none());
+        let first = answer.body["data"]["receipt"].clone();
+        assert!(first.is_string());
+        let too_early = crate::helpers::testing::send(
+            test.app.clone(),
+            request(json!({
+                "receipt": first, "query":{"op":"incremental","limit":2}
+            })),
+        )
+        .await;
+        assert_eq!(too_early.body["data"]["result"]["state"], "unavailable");
+        let next = json!({"receipt":first,"query":{"op":"older_page","limit":2}});
+        let (same, older, browser) = read(agent, next.clone()).await;
+        agent = same;
+        assert_eq!(older["view"], initial["view"]);
+        assert_ne!(older["read"]["nonce"], initial["read"]["nonce"]);
+        respond(&mut agent, &older, json!({"state":"page","activity":{
+            "generation":"fixture:activity:1","entries":[],"has_older":false,"can_read_changes":false
+        }})).await;
+        let answer = browser.await.unwrap();
+        let next_receipt = answer.body["data"]["receipt"].clone();
+        assert_ne!(next_receipt, first);
+        let replay = crate::helpers::testing::send(test.app.clone(), request(next)).await;
+        assert_eq!(replay.body["data"]["result"]["state"], "cursor_reset");
+        let (mut agent, delta, browser) = read(
+            agent,
+            json!({
+                "receipt":next_receipt, "query":{"op":"incremental","limit":2}
+            }),
+        )
+        .await;
+        respond(
+            &mut agent,
+            &delta,
+            json!({"state":"changes","activity":{
+                "generation":"fixture:activity:1","upserts":[],"deleted":["3"],"has_more":false
+            }}),
+        )
+        .await;
+        let answer = browser.await.unwrap();
+        assert_eq!(
+            answer.body["data"]["result"]["activity"]["deleted"],
+            json!(["3"])
+        );
+        let receipt = answer.body["data"]["receipt"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let principal = test.auth.service().verify(&test.admin.token).await.unwrap();
+        let device = test
+            .hub
+            .devices
+            .get(&test.hub.admin, test.id)
+            .await
+            .unwrap();
+        let stamp = DeviceStamp::eligible(&device).unwrap();
+        let session = principal.session_id.expect("interactive session").as_uuid();
+        let caller = Caller::Account {
+            id: test.admin.id,
+            level: Level::Administrator,
+        };
+        let authority = test
+            .hub
+            .devices
+            .authorize_firewall_read(
+                &caller,
+                test.id,
+                headquarter_core::FirewallReadKind::Activity,
+            )
+            .await
+            .unwrap();
+        let broker = &test.hub.polls.firewall;
+        assert!(broker.has_activity_receipt(
+            test.id,
+            stamp,
+            test.admin.id,
+            session,
+            receipt,
+            authority
+        ));
+
+        let session_request = |path| {
+            Request::post(path)
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {}", test.admin.token),
+                )
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        let revoke_others = crate::helpers::testing::send(
+            test.app.clone(),
+            session_request("/api/auth/sessions/revoke-others"),
+        )
+        .await;
+        assert_eq!(revoke_others.status, StatusCode::NO_CONTENT);
+        assert!(broker.has_activity_receipt(
+            test.id,
+            stamp,
+            test.admin.id,
+            session,
+            receipt,
+            authority
+        ));
+
+        let logout =
+            crate::helpers::testing::send(test.app.clone(), session_request("/api/auth/logout"))
+                .await;
+        assert_eq!(logout.status, StatusCode::NO_CONTENT);
+        assert!(!broker.has_activity_receipt(
+            test.id,
+            stamp,
+            test.admin.id,
+            session,
+            receipt,
+            authority
+        ));
+    }
+
+    #[tokio::test]
+    async fn activity_http_repeats_a_complete_first_page_only_with_current_live_proof() {
+        let (test, agent) = LiveFirewallTest::start(ReadKind::Status).await;
+        let stamp = json!({
+            "device":"fixture-daemon","grant_generation":"grant:1",
+            "activity_generation":"fixture:activity:1","activity_sequence":"8",
+            "cache":{"enabled":true,"generation":"cache:1","status_ttl_seconds":0,
+                "rules_ttl_seconds":0,"activity_ttl_seconds":30,"max_memory_mb":1}
+        });
+        let start = json!({"query":{"op":"start","projection":"redacted","limit":2}});
+        let (mut agent, offer, browser) = test.activity_offer(agent, start, true).await;
+        assert_eq!(offer["replay"], true);
+        let respond = async |agent: &mut Agent, offer: &Value, result: Value, proof: Value| {
+            let reply = json!({
+                "view":offer["view"],"nonce":offer["read"]["nonce"],"sent":3,
+                "result":result,"cache_proof":proof
+            });
+            assert_eq!(
+                agent
+                    .post(paths::FIREWALL_ACTIVITY_REPLY, &reply)
+                    .await
+                    .status,
+                StatusCode::NO_CONTENT
+            );
+        };
+        let page = json!({"state":"page","activity":{
+            "generation":"fixture:activity:1","has_older":false,"can_read_changes":true,
+            "entries":[{"id":"3","first":1,"last":1,"count":1,"kind":"change","change":"rules"}]
+        }});
+        respond(&mut agent, &offer, page.clone(), stamp.clone()).await;
+        let initial = browser.await.unwrap();
+        let first = &initial.body["data"]["receipt"];
+        assert!(first.is_string());
+        assert_eq!(initial.body["data"]["result"], page);
+        assert!(initial.body["data"].get("cache_proof").is_none());
+
+        let repeat = |receipt: &Value| json!({"receipt":receipt,"query":{"op":"repeat_first"}});
+        let (mut agent, second, browser) = test.activity_offer(agent, repeat(first), true).await;
+        assert_eq!(second["query"]["op"], "repeat_first");
+        assert_eq!(second["view"], offer["view"]);
+        assert_ne!(second["read"]["nonce"], offer["read"]["nonce"]);
+        assert!(!browser.is_finished());
+        respond(
+            &mut agent,
+            &second,
+            json!({"state":"unchanged"}),
+            stamp.clone(),
+        )
+        .await;
+        let repeated = browser.await.unwrap();
+        let current = &repeated.body["data"]["receipt"];
+        assert!(current.is_string());
+        assert_ne!(current, first);
+        assert_eq!(repeated.body["data"]["result"], page);
+        assert_eq!(repeated.headers[CACHE_CONTROL], "no-store");
+
+        let spent =
+            crate::helpers::testing::send(test.app.clone(), test.activity_request(repeat(first)))
+                .await;
+        assert_eq!(spent.body["data"]["result"]["state"], "cursor_reset");
+
+        let (mut agent, changed, browser) = test.activity_offer(agent, repeat(current), true).await;
+        let mut newer = stamp;
+        newer["activity_sequence"] = json!("9");
+        respond(&mut agent, &changed, json!({"state":"unchanged"}), newer).await;
+        let reset = browser.await.unwrap();
+        assert_eq!(reset.body["data"]["result"]["state"], "cursor_reset");
+        assert!(reset.body["data"]["receipt"].is_null());
+    }
+
+    #[tokio::test]
+    async fn activity_valkey_replays_only_with_a_live_receipt_and_verified_instance() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let endpoint =
+            crate::FirewallValkeyUrl::parse(&format!("redis://headquarter:disposable@{address}/0"))
+                .unwrap();
+        let mut config = crate::helpers::testing::config();
+        config.firewall_cache = crate::FirewallCacheConfig::Valkey(Some(endpoint));
+        let (stored, acknowledged) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(serve_activity_cache_fixture(listener, stored));
+        let (test, agent) = LiveFirewallTest::start_with_config(ReadKind::Status, config).await;
+
+        let stamp = json!({
+            "device":"fixture-daemon","grant_generation":"grant:1",
+            "activity_generation":"fixture:activity:1","activity_sequence":"8",
+            "cache":{"enabled":true,"generation":"cache:1","status_ttl_seconds":0,
+                "rules_ttl_seconds":0,"activity_ttl_seconds":30,"max_memory_mb":1}
+        });
+        let page = json!({"state":"page","activity":{
+            "generation":"fixture:activity:1","has_older":false,"can_read_changes":true,
+            "entries":[{"id":"3","first":1,"last":1,"count":1,"kind":"change","change":"rules"}]
+        }});
+        let (agent, receipt) = start_valkey_activity(&test, agent, &page, &stamp).await;
+        tokio::time::timeout(Duration::from_secs(2), acknowledged)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let repeat = |receipt: &Value| json!({"receipt":receipt,"query":{"op":"repeat_first"}});
+        let (mut agent, hit, browser) = test.activity_offer(agent, repeat(&receipt), true).await;
+        assert_eq!(hit["query"]["op"], "repeat_first");
+        assert!(!browser.is_finished());
+        post_cached_activity(&mut agent, &hit, json!({"state":"unchanged"}), Some(&stamp)).await;
+        let hit = browser.await.unwrap();
+        let current = &hit.body["data"]["receipt"];
+        assert!(current.is_string());
+        assert_ne!(current, &receipt);
+        assert_eq!(hit.body["data"]["result"], page);
+
+        let spent = crate::helpers::testing::send(
+            test.app.clone(),
+            test.activity_request(repeat(&receipt)),
+        )
+        .await;
+        assert_eq!(spent.body["data"]["result"]["state"], "cursor_reset");
+
+        let (agent, miss, browser) = test.activity_offer(agent, repeat(current), true).await;
+        assert!(miss.is_null());
+        let miss = browser.await.unwrap();
+        assert_eq!(miss.body["data"]["result"]["state"], "unavailable");
+        assert_eq!(&miss.body["data"]["receipt"], current);
+
+        let (mut agent, restart, browser) = test.activity_offer(agent, repeat(current), true).await;
+        assert_eq!(restart["query"]["op"], "repeat_first");
+        post_cached_activity(
+            &mut agent,
+            &restart,
+            json!({"state":"unchanged"}),
+            Some(&stamp),
+        )
+        .await;
+        let reset = browser.await.unwrap();
+        assert_eq!(reset.headers[CACHE_CONTROL], "no-store");
+        assert_eq!(reset.body["data"]["result"]["state"], "cursor_reset");
+        assert!(reset.body["data"]["receipt"].is_null());
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn activity_forwarder_keeps_redacted_receipts_on_the_live_owner() {
+        use crate::helpers::firewall_worker::tests::TestSocket;
+        use crate::helpers::testing;
+
+        let socket = TestSocket::new().unwrap();
+        let (mut test, agent) = LiveFirewallTest::start(ReadKind::Status).await;
+        let (agent, private_receipt) = start_private_activity(&test, agent).await;
+        let owner_app = test.app.clone();
+        let owner = start_firewall_forwarder(&mut test, socket.path()).await;
+
+        let private_start =
+            json!({"query":{"op":"start","projection":"with_destinations","limit":2}});
+        let refused = testing::send(test.app.clone(), test.activity_request(private_start)).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert!(refused.body.get("data").is_none());
+
+        let close_private = json!({"receipt":private_receipt,"query":{"op":"close"}});
+        let wrong_worker = testing::send(
+            test.app.clone(),
+            test.activity_request(close_private.clone()),
+        )
+        .await;
+        assert_eq!(wrong_worker.body["data"]["result"]["state"], "cursor_reset");
+        assert!(wrong_worker.body["data"]["receipt"].is_null());
+
+        let forwarder = std::mem::replace(&mut test.app, owner_app.clone());
+        let (mut agent, close, browser) = test.activity_offer(agent, close_private, true).await;
+        assert_eq!(close["query"]["op"], "close");
+        post_cached_activity(&mut agent, &close, json!({"state":"closed"}), None).await;
+        assert_eq!(
+            browser.await.unwrap().body["data"]["result"]["state"],
+            "closed"
+        );
+        test.app = forwarder;
+
+        let (agent, receipt) = repeat_forwarded_activity(&test, agent).await;
+        let invalid = testing::send(
+            test.app.clone(),
+            test.activity_request(
+                json!({"receipt":receipt,"query":{"op":"incremental","limit":0}}),
+            ),
+        )
+        .await;
+        assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+
+        let continuation = json!({"receipt":receipt,"query":{"op":"close"}});
+        let (_agent, dispatched, browser) =
+            test.activity_offer(agent, continuation.clone(), true).await;
+        assert_eq!(dispatched["query"]["op"], "close");
+        owner.abort();
+        assert!(owner.await.unwrap_err().is_cancelled());
+        let lost = browser.await.unwrap();
+        assert_eq!(lost.headers[CACHE_CONTROL], "no-store");
+        assert_eq!(lost.body["data"]["result"]["state"], "cursor_reset");
+        assert!(lost.body["data"]["receipt"].is_null());
+
+        let spent = testing::send(owner_app, test.activity_request(continuation)).await;
+        assert_eq!(spent.body["data"]["result"]["state"], "cursor_reset");
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn start_private_activity(test: &LiveFirewallTest, agent: Agent) -> (Agent, Value) {
+        let start = json!({"query":{"op":"start","projection":"with_destinations","limit":2}});
+        let (mut agent, offer, browser) = test.activity_offer(agent, start, true).await;
+        let page = json!({"state":"page","activity":{
+            "generation":"activity:private","has_older":false,"can_read_changes":true,
+            "entries":[{
+                "id":"private:1","first":1,"last":1,"count":1,"kind":"allowed",
+                "target":{"kind":"container","id":"fixture-container"},
+                "domain":"private.example"
+            }]
+        }});
+        post_cached_activity(&mut agent, &offer, page, None).await;
+        let opened = browser.await.unwrap();
+        assert_eq!(
+            opened.body["data"]["result"]["activity"]["entries"][0]["domain"],
+            "private.example"
+        );
+        let receipt = opened.body["data"]["receipt"].clone();
+        assert!(receipt.is_string());
+        (agent, receipt)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn repeat_forwarded_activity(test: &LiveFirewallTest, agent: Agent) -> (Agent, Value) {
+        let start = json!({"query":{"op":"start","projection":"redacted","limit":2}});
+        let (mut agent, offer, browser) = test.activity_offer(agent, start, true).await;
+        let stamp = json!({
+            "device":"fixture-daemon","grant_generation":"grant:1",
+            "activity_generation":"activity:forwarded","activity_sequence":"8",
+            "cache":{"enabled":true,"generation":"cache:1","status_ttl_seconds":0,
+                "rules_ttl_seconds":0,"activity_ttl_seconds":30,"max_memory_mb":1}
+        });
+        let page = json!({"state":"page","activity":{
+            "generation":"activity:forwarded","has_older":false,"can_read_changes":true,
+            "entries":[{"id":"3","first":1,"last":1,"count":1,"kind":"change","change":"rules"}]
+        }});
+        post_cached_activity(&mut agent, &offer, page.clone(), Some(&stamp)).await;
+        let first = browser.await.unwrap();
+        let receipt = &first.body["data"]["receipt"];
+        assert!(receipt.is_string());
+        assert_eq!(first.body["data"]["result"], page);
+
+        let repeat = json!({"receipt":receipt,"query":{"op":"repeat_first"}});
+        let (mut agent, repeat, browser) = test.activity_offer(agent, repeat, true).await;
+        assert_eq!(repeat["view"], offer["view"]);
+        assert_eq!(repeat["query"]["op"], "repeat_first");
+        assert!(!browser.is_finished());
+        post_cached_activity(
+            &mut agent,
+            &repeat,
+            json!({"state":"unchanged"}),
+            Some(&stamp),
+        )
+        .await;
+        let repeated = browser.await.unwrap();
+        assert_eq!(repeated.headers[CACHE_CONTROL], "no-store");
+        assert_eq!(repeated.body["data"]["result"], page);
+        let next = repeated.body["data"]["receipt"].clone();
+        assert!(next.is_string());
+        assert_ne!(&next, receipt);
+        (agent, next)
+    }
+
+    async fn start_valkey_activity(
+        test: &LiveFirewallTest,
+        agent: Agent,
+        page: &Value,
+        proof: &Value,
+    ) -> (Agent, Value) {
+        let with_destinations =
+            json!({"query":{"op":"start","projection":"with_destinations","limit":2}});
+        let (mut agent, sensitive, browser) =
+            test.activity_offer(agent, with_destinations, true).await;
+        assert_ne!(sensitive["replay"], true);
+        let mut private_page = page.clone();
+        private_page["activity"]["entries"] = json!([{
+            "id":"private:1","first":1,"last":1,"count":1,"kind":"allowed",
+            "target":{"kind":"container","id":"fixture-container"},
+            "domain":"private.example"
+        }]);
+        post_cached_activity(&mut agent, &sensitive, private_page, None).await;
+        let sensitive = browser.await.unwrap();
+        assert_eq!(
+            sensitive.body["data"]["result"]["activity"]["entries"][0]["domain"],
+            "private.example"
+        );
+
+        let redacted = json!({"query":{"op":"start","projection":"redacted","limit":2}});
+        let (mut agent, offer, browser) = test.activity_offer(agent, redacted, true).await;
+        assert_eq!(offer["replay"], true);
+        post_cached_activity(&mut agent, &offer, page.clone(), Some(proof)).await;
+        let first = browser.await.unwrap();
+        assert_eq!(&first.body["data"]["result"], page);
+        let receipt = first.body["data"]["receipt"].clone();
+        assert!(receipt.is_string());
+        (agent, receipt)
+    }
+
+    async fn post_cached_activity(
+        agent: &mut Agent,
+        offer: &Value,
+        result: Value,
+        proof: Option<&Value>,
+    ) {
+        let mut reply = json!({
+            "view":offer["view"],"nonce":offer["read"]["nonce"],"sent":3,
+            "result":result
+        });
+        if let Some(proof) = proof {
+            reply["cache_proof"] = proof.clone();
+        }
+        assert_eq!(
+            agent
+                .post(paths::FIREWALL_ACTIVITY_REPLY, &reply)
+                .await
+                .status,
+            StatusCode::NO_CONTENT
+        );
+    }
+
+    async fn serve_activity_cache_fixture(
+        listener: TcpListener,
+        stored: tokio::sync::oneshot::Sender<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        use crate::helpers::firewall_cache::tests::{admit, bulk, command, info};
+
+        let info = info();
+        let restarted = info
+            .lines()
+            .find_map(|line| line.strip_prefix("run_id:"))
+            .map(|run_id| info.replace(run_id, &"f".repeat(40)))
+            .unwrap();
+        let mut socket = admit(&listener, &info).await;
+        let put = command(&mut socket).await;
+        assert_eq!(put[0], "PSETEX");
+        assert!(put[1].starts_with("hq:firewall:"));
+        assert!(put[2].parse::<u64>().unwrap() <= 30_000);
+        assert!(!put[3].contains("private.example"));
+        let mut page = String::new();
+        bulk(&mut page, &put[3]);
+        socket.write_all(b"+OK\r\n").await.unwrap();
+        assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+        drop(socket);
+        stored.send(()).unwrap();
+
+        for final_instance in [Some(info.as_str()), None, Some(restarted.as_str())] {
+            let mut socket = admit(&listener, &info).await;
+            assert_eq!(command(&mut socket).await, ["GET", &put[1]]);
+            let body = if final_instance.is_some() {
+                page.as_bytes()
+            } else {
+                b"-ERR temporarily unavailable\r\n"
+            };
+            socket.write_all(body).await.unwrap();
+            drop(socket);
+            if let Some(instance) = final_instance {
+                let mut socket = admit(&listener, instance).await;
+                assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+            }
+        }
+
+        let mut socket = admit(&listener, &restarted).await;
+        assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+    }
+
+    async fn scoped_container_test_forwarder(
+        test: &mut LiveFirewallTest,
+        socket: &std::path::Path,
+        config: crate::AppConfig,
+    ) -> tokio::task::JoinHandle<()> {
+        use crate::helpers::testing::send;
+
+        let device_path = format!("/api/v1/devices/{}", test.id);
+        let session = format!("Bearer {}", test.admin.token);
+        let get = || {
+            Request::get(&device_path)
+                .header(axum::http::header::AUTHORIZATION, &session)
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        let direct = send(test.app.clone(), get()).await;
+        assert_eq!(direct.body["data"]["firewallPreview"], true);
+        let owner = start_firewall_forwarder_config(test, socket, config).await;
+        let forwarded = send(test.app.clone(), get()).await;
+        assert_eq!(forwarded.status, StatusCode::NOT_FOUND);
+
+        owner
+    }
+
+    #[tokio::test]
+    async fn container_activity_history_requires_live_policy_and_projects_exact_receipts() {
+        use crate::helpers::testing::send;
+
+        #[cfg(target_os = "linux")]
+        let socket = crate::helpers::firewall_worker::tests::TestSocket::new().unwrap();
+        #[cfg(target_os = "linux")]
+        let modes = [None, Some(socket.path())];
+        #[cfg(not(target_os = "linux"))]
+        let modes = [None];
+
+        for socket in modes {
+            let mut config = crate::helpers::testing::config();
+            config.palladium = crate::config::PalladiumConfig::new(true, None);
+            let (mut test, agent) =
+                LiveFirewallTest::start_with_config(ReadKind::Policy, config.clone()).await;
+            let owner = if let Some(socket) = socket {
+                Some(scoped_container_test_forwarder(&mut test, socket, config).await)
+            } else {
+                None
+            };
+            let container = json!({
+                "targetId":"local-id","runtime":"docker","instance":"system","ownerUid":0,
+                "incarnation":"current-incarnation"
+            });
+            let start = json!({
+                "container":container, "query":{"op":"start","projection":"redacted","limit":3}
+            });
+            let reader = crate::helpers::testing::account(
+                &test.auth,
+                &test.admin,
+                "history_reader",
+                rsauth::Role::Administrator,
+            )
+            .await;
+            test.hub
+                .devices
+                .set_firewall_read_grant(
+                    &Caller::Account {
+                        id: test.admin.id,
+                        level: Level::Administrator,
+                    },
+                    test.id,
+                    0,
+                    headquarter_core::FirewallReadGrantInput {
+                        grantee: reader.id,
+                        scope: headquarter_core::FirewallReadScope {
+                            policy: false,
+                            activity: true,
+                            destinations: false,
+                            policy_destinations: false,
+                            management: false,
+                        },
+                        expires_at: None,
+                    },
+                )
+                .await
+                .unwrap();
+            let mut activity_only = test.activity_request(start.clone());
+            activity_only.headers_mut().insert(
+                axum::http::header::AUTHORIZATION,
+                format!("Bearer {}", reader.token).parse().unwrap(),
+            );
+            let denied = send(test.app.clone(), activity_only).await;
+            assert_eq!(denied.status, StatusCode::FORBIDDEN);
+            assert!(denied.body.get("data").is_none());
+
+            let (agent, absent, rejected) = test.activity_offer(agent, start.clone(), true).await;
+            assert!(absent.is_null());
+            let rejected = rejected.await.unwrap();
+            assert_eq!(rejected.body["data"]["result"]["state"], "cursor_reset");
+            assert!(rejected.body["data"]["receipt"].is_null());
+
+            let (mut agent, policy, browser) = test
+                .conditional_request_with_bindings(agent, &test.admin.token, false, false, true)
+                .await;
+            let mut policy_reply = test.reply(policy["firewall_policy"]["nonce"].clone());
+            let snapshot = &mut policy_reply["result"]["snapshot"];
+            snapshot["revisions"]["inventory_revision"] = json!("active-inventory");
+            snapshot["rules"][0]["coverage"] = json!("unsupported");
+            snapshot["workloads"] = json!([{
+                "target":{"kind":"container","id":"local-id"},"display_name":"worker",
+                "runtime":"docker","instance":"system","owner_uid":0,
+                "incarnation":"current-incarnation","coverage":"unsupported","reason":"first_packet_unverified"
+            }]);
+            assert_eq!(
+                agent
+                    .post(paths::FIREWALL_POLICY, &policy_reply)
+                    .await
+                    .status,
+                StatusCode::NO_CONTENT
+            );
+            assert_eq!(browser.await.unwrap().body["data"]["state"], "available");
+
+            let (mut agent, offer, browser) = test.activity_offer(agent, start, true).await;
+            assert_eq!(offer["query"]["op"], "start");
+            assert!(offer.get("replay").is_none());
+            assert!(offer["query"].get("container").is_none());
+            let traffic = |id, target, incarnation| {
+                json!({
+                    "id":id,"first":1,"last":1,"count":1,"kind":"allowed",
+                    "target":{"kind":"container","id":target},"incarnation":incarnation
+                })
+            };
+            let respond = async |agent: &mut Agent,
+                                 offer: &Value,
+                                 entries: Vec<Value>,
+                                 has_older,
+                                 can_read_changes| {
+                assert_eq!(agent.post(paths::FIREWALL_ACTIVITY_REPLY, &json!({
+                    "view":offer["view"],"nonce":offer["read"]["nonce"],"sent":3,
+                    "result":{"state":"page","activity":{
+                        "generation":"activity:one","entries":entries,"has_older":has_older,
+                        "can_read_changes":can_read_changes
+                    }}
+                })).await.status, StatusCode::NO_CONTENT);
+            };
+            let matching = traffic("match", "local-id", "current-incarnation");
+            respond(
+                &mut agent,
+                &offer,
+                vec![
+                    matching.clone(),
+                    traffic("old", "local-id", "old-incarnation"),
+                    traffic("other", "other-id", "current-incarnation"),
+                ],
+                true,
+                true,
+            )
+            .await;
+            let page = browser.await.unwrap();
+            assert_eq!(page.headers[CACHE_CONTROL], "no-store");
+            let body = &page.body["data"];
+            assert!(body["receipt"].is_string());
+            assert_eq!(body["result"]["activity"]["entries"], json!([matching]));
+            assert_eq!(body["result"]["activity"]["has_older"], true);
+            assert_eq!(body["result"]["activity"]["can_read_changes"], true);
+            let receipt = &body["receipt"];
+
+            let incremental = json!({"op":"incremental","limit":5});
+            let premature = send(
+                test.app.clone(),
+                test.activity_request(json!({
+                    "container":container,"receipt":receipt,"query":incremental
+                })),
+            )
+            .await;
+            assert_eq!(premature.body["data"]["result"]["state"], "cursor_reset");
+
+            let older = json!({"op":"older_page","limit":2});
+            let unscoped = send(
+                test.app.clone(),
+                test.activity_request(json!({
+                    "receipt":receipt,"query":older
+                })),
+            )
+            .await;
+            assert_eq!(unscoped.body["data"]["result"]["state"], "cursor_reset");
+            let mut wrong_owner = container.clone();
+            wrong_owner["ownerUid"] = json!(1000);
+            let (agent, absent, wrong) = test
+                .activity_offer(
+                    agent,
+                    json!({
+                        "container":wrong_owner,"receipt":receipt,"query":older
+                    }),
+                    true,
+                )
+                .await;
+            assert!(absent.is_null());
+            assert_eq!(
+                wrong.await.unwrap().body["data"]["result"]["state"],
+                "cursor_reset"
+            );
+
+            let (mut agent, offer, browser) = test
+                .activity_offer(
+                    agent,
+                    json!({
+                        "container":container,"receipt":receipt,"query":older
+                    }),
+                    true,
+                )
+                .await;
+            assert_eq!(offer["query"]["op"], "older_page");
+            respond(
+                &mut agent,
+                &offer,
+                vec![traffic("other", "other-id", "later")],
+                true,
+                false,
+            )
+            .await;
+            let older_page = browser.await.unwrap();
+            let data = &older_page.body["data"];
+            assert_eq!(data["result"]["activity"]["entries"], json!([]));
+            assert_eq!(data["result"]["activity"]["has_older"], true);
+            assert_ne!(data["receipt"], *receipt);
+
+            let (mut agent, final_page, browser) = test
+                .activity_offer(
+                    agent,
+                    json!({
+                        "container":container,"receipt":data["receipt"],"query":older
+                    }),
+                    true,
+                )
+                .await;
+            respond(
+                &mut agent,
+                &final_page,
+                vec![traffic("before", "local-id", "current-incarnation")],
+                false,
+                false,
+            )
+            .await;
+            let final_page = browser.await.unwrap();
+            let (mut agent, updates, browser) = test.activity_offer(agent, json!({
+                "container":container,"receipt":final_page.body["data"]["receipt"],"query":incremental
+            }), true).await;
+            assert_eq!(updates["query"]["op"], "incremental");
+            let visible = traffic("new", "local-id", "current-incarnation");
+            let reply = json!({
+                "view":updates["view"],"nonce":updates["read"]["nonce"],"sent":3,
+                "result":{"state":"changes","activity":{
+                    "generation":"activity:one",
+                    "upserts":[visible, traffic("foreign", "other-id", "current-incarnation")],
+                    "deleted":["match","unseen"],
+                    "has_more":true
+                }}
+            });
+            assert_eq!(
+                agent
+                    .post(paths::FIREWALL_ACTIVITY_REPLY, &reply)
+                    .await
+                    .status,
+                StatusCode::NO_CONTENT
+            );
+            let updates = browser.await.unwrap();
+            let data = &updates.body["data"];
+            assert_eq!(data["result"]["activity"]["upserts"], json!([visible]));
+            assert_eq!(data["result"]["activity"]["deleted"], json!(["match"]));
+            assert_eq!(data["result"]["activity"]["has_more"], true);
+            let previous = data["receipt"].clone();
+            drop(agent);
+            let reconnect = Agent::connect(&test.hub, Some(&test.identity), test.hub.pin())
+                .await
+                .unwrap();
+            let (_, absent, reset) = test
+                .activity_offer(
+                    reconnect,
+                    json!({
+                        "container":container,"receipt":previous,"query":incremental
+                    }),
+                    true,
+                )
+                .await;
+            assert!(absent.is_null());
+            assert_eq!(
+                reset.await.unwrap().body["data"]["result"]["state"],
+                "cursor_reset"
+            );
+            if let Some(owner) = owner {
+                owner.abort();
+                assert!(owner.await.unwrap_err().is_cancelled());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn firewall_http_distinguishes_recent_no_poll_offline_and_unsupported_agent() {
+        use crate::helpers::testing::send;
+
+        let (test, mut agent) = LiveFirewallTest::start(ReadKind::Status).await;
+        let reads = async |expected: &str, activity_expected: &str| {
+            let status = test.browser_request_for(ReadKind::Status, &test.admin.token);
+            let policy = test.browser_request_for(ReadKind::Policy, &test.admin.token);
+            let activity = test.activity_request(json!({
+                "query":{"op":"start","projection":"redacted","limit":2}
+            }));
+            let (status, policy, activity) = tokio::join!(
+                send(test.app.clone(), status),
+                send(test.app.clone(), policy),
+                send(test.app.clone(), activity),
+            );
+            for response in [&status, &policy, &activity] {
+                assert_eq!(response.status, StatusCode::OK);
+                assert_eq!(response.headers[CACHE_CONTROL], "no-store");
+            }
+            assert_eq!(status.body["data"]["state"], expected);
+            assert_eq!(policy.body["data"]["state"], expected);
+            assert_eq!(activity.body["data"]["result"]["state"], activity_expected);
+            assert!(activity.body["data"]["receipt"].is_null());
+        };
+        reads("unavailable", "unavailable").await;
+        // The fixture uses a one-second Linux wait, so its heartbeat window is 17 seconds.
+        test.hub.clock.advance(jiff::SignedDuration::from_secs(18));
+        reads("offline", "offline").await;
+
+        let settings = test.settings;
+        let waiting = tokio::spawn(async move {
+            agent
+                .post(paths::POLL, &json!({"settings":settings,"sent":2}))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !test.hub.polls.firewall.is_held(test.id) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("held poll without firewall opt-in");
+        reads("unsupportedAgent", "unsupported_agent").await;
+        let reply = waiting.await.unwrap();
+        assert_eq!(reply.status, StatusCode::OK);
+        assert!(reply.body.get("firewall_status").is_none());
+        assert!(reply.body.get("firewall_policy").is_none());
+        assert!(reply.body.get("firewall_activity").is_none());
+    }
+
+    #[tokio::test]
+    async fn live_firewall_status_returns_only_from_the_held_tls_connection() {
+        let (test, agent) = LiveFirewallTest::start(ReadKind::Status).await;
+        let agent = test.successful_read(agent).await;
+        let (mut agent, nonce, result) = test.request(agent).await;
+        let principal = test.auth.service().verify(&test.admin.token).await.unwrap();
+        test.auth
+            .sessions()
+            .unwrap()
+            .logout(&principal)
+            .await
+            .unwrap();
+        assert_eq!(
+            agent.post(test.callback(), &test.reply(nonce)).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let refused = result.await.unwrap();
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert!(refused.body.get("data").is_none());
+    }
+
+    #[tokio::test]
+    async fn firewall_grants_authorize_live_reads_and_reissued_scope_cannot_restore_an_activity_receipt()
+     {
+        use headquarter_core::{FirewallReadGrantInput, FirewallReadScope};
+
+        let (test, agent) = LiveFirewallTest::start(ReadKind::Policy).await;
+        let reader = crate::helpers::testing::account(
+            &test.auth,
+            &test.admin,
+            "firewall_reader",
+            rsauth::Role::Administrator,
+        )
+        .await;
+        let owner = Caller::Account {
+            id: test.admin.id,
+            level: Level::Administrator,
+        };
+        let grant = async |revision, activity, destinations| {
+            test.hub
+                .devices
+                .set_firewall_read_grant(
+                    &owner,
+                    test.id,
+                    revision,
+                    FirewallReadGrantInput {
+                        grantee: reader.id,
+                        scope: FirewallReadScope {
+                            policy: true,
+                            activity,
+                            destinations,
+                            policy_destinations: false,
+                            management: false,
+                        },
+                        expires_at: None,
+                    },
+                )
+                .await
+                .unwrap()
+        };
+        let activity_request = |query: Value, receipt: Value| {
+            Request::post(format!("/api/v1/devices/{}/firewall/activity", test.id))
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {}", reader.token),
+                )
+                .header(CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(
+                    json!({"query":query,"receipt":receipt}).to_string(),
+                ))
+                .unwrap()
+        };
+        let policy_request = || test.browser_request(&reader.token);
+        let run = async |mut agent: Agent, request| {
+            let settings = test.settings;
+            let poll = tokio::spawn(async move {
+                let result = agent.post(paths::POLL, &json!({
+                    "settings":settings,"firewall_policy":true,"firewall_activity":true,"sent":2
+                })).await;
+                (agent, result)
+            });
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !test.hub.polls.firewall.is_held(test.id) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let browser = tokio::spawn(crate::helpers::testing::send(test.app.clone(), request));
+            let (agent, offer) = poll.await.unwrap();
+            (agent, offer.body, browser)
+        };
+        let start = json!({"op":"start","projection":"redacted","limit":2});
+        let policy_only = grant(0, false, false).await;
+        let refused = crate::helpers::testing::send(
+            test.app.clone(),
+            activity_request(start.clone(), Value::Null),
+        )
+        .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        let (mut agent, policy, browser) = run(agent, policy_request()).await;
+        let nonce = policy["firewall_policy"]["nonce"].clone();
+        assert!(nonce.is_string());
+        agent.post(test.callback(), &test.reply(nonce)).await;
+        assert_eq!(browser.await.unwrap().body["data"]["state"], "available");
+
+        let redacted = grant(policy_only, true, false).await;
+        let refused = crate::helpers::testing::send(
+            test.app.clone(),
+            activity_request(
+                json!({"op":"start","projection":"with_destinations","limit":2}),
+                Value::Null,
+            ),
+        )
+        .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        let (mut agent, activity, browser) = run(agent, activity_request(start, Value::Null)).await;
+        let offer = &activity["firewall_activity"];
+        assert_eq!(offer["query"]["projection"], "redacted");
+        agent.post(paths::FIREWALL_ACTIVITY_REPLY, &json!({
+            "view":offer["view"],"nonce":offer["read"]["nonce"],"sent":3,
+            "result":{"state":"page","activity":{
+                "generation":"fixture:activity:1","entries":[],"has_older":false,"can_read_changes":true
+            }}
+        })).await;
+        let receipt = browser.await.unwrap().body["data"]["receipt"].clone();
+        assert!(receipt.is_string());
+
+        let reissued = grant(redacted, true, true).await;
+        let stale = crate::helpers::testing::send(
+            test.app.clone(),
+            activity_request(json!({"op":"incremental","limit":2}), receipt),
+        )
+        .await;
+        assert_eq!(stale.body["data"]["result"]["state"], "cursor_reset");
+
+        let (mut agent, policy, browser) = run(agent, policy_request()).await;
+        test.hub
+            .devices
+            .revoke_firewall_read_grant(&owner, test.id, reissued, reader.id)
+            .await
+            .unwrap();
+        test.hub.polls.firewall.invalidate_granted_reads(test.id);
+        agent
+            .post(
+                test.callback(),
+                &test.reply(policy["firewall_policy"]["nonce"].clone()),
+            )
+            .await;
+        let refused = browser.await.unwrap();
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert!(refused.body.get("data").is_none());
+    }
+
+    #[tokio::test]
+    async fn firewall_status_http_coalesces_only_the_same_interactive_session() {
+        let (test, agent) = LiveFirewallTest::start(ReadKind::Status).await;
+        let other = crate::helpers::testing::sign_in(&test.auth, "admin").await;
+        assert_eq!(other.id, test.admin.id);
+        let principal = test.auth.service().verify(&test.admin.token).await.unwrap();
+        let other_principal = test.auth.service().verify(&other.token).await.unwrap();
+        assert_ne!(principal.session_id, other_principal.session_id);
+
+        let (mut agent, nonce, leader) = test.request(agent).await;
+        let follower = tokio::spawn(crate::helpers::testing::send(
+            test.app.clone(),
+            test.browser_request(&test.admin.token),
+        ));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while test.hub.polls.firewall.readers(test.id) != 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("same-session status follower joined the one held read");
+
+        let busy = tokio::time::timeout(
+            Duration::from_secs(1),
+            crate::helpers::testing::send(test.app.clone(), test.browser_request(&other.token)),
+        )
+        .await
+        .expect("a separate session did not join the held read");
+        assert_eq!(busy.status, StatusCode::OK);
+        assert_eq!(busy.body["data"]["state"], "unavailable");
+        assert_eq!(test.hub.polls.firewall.readers(test.id), 2);
+
+        assert_eq!(
+            agent.post(test.callback(), &test.reply(nonce)).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let first = leader.await.unwrap();
+        let second = follower.await.unwrap();
+        for answer in [&first, &second] {
+            assert_eq!(answer.status, StatusCode::OK);
+            assert_eq!(answer.headers[CACHE_CONTROL], "no-store");
+            assert_eq!(answer.body["data"]["state"], "available");
+        }
+        assert_eq!(first.body, second.body);
+        assert_eq!(test.hub.polls.firewall.readers(test.id), 0);
+    }
+
+    #[tokio::test]
+    async fn live_firewall_status_and_policy_report_expired_reads() {
+        let read_without_reply = async |kind| {
+            let (test, agent) = LiveFirewallTest::start(kind).await;
+            let (_agent, _offer, response) = test.request(agent).await;
+            let response = response.await.unwrap();
+            assert_eq!(response.status, StatusCode::OK);
+            assert_eq!(response.headers[CACHE_CONTROL], "no-store");
+            assert_eq!(response.body["data"], json!({ "state": "timedOut" }));
+            assert_eq!(test.hub.polls.firewall.readers(test.id), 0);
+        };
+        tokio::join!(
+            read_without_reply(ReadKind::Status),
+            read_without_reply(ReadKind::Policy),
+        );
+    }
+
+    #[tokio::test]
+    async fn device_detail_advertises_firewall_preview_only_with_current_management_access() {
+        use headquarter_core::{Clock, FirewallReadGrantInput, FirewallReadScope};
+
+        use crate::helpers::testing;
+
+        let mut config = testing::config();
+        config.palladium = crate::config::PalladiumConfig::new(true, None);
+        let (test, _agent) = LiveFirewallTest::start_with_config(ReadKind::Policy, config).await;
+        let get = async |path: &str, token: &str| {
+            let request = Request::get(path)
+                .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = testing::send(test.app.clone(), request).await;
+            assert_eq!(response.status, StatusCode::OK);
+            response.body
+        };
+        let path = format!("/api/v1/devices/{}", test.id);
+        let owner = Caller::Account {
+            id: test.admin.id,
+            level: Level::Administrator,
+        };
+        assert_eq!(
+            get(&path, &test.admin.token).await["data"]["firewallPreview"],
+            true
+        );
+        let list = get("/api/v1/devices", &test.admin.token).await;
+        assert!(list["items"][0].get("firewallPreview").is_none());
+
+        let delegate = testing::account(
+            &test.auth,
+            &test.admin,
+            "preview_delegate",
+            rsauth::Role::Administrator,
+        )
+        .await;
+        assert!(
+            get(&path, &delegate.token).await["data"]
+                .get("firewallPreview")
+                .is_none()
+        );
+        let mut grant = FirewallReadGrantInput {
+            grantee: delegate.id,
+            scope: FirewallReadScope {
+                policy: false,
+                activity: false,
+                destinations: false,
+                policy_destinations: false,
+                management: true,
+            },
+            expires_at: Some(test.hub.clock.now() + jiff::SignedDuration::from_secs(5)),
+        };
+        let revision = test
+            .hub
+            .devices
+            .set_firewall_read_grant(&owner, test.id, 0, grant)
+            .await
+            .unwrap();
+        assert!(
+            get(&path, &delegate.token).await["data"]
+                .get("firewallPreview")
+                .is_none()
+        );
+        grant.scope.policy = true;
+        let revision = test
+            .hub
+            .devices
+            .set_firewall_read_grant(&owner, test.id, revision, grant)
+            .await
+            .unwrap();
+        assert_eq!(
+            get(&path, &delegate.token).await["data"]["firewallPreview"],
+            true
+        );
+
+        test.hub.clock.advance(jiff::SignedDuration::from_secs(6));
+        let expired = get(&path, &delegate.token).await;
+        assert_eq!(expired["data"]["online"], true);
+        assert!(expired["data"].get("firewallPreview").is_none());
+
+        test.hub
+            .devices
+            .revoke_firewall_read_grant(&owner, test.id, revision, delegate.id)
+            .await
+            .unwrap();
+        assert!(
+            get(&path, &delegate.token).await["data"]
+                .get("firewallPreview")
+                .is_none()
+        );
+
+        let restrict = Request::patch(&path)
+            .header(
+                axum::http::header::AUTHORIZATION,
+                format!("Bearer {}", test.admin.token),
+            )
+            .header(CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(r#"{"readOnly":true}"#))
+            .unwrap();
+        assert_eq!(
+            testing::send(test.app.clone(), restrict).await.status,
+            StatusCode::OK
+        );
+        let read_only = get(&path, &test.admin.token).await;
+        assert_eq!(read_only["data"]["readOnly"], true);
+        assert!(read_only["data"].get("firewallPreview").is_none());
+
+        test.hub.clock.advance(jiff::SignedDuration::from_secs(120));
+        let offline = get(&path, &test.admin.token).await;
+        assert_eq!(offline["data"]["online"], false);
+        assert!(offline["data"].get("firewallPreview").is_none());
+    }
+
+    #[tokio::test]
+    async fn firewall_policy_http_reuses_only_with_live_proof_and_bypasses_on_refresh() {
+        let (test, agent) = LiveFirewallTest::start(ReadKind::Policy).await;
+        let proof = json!({"version":1,"stamp":{
+            "device":"fixture-daemon","grant_generation":"grant:1",
+            "cache":{"enabled":true,"generation":"cache:1","status_ttl_seconds":30,
+                "rules_ttl_seconds":30,"activity_ttl_seconds":30,"max_memory_mb":1},
+            "revisions":{"rules_revision":"r:1","status_revision":"e:status:1:false","inventory_revision":null}
+        }});
+        let respond = async |agent: &mut Agent, reply: Value| {
+            assert_eq!(
+                agent.post(paths::FIREWALL_POLICY, &reply).await.status,
+                StatusCode::NO_CONTENT
+            );
+        };
+        let (mut agent, initial, result) = test
+            .conditional_request(agent, &test.admin.token, false, false)
+            .await;
+        assert_eq!(initial["firewall_policy_conditional"], json!({}));
+        let mut full = test.reply(initial["firewall_policy"]["nonce"].clone());
+        full["proof"] = proof.clone();
+        respond(&mut agent, full.clone()).await;
+        let initial = result.await.unwrap();
+        assert_eq!(initial.status, StatusCode::OK);
+        assert_eq!(initial.headers[CACHE_CONTROL], "no-store");
+        assert_eq!(initial.body["data"]["state"], "available");
+        assert!(initial.body["data"].get("proof").is_none());
+
+        let (mut agent, hit, result) = test
+            .conditional_request(agent, &test.admin.token, false, false)
+            .await;
+        assert_eq!(hit["firewall_policy_conditional"]["known"], proof["stamp"]);
+        respond(
+            &mut agent,
+            json!({"nonce":hit["firewall_policy"]["nonce"],"sent":3,
+            "result":{"state":"unchanged"},"proof":proof}),
+        )
+        .await;
+        assert_eq!(result.await.unwrap().body, initial.body);
+
+        let (mut agent, forced, result) = test
+            .conditional_request(agent, &test.admin.token, true, false)
+            .await;
+        assert_eq!(forced["firewall_policy_conditional"], json!({}));
+        full["nonce"] = forced["firewall_policy"]["nonce"].clone();
+        respond(&mut agent, full.clone()).await;
+        assert_eq!(result.await.unwrap().body, initial.body);
+
+        let (mut agent, sensitive, result) = test
+            .conditional_request(agent, &test.admin.token, false, true)
+            .await;
+        assert_eq!(
+            sensitive["firewall_policy_conditional"],
+            json!({"with_destinations":true})
+        );
+        let mut destinations = full.clone();
+        destinations["nonce"] = sensitive["firewall_policy"]["nonce"].clone();
+        destinations["result"]["snapshot"]["with_destinations"] = json!(true);
+        destinations["result"]["snapshot"]["rules"][0]["destinations"] = json!({"saved_sites":[]});
+        respond(&mut agent, destinations).await;
+        let sensitive = result.await.unwrap().body;
+        assert_eq!(sensitive["data"]["policy"]["withDestinations"], true);
+        assert_eq!(
+            sensitive["data"]["policy"]["rules"][0]["destinations"]["savedSites"],
+            json!([])
+        );
+
+        let (mut agent, hit, result) = test
+            .conditional_request(agent, &test.admin.token, false, true)
+            .await;
+        assert_eq!(
+            hit["firewall_policy_conditional"]["with_destinations"],
+            true
+        );
+        assert_eq!(hit["firewall_policy_conditional"]["known"], proof["stamp"]);
+        respond(
+            &mut agent,
+            json!({"nonce":hit["firewall_policy"]["nonce"], "sent":5,
+            "result":{"state":"unchanged"},"proof":proof}),
+        )
+        .await;
+        assert_eq!(result.await.unwrap().body, sensitive);
+
+        let (mut agent, redacted, result) = test
+            .conditional_request(agent, &test.admin.token, false, false)
+            .await;
+        assert!(
+            redacted["firewall_policy_conditional"]
+                .get("with_destinations")
+                .is_none()
+        );
+        respond(
+            &mut agent,
+            json!({"nonce":redacted["firewall_policy"]["nonce"], "sent":6,
+            "result":{"state":"unchanged"},"proof":proof}),
+        )
+        .await;
+        assert_eq!(result.await.unwrap().body, initial.body);
+        drop(agent);
+
+        let other = Agent::connect(&test.hub, Some(&test.identity), test.hub.pin())
+            .await
+            .unwrap();
+        let (mut agent, reconnected, result) = test
+            .conditional_request(other, &test.admin.token, false, false)
+            .await;
+        assert_eq!(reconnected["firewall_policy_conditional"], json!({}));
+        full["nonce"] = reconnected["firewall_policy"]["nonce"].clone();
+        respond(&mut agent, full).await;
+        assert_eq!(result.await.unwrap().body, initial.body);
+    }
+
+    #[tokio::test]
+    async fn firewall_status_http_reuses_only_with_live_proof_for_the_same_session() {
+        let (test, agent) = LiveFirewallTest::start(ReadKind::Status).await;
+        let token = &test.admin.token;
+        let other = crate::helpers::testing::sign_in(&test.auth, "admin").await;
+        let proof = json!({
+            "device":"fixture-daemon","grant_generation":"grant:1","status_revision":"e:status:1:false",
+            "cache":{"enabled":true,"generation":"cache:1","status_ttl_seconds":30,
+                "rules_ttl_seconds":0,"activity_ttl_seconds":0,"max_memory_mb":1}
+        });
+        let (mut agent, initial, result) =
+            test.conditional_request(agent, token, false, false).await;
+        assert_eq!(initial["firewall_status_conditional"], json!({}));
+        let mut full = test.reply(initial["firewall_status"]["nonce"].clone());
+        full["cache_proof"] = proof.clone();
+        assert_eq!(
+            agent.post(paths::FIREWALL_STATUS, &full).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let initial = result.await.unwrap();
+        assert_eq!(initial.body["data"]["state"], "available");
+        assert_eq!(initial.headers[CACHE_CONTROL], "no-store");
+        assert!(initial.body["data"].get("cache_proof").is_none());
+
+        let (mut agent, hit, result) = test.conditional_request(agent, token, false, false).await;
+        assert_eq!(hit["firewall_status_conditional"]["known"], proof);
+        let unchanged = json!({
+            "nonce":hit["firewall_status"]["nonce"],"sent":3,
+            "result":{"state":"unchanged"},"cache_proof":proof
+        });
+        assert_eq!(
+            agent.post(paths::FIREWALL_STATUS, &unchanged).await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(result.await.unwrap().body, initial.body);
+
+        let (mut agent, different, result) = test
+            .conditional_request(agent, &other.token, false, false)
+            .await;
+        assert_eq!(different["firewall_status_conditional"], json!({}));
+        full["nonce"] = different["firewall_status"]["nonce"].clone();
+        assert_eq!(
+            agent.post(paths::FIREWALL_STATUS, &full).await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(result.await.unwrap().body, initial.body);
+
+        let (mut agent, forced, result) = test.conditional_request(agent, token, true, false).await;
+        assert_eq!(forced["firewall_status_conditional"], json!({}));
+        let plain = test.reply(forced["firewall_status"]["nonce"].clone());
+        assert_eq!(
+            agent.post(paths::FIREWALL_STATUS, &plain).await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(result.await.unwrap().body, initial.body);
+
+        let (mut agent, disabled, result) =
+            test.conditional_request(agent, token, false, false).await;
+        assert_eq!(disabled["firewall_status_conditional"], json!({}));
+        let plain = test.reply(disabled["firewall_status"]["nonce"].clone());
+        assert_eq!(
+            agent.post(paths::FIREWALL_STATUS, &plain).await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(result.await.unwrap().body, initial.body);
+    }
+
+    #[tokio::test]
+    async fn firewall_status_stays_live_without_a_candidate_in_valkey_mode() {
+        let mut config = crate::helpers::testing::config();
+        config.firewall_cache = crate::FirewallCacheConfig::Valkey(None);
+        let (test, mut agent) = LiveFirewallTest::start_with_config(ReadKind::Status, config).await;
+        for _ in 0..2 {
+            let (mut current, offer, result) = test
+                .conditional_request(agent, &test.admin.token, false, false)
+                .await;
+            assert_eq!(offer["firewall_status_conditional"], json!({}));
+            let mut full = test.reply(offer["firewall_status"]["nonce"].clone());
+            full["cache_proof"] = json!({
+                "device":"fixture-daemon","grant_generation":"grant:1","status_revision":"e:status:1:false",
+                "cache":{"enabled":true,"generation":"cache:1","status_ttl_seconds":30,
+                    "rules_ttl_seconds":0,"activity_ttl_seconds":0,"max_memory_mb":1}
+            });
+            assert_eq!(
+                current.post(paths::FIREWALL_STATUS, &full).await.status,
+                StatusCode::NO_CONTENT
+            );
+            let answer = result.await.unwrap();
+            assert_eq!(answer.status, StatusCode::OK);
+            assert_eq!(answer.body["data"]["state"], "available");
+            agent = current;
+        }
+    }
+
+    #[tokio::test]
+    async fn firewall_status_reuses_verified_valkey_only_after_fresh_agent_proof() {
+        check_live_valkey_status(None).await;
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn firewall_status_crosses_workers_only_through_the_live_poll_owner() {
+        use crate::helpers::firewall_worker::tests::TestSocket;
+
+        let socket = TestSocket::new().unwrap();
+        check_live_valkey_status(Some(socket.path())).await;
+    }
+
+    async fn check_live_valkey_status(socket: Option<&std::path::Path>) {
+        use crate::helpers::testing;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let endpoint =
+            crate::FirewallValkeyUrl::parse(&format!("redis://headquarter:disposable@{address}/0"))
+                .unwrap();
+        let mut config = testing::config();
+        config.firewall_cache = crate::FirewallCacheConfig::Valkey(Some(endpoint));
+        let (stored, acknowledged) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(serve_status_cache_fixture(listener, stored));
+
+        if let Some(socket) = socket {
+            config.firewall_worker = crate::FirewallWorker::Owner(socket.to_owned());
+        }
+        let (mut test, agent) = LiveFirewallTest::start_with_config(ReadKind::Status, config).await;
+        let owner = match socket {
+            Some(socket) => Some(start_firewall_forwarder(&mut test, socket).await),
+            None => None,
+        };
+        let (agent, full) = check_status_cache_hit(&test, agent, acknowledged).await;
+        let token = &test.admin.token;
+        let (mut agent, miss, browser) = test.conditional_request(agent, token, false, false).await;
+        assert_eq!(miss["firewall_status_conditional"], json!({}));
+        let plain = test.reply(miss["firewall_status"]["nonce"].clone());
+        assert_eq!(
+            agent.post(paths::FIREWALL_STATUS, &plain).await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(browser.await.unwrap().body, full);
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
+        if let Some(owner) = owner {
+            check_forwarder_session_and_shutdown(&test, agent, owner).await;
+        }
+    }
+
+    async fn check_status_cache_hit(
+        test: &LiveFirewallTest,
+        agent: Agent,
+        acknowledged: tokio::sync::oneshot::Receiver<()>,
+    ) -> (Agent, Value) {
+        let token = &test.admin.token;
+        let (mut agent, first, browser) =
+            test.conditional_request(agent, token, false, false).await;
+        assert_eq!(first["firewall_status_conditional"], json!({}));
+        let proof = json!({
+            "device":"fixture-daemon","grant_generation":"grant:1","status_revision":"e:status:1:false",
+            "cache":{"enabled":true,"generation":"cache:1","status_ttl_seconds":30,
+                "rules_ttl_seconds":0,"activity_ttl_seconds":0,"max_memory_mb":1}
+        });
+        let mut fresh = test.reply(first["firewall_status"]["nonce"].clone());
+        fresh["cache_proof"] = proof.clone();
+        assert_eq!(
+            agent.post(paths::FIREWALL_STATUS, &fresh).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let full = browser.await.unwrap();
+        assert_eq!(full.body["data"]["state"], "available");
+        tokio::time::timeout(Duration::from_secs(2), acknowledged)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let (mut agent, hit, browser) = test.conditional_request(agent, token, false, false).await;
+        assert_eq!(hit["firewall_status_conditional"]["known"], proof);
+        assert!(!browser.is_finished());
+        let reply = json!({
+            "nonce":hit["firewall_status"]["nonce"], "sent":4,
+            "result":{"state":"unchanged"}, "cache_proof":proof
+        });
+        assert_eq!(
+            agent.post(paths::FIREWALL_STATUS, &reply).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let reused = browser.await.unwrap();
+        assert_eq!(reused.body, full.body);
+        assert_eq!(reused.headers[CACHE_CONTROL], "no-store");
+        (agent, full.body)
+    }
+
+    async fn serve_status_cache_fixture(
+        listener: TcpListener,
+        stored: tokio::sync::oneshot::Sender<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        use crate::helpers::firewall_cache::tests::{admit, bulk, command, info};
+
+        let info = info();
+        let mut socket = admit(&listener, &info).await;
+        let put = command(&mut socket).await;
+        assert_eq!(put[0], "PSETEX");
+        assert!(put[1].starts_with("hq:firewall:"));
+        assert!(put[2].parse::<u64>().unwrap() <= 30_000);
+        socket.write_all(b"+OK\r\n").await.unwrap();
+        assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+        stored.send(()).unwrap();
+        drop(socket);
+
+        let mut socket = admit(&listener, &info).await;
+        assert_eq!(command(&mut socket).await, ["GET", &put[1]]);
+        let mut response = String::new();
+        bulk(&mut response, &put[3]);
+        socket.write_all(response.as_bytes()).await.unwrap();
+        drop(socket);
+
+        let mut socket = admit(&listener, &info).await;
+        assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+        drop(socket);
+
+        let mut socket = admit(&listener, &info).await;
+        assert_eq!(command(&mut socket).await, ["GET", &put[1]]);
+        socket.write_all(b"$-1\r\n").await.unwrap();
+        drop(socket);
+
+        let mut socket = admit(&listener, &info).await;
+        assert_eq!(command(&mut socket).await, ["UNLINK", &put[1]]);
+        socket.write_all(b":1\r\n").await.unwrap();
+    }
+
+    async fn start_firewall_forwarder(
+        test: &mut LiveFirewallTest,
+        socket: &std::path::Path,
+    ) -> tokio::task::JoinHandle<()> {
+        start_firewall_forwarder_config(test, socket, crate::helpers::testing::config()).await
+    }
+
+    async fn start_firewall_forwarder_config(
+        test: &mut LiveFirewallTest,
+        socket: &std::path::Path,
+        mut config: crate::AppConfig,
+    ) -> tokio::task::JoinHandle<()> {
+        use crate::helpers::{firewall_worker, testing};
+
+        let owner = firewall_worker::start_owner(socket, test.app.clone())
+            .await
+            .unwrap();
+        config.firewall_worker = crate::FirewallWorker::Forwarder(socket.to_owned());
+        let mut services = testing::services();
+        services.devices = test.hub.devices.clone();
+        services.telemetry = TelemetryService::new(
+            test.hub.repository.clone(),
+            test.hub.repository.clone(),
+            test.hub.clock.clone(),
+            1,
+        );
+        test.app = testing::with_services_and_polls(
+            config,
+            test.auth.clone(),
+            services,
+            Arc::new(Polls::with_clock(test.hub.clock.clone())),
+        );
+
+        let denied = testing::send(test.app.clone(), test.browser_request("invalid")).await;
+        assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
+        let write = Request::delete(format!("/api/v1/devices/{}", test.id))
+            .header(
+                axum::http::header::AUTHORIZATION,
+                format!("Bearer {}", test.admin.token),
+            )
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(
+            testing::send(test.app.clone(), write).await.status,
+            StatusCode::NOT_FOUND
+        );
+        owner
+    }
+
+    async fn check_forwarder_session_and_shutdown(
+        test: &LiveFirewallTest,
+        agent: Agent,
+        owner: tokio::task::JoinHandle<()>,
+    ) {
+        use crate::helpers::testing;
+
+        let other = testing::account(
+            &test.auth,
+            &test.admin,
+            "status_forwarder_admin",
+            rsauth::Role::Administrator,
+        )
+        .await;
+        let (mut agent, pending, browser) = test
+            .conditional_request(agent, &test.admin.token, false, false)
+            .await;
+        let principal = test.auth.service().verify(&test.admin.token).await.unwrap();
+        test.auth
+            .sessions()
+            .unwrap()
+            .logout(&principal)
+            .await
+            .unwrap();
+        let reply = test.reply(pending["firewall_status"]["nonce"].clone());
+        assert_eq!(
+            agent.post(paths::FIREWALL_STATUS, &reply).await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(browser.await.unwrap().body["data"]["state"], "unavailable");
+
+        owner.abort();
+        assert!(owner.await.unwrap_err().is_cancelled());
+        let unavailable = testing::send(test.app.clone(), test.browser_request(&other.token)).await;
+        assert_eq!(unavailable.headers[CACHE_CONTROL], "no-store");
+        assert_eq!(unavailable.body["data"]["state"], "unavailable");
+    }
+
+    #[tokio::test]
+    async fn firewall_policy_valkey_requires_live_proof_and_the_same_instance() {
+        check_live_valkey_policy(None).await;
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn firewall_redacted_policy_crosses_workers_with_current_grant_and_live_proof() {
+        use crate::helpers::firewall_worker::tests::TestSocket;
+
+        let socket = TestSocket::new().unwrap();
+        check_live_valkey_policy(Some(socket.path())).await;
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn forwarded_live_firewall_timeouts_differ_from_owner_outages() {
+        use crate::helpers::{firewall_worker::tests::TestSocket, testing};
+
+        let check = async |kind| {
+            let socket = TestSocket::new().unwrap();
+            let (mut test, agent) = LiveFirewallTest::start(kind).await;
+            let owner = start_firewall_forwarder(&mut test, socket.path()).await;
+
+            let (_agent, _offer, response) = test.request(agent).await;
+            let response = response.await.unwrap();
+            assert_eq!(response.status, StatusCode::OK);
+            assert_eq!(response.headers[CACHE_CONTROL], "no-store");
+            assert_eq!(response.body["data"], json!({ "state": "timedOut" }));
+
+            owner.abort();
+            assert!(owner.await.unwrap_err().is_cancelled());
+            let response =
+                testing::send(test.app.clone(), test.browser_request(&test.admin.token)).await;
+            assert_eq!(response.status, StatusCode::OK);
+            assert_eq!(response.body["data"], json!({ "state": "unavailable" }));
+        };
+        tokio::join!(check(ReadKind::Status), check(ReadKind::Policy));
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn forwarded_policy_expires_while_leaving_the_owner() {
+        use crate::helpers::firewall_worker::tests::TestSocket;
+
+        let socket = TestSocket::new().unwrap();
+        let (mut test, agent) = LiveFirewallTest::start(ReadKind::Policy).await;
+        let (reader, _) = grant_cached_policy_read(&test).await;
+        let clock = test.hub.clock.clone();
+        test.app = test.app.layer(from_fn(
+            move |request: Request<axum::body::Body>, next: Next| {
+                let clock = clock.clone();
+                async move {
+                    let (parts, body) = next.run(request).await.into_parts();
+                    let bytes = axum::body::to_bytes(body, 4096).await.unwrap();
+                    let snapshot: Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(snapshot["data"]["state"], "available");
+                    clock.advance(jiff::SignedDuration::from_secs(3));
+                    axum::response::Response::from_parts(parts, axum::body::Body::from(bytes))
+                }
+            },
+        ));
+        let owner = start_firewall_forwarder(&mut test, socket.path()).await;
+
+        let (mut agent, offer, browser) = test
+            .conditional_request(agent, &reader.token, false, false)
+            .await;
+        post_policy(
+            &mut agent,
+            test.reply(offer["firewall_policy"]["nonce"].clone()),
+        )
+        .await;
+        assert_eq!(browser.await.unwrap().body["data"]["state"], "unavailable");
+        owner.abort();
+        assert!(owner.await.unwrap_err().is_cancelled());
+    }
+
+    async fn check_live_valkey_policy(socket: Option<&std::path::Path>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let endpoint =
+            crate::FirewallValkeyUrl::parse(&format!("redis://headquarter:disposable@{address}/0"))
+                .unwrap();
+        let mut config = crate::helpers::testing::config();
+        config.firewall_cache = crate::FirewallCacheConfig::Valkey(Some(endpoint));
+        let (stored, acknowledged) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(serve_policy_cache_fixture(listener, stored));
+
+        if let Some(socket) = socket {
+            config.firewall_worker = crate::FirewallWorker::Owner(socket.to_owned());
+        }
+
+        let (mut test, agent) = LiveFirewallTest::start_with_config(ReadKind::Policy, config).await;
+        let (reader, revision) = grant_cached_policy_read(&test).await;
+        let owner = match socket {
+            Some(socket) => {
+                let app = test.app.clone();
+                let task = start_firewall_forwarder(&mut test, socket).await;
+                Some((app, task))
+            }
+            None => None,
+        };
+        let token = &reader.token;
+        let proof = json!({"version":1,"stamp":{
+            "device":"fixture-daemon","grant_generation":"grant:1",
+            "cache":{"enabled":true,"generation":"cache:1","status_ttl_seconds":30,
+                "rules_ttl_seconds":30,"activity_ttl_seconds":30,"max_memory_mb":1},
+            "revisions":{"rules_revision":"r:1","status_revision":"e:status:1:false","inventory_revision":null}
+        }});
+        let (mut agent, first, browser) =
+            test.conditional_request(agent, token, false, false).await;
+        assert_eq!(first["firewall_policy_conditional"], json!({}));
+        let mut full = test.reply(first["firewall_policy"]["nonce"].clone());
+        full["proof"] = proof.clone();
+        post_policy(&mut agent, full.clone()).await;
+        let initial = browser.await.unwrap();
+        assert_eq!(initial.body["data"]["state"], "available");
+        tokio::time::timeout(Duration::from_secs(2), acknowledged)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let agent = if let Some((app, _)) = &owner {
+            let mut request = test.browser_request(token);
+            *request.uri_mut() = format!("{}?withDestinations=true", request.uri())
+                .parse()
+                .unwrap();
+            let refused = crate::helpers::testing::send(test.app.clone(), request).await;
+            assert_eq!(refused.status, StatusCode::FORBIDDEN);
+            assert!(refused.body.get("data").is_none());
+            let forwarder = std::mem::replace(&mut test.app, app.clone());
+            let agent = check_policy_destinations(&test, agent, token, full).await;
+            test.app = forwarder;
+            agent
+        } else {
+            check_policy_destinations(&test, agent, token, full).await
+        };
+
+        let agent =
+            check_forwardable_policy_cache(&test, agent, token, &proof, &initial.body).await;
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
+        if let Some((_, owner)) = owner {
+            check_forwarder_policy_revocation(&test, agent, reader, revision).await;
+            owner.abort();
+            assert!(owner.await.unwrap_err().is_cancelled());
+        }
+    }
+
+    async fn check_forwardable_policy_cache(
+        test: &LiveFirewallTest,
+        mut agent: Agent,
+        token: &str,
+        proof: &Value,
+        initial: &Value,
+    ) -> Agent {
+        for restarted in [false, true] {
+            let (mut caller, hit, browser) =
+                test.conditional_request(agent, token, false, false).await;
+            assert_eq!(hit["firewall_policy_conditional"]["known"], proof["stamp"]);
+            assert!(!browser.is_finished());
+            post_policy(
+                &mut caller,
+                json!({"nonce":hit["firewall_policy"]["nonce"],"sent":4,
+                "result":{"state":"unchanged"},"proof":proof}),
+            )
+            .await;
+            let reused = browser.await.unwrap();
+            assert_eq!(reused.headers[CACHE_CONTROL], "no-store");
+            if restarted {
+                assert_eq!(reused.body["data"]["state"], "unavailable");
+            } else {
+                assert_eq!(&reused.body, initial);
+            }
+            agent = caller;
+        }
+
+        let (mut agent, miss, browser) = test.conditional_request(agent, token, false, false).await;
+        assert_eq!(miss["firewall_policy_conditional"], json!({}));
+        post_policy(
+            &mut agent,
+            test.reply(miss["firewall_policy"]["nonce"].clone()),
+        )
+        .await;
+        assert_eq!(&browser.await.unwrap().body, initial);
+        agent
+    }
+
+    async fn check_policy_destinations(
+        test: &LiveFirewallTest,
+        agent: Agent,
+        token: &str,
+        full: Value,
+    ) -> Agent {
+        let (mut agent, destinations, browser) =
+            test.conditional_request(agent, token, false, true).await;
+        assert_eq!(
+            destinations["firewall_policy_conditional"],
+            json!({"with_destinations":true})
+        );
+        let mut sensitive = full;
+        sensitive["nonce"] = destinations["firewall_policy"]["nonce"].clone();
+        sensitive["result"]["snapshot"]["with_destinations"] = json!(true);
+        sensitive["result"]["snapshot"]["rules"][0]["destinations"] = json!({"saved_sites":[]});
+        post_policy(&mut agent, sensitive).await;
+        assert_eq!(
+            browser.await.unwrap().body["data"]["policy"]["withDestinations"],
+            true
+        );
+        agent
+    }
+
+    async fn post_policy(agent: &mut Agent, reply: Value) {
+        assert_eq!(
+            agent.post(paths::FIREWALL_POLICY, &reply).await.status,
+            StatusCode::NO_CONTENT
+        );
+    }
+
+    async fn grant_cached_policy_read(
+        test: &LiveFirewallTest,
+    ) -> (crate::helpers::testing::Account, i64) {
+        use headquarter_core::{Clock, FirewallReadGrantInput, FirewallReadScope};
+
+        let reader = crate::helpers::testing::account(
+            &test.auth,
+            &test.admin,
+            "valkey_policy_reader",
+            rsauth::Role::Administrator,
+        )
+        .await;
+        let revision = test
+            .hub
+            .devices
+            .set_firewall_read_grant(
+                &Caller::Account {
+                    id: test.admin.id,
+                    level: Level::Administrator,
+                },
+                test.id,
+                0,
+                FirewallReadGrantInput {
+                    grantee: reader.id,
+                    scope: FirewallReadScope {
+                        policy: true,
+                        activity: false,
+                        destinations: false,
+                        policy_destinations: true,
+                        management: false,
+                    },
+                    expires_at: Some(
+                        test.hub.clock.now() + jiff::SignedDuration::from_millis(2500),
+                    ),
+                },
+            )
+            .await
+            .unwrap();
+        (reader, revision)
+    }
+
+    async fn check_forwarder_policy_revocation(
+        test: &LiveFirewallTest,
+        agent: Agent,
+        reader: crate::helpers::testing::Account,
+        revision: i64,
+    ) {
+        let (mut agent, read, browser) = test
+            .conditional_request(agent, &reader.token, true, false)
+            .await;
+        assert_eq!(read["firewall_policy_conditional"], json!({}));
+        test.hub
+            .devices
+            .revoke_firewall_read_grant(
+                &Caller::Account {
+                    id: test.admin.id,
+                    level: Level::Administrator,
+                },
+                test.id,
+                revision,
+                reader.id,
+            )
+            .await
+            .unwrap();
+        post_policy(
+            &mut agent,
+            test.reply(read["firewall_policy"]["nonce"].clone()),
+        )
+        .await;
+        assert_eq!(browser.await.unwrap().body["data"]["state"], "unavailable");
+        let revoked =
+            crate::helpers::testing::send(test.app.clone(), test.browser_request(&reader.token))
+                .await;
+        assert_eq!(revoked.status, StatusCode::FORBIDDEN);
+    }
+
+    async fn serve_policy_cache_fixture(
+        listener: TcpListener,
+        stored: tokio::sync::oneshot::Sender<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        use crate::helpers::firewall_cache::tests::{admit, bulk, command, info};
+
+        let info = info();
+        let restarted = info
+            .lines()
+            .find_map(|line| line.strip_prefix("run_id:"))
+            .map(|run_id| info.replace(run_id, &"f".repeat(40)))
+            .unwrap();
+        let mut socket = admit(&listener, &info).await;
+        let put = command(&mut socket).await;
+        assert_eq!(put[0], "PSETEX");
+        assert!(put[1].starts_with("hq:firewall:"));
+        assert!(put[2].parse::<u64>().unwrap() <= 2_500);
+        let payload: Value = serde_json::from_str(&put[3]).unwrap();
+        assert!(payload.get("with_destinations").is_none());
+        assert!(payload["rules"][0].get("destinations").is_none());
+        socket.write_all(b"+OK\r\n").await.unwrap();
+        assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+        drop(socket);
+        stored.send(()).unwrap();
+
+        for admitted in [&info, &restarted] {
+            let mut socket = admit(&listener, &info).await;
+            assert_eq!(command(&mut socket).await, ["GET", &put[1]]);
+            let mut response = String::new();
+            bulk(&mut response, &put[3]);
+            socket.write_all(response.as_bytes()).await.unwrap();
+            drop(socket);
+
+            let mut socket = admit(&listener, admitted).await;
+            assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+        }
+
+        // Retirement checks the instance before trying to remove the old key.
+        let mut socket = admit(&listener, &restarted).await;
+        assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn firewall_policy_http_coalesces_the_same_session_and_keeps_refresh_separate() {
+        let (test, agent) = LiveFirewallTest::start(ReadKind::Policy).await;
+        let (mut agent, nonce, leader) = test.request(agent).await;
+        let follower = tokio::spawn(crate::helpers::testing::send(
+            test.app.clone(),
+            test.browser_request(&test.admin.token),
+        ));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while test.hub.polls.firewall.readers(test.id) != 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("second browser request joined the outstanding device offer");
+
+        let mut refresh = test.browser_request(&test.admin.token);
+        *refresh.uri_mut() = format!("/api/v1/devices/{}/firewall/policy?refresh=true", test.id)
+            .parse()
+            .unwrap();
+        let busy = tokio::time::timeout(
+            Duration::from_secs(1),
+            crate::helpers::testing::send(test.app.clone(), refresh),
+        )
+        .await
+        .expect("a different refresh choice neither joined nor got another offer");
+        assert_eq!(busy.body["data"]["state"], "unavailable");
+
+        assert_eq!(
+            agent.post(test.callback(), &test.reply(nonce)).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let first = leader.await.unwrap();
+        let second = follower.await.unwrap();
+        for answer in [&first, &second] {
+            assert_eq!(answer.status, StatusCode::OK);
+            assert_eq!(answer.headers[CACHE_CONTROL], "no-store");
+            assert_eq!(answer.body["data"]["state"], "available");
+        }
+        assert_eq!(first.body, second.body);
+        assert_eq!(test.hub.polls.firewall.readers(test.id), 0);
+    }
+
+    #[tokio::test]
+    async fn live_firewall_policy_requires_the_owner_admin_and_originating_connection() {
+        use crate::helpers::testing;
+
+        let (test, agent) = LiveFirewallTest::start(ReadKind::Policy).await;
+        let other = testing::account(
+            &test.auth,
+            &test.admin,
+            "other_admin",
+            rsauth::Role::Administrator,
+        )
+        .await;
+        let refused = testing::send(test.app.clone(), test.browser_request(&other.token)).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert!(refused.body.get("data").is_none());
+        let agent = test.successful_read(agent).await;
+        let (mut agent, nonce, result) = test.request(agent).await;
+        test.hub
+            .devices
+            .update(
+                &test.hub.admin,
+                test.id,
+                headquarter_core::DeviceUpdate {
+                    owner: Some(other.id),
+                    name: None,
+                    read_only: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            agent.post(test.callback(), &test.reply(nonce)).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let refused = result.await.unwrap();
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert!(refused.body.get("data").is_none());
+    }
+
+    #[tokio::test]
+    async fn policy_preview_requires_management_and_its_originating_tls_connection() {
+        use crate::helpers::testing;
+
+        let (test, mut agent) = LiveFirewallTest::start(ReadKind::PolicyPreview).await;
+        let other = testing::account(
+            &test.auth,
+            &test.admin,
+            "preview_other",
+            rsauth::Role::Administrator,
+        )
+        .await;
+        let mut wrong_connection = Agent::connect(&test.hub, Some(&test.identity), test.hub.pin())
+            .await
+            .unwrap();
+        let query = json!({
+            "target": {"kind": "application", "id": "/opt/preview"},
+            "expected_revision": "fixture:rules:1", "expected_incarnation": null,
+            "rule": {"mode": "block", "sites": []}
+        });
+        let request = |token: &str, body: &Value| {
+            Request::post(format!(
+                "/api/v1/devices/{}/firewall/policy/preview",
+                test.id
+            ))
+            .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap()
+        };
+        let refused = testing::send(test.app.clone(), request(&other.token, &query)).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert!(refused.body.get("data").is_none());
+
+        let secret = "private-preview-value-marker";
+        let mut malformed = query.clone();
+        malformed["rule"]["mode"] = json!(secret);
+        let rejected =
+            testing::send(test.app.clone(), request(&test.admin.token, &malformed)).await;
+        assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+        assert_eq!(rejected.body["code"], "VALIDATION_ERROR");
+        assert!(!rejected.body.to_string().contains(secret));
+
+        let settings = test.settings;
+        let waiting = tokio::spawn(async move {
+            let answer = agent
+                .post(
+                    paths::POLL,
+                    &json!({"settings":settings,"firewall_policy_preview":true,"sent":2}),
+                )
+                .await;
+            (agent, answer)
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !test.hub.polls.firewall.is_held(test.id) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let browser = tokio::spawn(testing::send(
+            test.app.clone(),
+            request(&test.admin.token, &query),
+        ));
+        let (mut agent, offered) = waiting.await.unwrap();
+        assert_eq!(offered.status, StatusCode::OK);
+        assert_eq!(offered.headers[CACHE_CONTROL], "no-store");
+        assert_eq!(offered.body["firewall_policy_preview"]["preview"], query);
+        let nonce = offered.body["firewall_policy_preview"]["read"]["nonce"].clone();
+        assert!(nonce.is_string());
+        let forged = json!({"nonce":nonce,"sent":3,"result":{"state":"available","preview":{"can_activate":true}}});
+        assert_eq!(
+            wrong_connection.post(test.callback(), &forged).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let stale = json!({"nonce":nonce,"sent":4,"result":{"state":"stale_revision"}});
+        assert_eq!(
+            agent.post(test.callback(), &stale).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let answer = browser.await.unwrap();
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.headers[CACHE_CONTROL], "no-store");
+        assert_eq!(answer.body["data"], json!({"state":"stale_revision"}));
     }
 
     fn enroll(token: &Token) -> Value {

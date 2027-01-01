@@ -13,8 +13,15 @@ case "$target" in
   # plus the updater; +120 to +190 KiB stripped, +50 to +75 KiB xz. Raised again for #36 (log
   # sources: journal, logread, container logs, files, the log buffer): +74 to +112 KiB stripped,
   # +30 KiB xz over main on 2026-12-19. About 5% over the new sizes.
-  x86_64-unknown-linux-musl) budget_kib=2380 ;; # 2264 KiB on 2026-12-19 (#36)
-  aarch64-unknown-linux-musl) budget_kib=1900 ;; # 1805 KiB
+  # The 64-bit Linux binaries ship opt-in Palladium status, policy and Activity in the
+  # same packages for standalone use and ZTNET (#208). Compared with the feature-off
+  # builds, x86_64 adds 214 KiB stripped (77 KiB xz), and aarch64 adds 171 KiB (71 KiB xz).
+  # Full Policy reads add 36.6 KiB on x86_64 and 26.1 KiB on aarch64 for the
+  # scoped confirmed export and rule validation. Keep the prior margin, rounded to 5 KiB.
+  # Live rule preview (#209) adds 22.3 KiB on x86_64 and 17.0 KiB on aarch64
+  # for the typed poll and scoped validation. Preserve the margin rounded to 5 KiB.
+  x86_64-unknown-linux-musl) budget_kib=2660 ;;
+  aarch64-unknown-linux-musl) budget_kib=2125 ;;
   armv7-unknown-linux-musleabihf) budget_kib=1605 ;; # 1528 KiB
   mipsel-unknown-linux-musl) budget_kib=2410 ;; # 2296 KiB
   mips-unknown-linux-musl) budget_kib=2410 ;; # 2294 KiB

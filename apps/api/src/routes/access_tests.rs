@@ -2,16 +2,21 @@
 //! and an administrator, against a table. A route that is not in the table fails the test, so a
 //! new one cannot arrive without saying who may call it.
 
+use std::sync::Arc;
+
+use axum::Router;
 use axum::body::Body;
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
-use axum::http::{Method, Request};
-use headquarter_core::Enroll;
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::{Method, Request, StatusCode};
+use headquarter_core::testing::MemoryHubKeys;
+use headquarter_core::{DeviceService, Enroll};
 use headquarter_protocol::{KeyHash, Platform, Token};
 use rsauth::Role;
 use serde_json::json;
 
+use crate::helpers::accounts::AuthAccounts;
 use crate::helpers::testing::{
-    Account, account, administrator, auth, config, send, services, with_services,
+    Account, PIN, Services, account, administrator, auth, config, send, services, with_services,
 };
 use crate::routes::router;
 
@@ -27,44 +32,12 @@ async fn statuses(method: &str, path: &str) -> Vec<u16> {
         let services = services();
         let app = with_services(config(), auth.clone(), services.clone());
 
-        let request = json!({ "name": "Router", "platform": "openwrt", "ownerId": owner.id });
-        let token = send(
-            app.clone(),
-            build(
-                "POST",
-                "/api/v1/enrollment-tokens",
-                Some(&admin),
-                Some(request),
-            ),
-        )
-        .await;
-        let token: Token = token.body["data"]["token"]
-            .as_str()
-            .expect("token")
-            .parse()
-            .expect("valid token");
-        let device = services
-            .devices
-            .enroll(Enroll {
-                message: headquarter_protocol::Enroll {
-                    token: token.id,
-                    secret: token.secret,
-                    platform: Platform::OpenWrt,
-                    hostname: "OpenWrt".to_owned(),
-                    agent: "0.1.0".to_owned(),
-                    supported: Default::default(),
-                    policy: Default::default(),
-                    sent: 0,
-                },
-                key: KeyHash([1; 32]),
-                address: None,
-            })
-            .await
-            .expect("enrolled")
-            .id
-            .to_string();
-
-        let path = fill(path, &device);
+        let device = enroll_device(&app, &services, &owner, &admin, Platform::OpenWrt).await;
+        let grant = path.ends_with("/firewall/grants/{accountId}");
+        let mut path = fill(path, &device);
+        if grant && method == "DELETE" {
+            path.push_str("?revision=0");
+        }
         let account: [Option<&Account>; 5] = [
             None,
             Some(&member),
@@ -73,15 +46,179 @@ async fn statuses(method: &str, path: &str) -> Vec<u16> {
             Some(&admin),
         ];
         // An empty object, except where it would be refused before anyone asks who calls.
-        let body = match (method, path.ends_with("/log-paths")) {
-            ("GET" | "DELETE", _) => None,
-            (_, true) => Some(json!({ "pattern": "/var/log/app.log" })),
+        let body = match (method, path.ends_with("/log-paths"), grant) {
+            ("GET" | "DELETE", _, _) => None,
+            (_, true, _) => Some(json!({ "pattern": "/var/log/app.log" })),
+            ("PUT", _, true) => Some(grant_input("0")),
+            ("POST", _, _) if path.ends_with("/firewall/policy/preview") => Some(json!({
+                "target": {"kind": "application", "id": "/opt/preview"},
+                "expected_revision": "fixture:rules:1", "expected_incarnation": null,
+                "rule": {"mode": "block"}
+            })),
             _ => Some(json!({})),
         };
         let response = send(app, build(method, &path, account[caller], body)).await;
         statuses.push(response.status.as_u16());
     }
     statuses
+}
+
+async fn enroll_device(
+    app: &Router,
+    services: &Services,
+    owner: &Account,
+    admin: &Account,
+    platform: Platform,
+) -> String {
+    let request = json!({ "name": "Fixture", "platform": platform, "ownerId": owner.id });
+    let token = send(
+        app.clone(),
+        build(
+            "POST",
+            "/api/v1/enrollment-tokens",
+            Some(admin),
+            Some(request),
+        ),
+    )
+    .await;
+    let token: Token = token.body["data"]["token"]
+        .as_str()
+        .expect("token")
+        .parse()
+        .expect("valid token");
+    services
+        .devices
+        .enroll(Enroll {
+            message: headquarter_protocol::Enroll {
+                token: token.id,
+                secret: token.secret,
+                platform,
+                hostname: "fixture".to_owned(),
+                agent: "0.1.0".to_owned(),
+                supported: Default::default(),
+                policy: Default::default(),
+                sent: 0,
+            },
+            key: KeyHash([1; 32]),
+            address: None,
+        })
+        .await
+        .expect("enrolled")
+        .id
+        .to_string()
+}
+
+fn grant_input(revision: &str) -> serde_json::Value {
+    json!({
+        "revision": revision,
+        "scope": { "policy": false, "activity": true, "destinations": true },
+        "expiresAt": null
+    })
+}
+
+#[tokio::test]
+async fn a_device_owner_can_grant_and_revoke_with_the_current_revision() {
+    let auth = auth().await;
+    let reader = administrator(&auth).await;
+    let owner = account(&auth, &reader, "owner", Role::User).await;
+    let member = account(&auth, &reader, "member", Role::User).await;
+    let mut services = services();
+    services.devices = DeviceService::new(
+        services.repository.clone(),
+        Arc::new(AuthAccounts(auth.clone())),
+        services.clock.clone(),
+        Arc::new(MemoryHubKeys::new(PIN)),
+    );
+    let app = with_services(config(), auth, services.clone());
+    let device = enroll_device(&app, &services, &owner, &reader, Platform::Linux).await;
+    let approve = format!("/api/v1/devices/{device}/approve");
+    assert_eq!(
+        send(app.clone(), build("POST", &approve, Some(&reader), None))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let grants = format!("/api/v1/devices/{device}/firewall/grants");
+    let grant = format!("{grants}/{}", reader.id);
+    let other = format!("{grants}/{}", member.id);
+
+    let initial = send(app.clone(), build("GET", &grants, Some(&owner), None)).await;
+    assert_eq!(initial.status, StatusCode::OK);
+    assert_eq!(initial.headers[CACHE_CONTROL], "no-store");
+    assert_eq!(
+        initial.body["data"],
+        json!({ "revision": "0", "grants": [] })
+    );
+    let forbidden = send(app.clone(), build("GET", &grants, Some(&reader), None)).await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+    let not_administrator = send(
+        app.clone(),
+        build("PUT", &other, Some(&owner), Some(grant_input("0"))),
+    )
+    .await;
+    assert_eq!(not_administrator.status, StatusCode::BAD_REQUEST);
+
+    let created = send(
+        app.clone(),
+        build("PUT", &grant, Some(&owner), Some(grant_input("0"))),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK);
+    assert_eq!(created.headers[CACHE_CONTROL], "no-store");
+    let mut revision = created.body["data"]
+        .as_str()
+        .expect("grant revision")
+        .to_owned();
+    let listed = send(app.clone(), build("GET", &grants, Some(&owner), None)).await;
+    assert_eq!(listed.body["data"]["revision"], revision);
+    let entry = &listed.body["data"]["grants"][0];
+    assert_eq!(entry["accountId"], reader.id.to_string());
+    let mut default_scope = grant_input("0")["scope"].clone();
+    default_scope["management"] = json!(false);
+    default_scope["policyDestinations"] = json!(false);
+    assert_eq!(entry["scope"], default_scope);
+
+    for scope in [
+        json!({"policy": false, "activity": false, "destinations": false,
+            "policyDestinations": false, "management": true}),
+        json!({"policy": true, "activity": false, "destinations": false,
+            "policyDestinations": true, "management": false}),
+    ] {
+        let replaced = send(
+            app.clone(),
+            build(
+                "PUT",
+                &grant,
+                Some(&owner),
+                Some(json!({
+                    "revision": revision, "scope": scope, "expiresAt": null
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(replaced.status, StatusCode::OK);
+        revision = replaced.body["data"]
+            .as_str()
+            .expect("replacement revision")
+            .to_owned();
+        let listed = send(app.clone(), build("GET", &grants, Some(&owner), None)).await;
+        assert_eq!(listed.body["data"]["grants"][0]["scope"], scope);
+    }
+
+    let revoke = format!("{grant}?revision={revision}");
+    let revoked = send(app.clone(), build("DELETE", &revoke, Some(&owner), None)).await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT);
+    assert_eq!(revoked.headers[CACHE_CONTROL], "no-store");
+    let stale = send(
+        app.clone(),
+        build("PUT", &grant, Some(&owner), Some(grant_input(&revision))),
+    )
+    .await;
+    assert_eq!(stale.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(stale.body["code"], "FIREWALL_GRANTS_CHANGED");
+    let empty = send(app, build("GET", &grants, Some(&owner), None)).await;
+    assert_ne!(empty.body["data"]["revision"], revision);
+    assert_eq!(empty.body["data"]["grants"], json!([]));
 }
 
 fn build(

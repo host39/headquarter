@@ -43,8 +43,11 @@ pub fn config() -> AppConfig {
         device_port: 3443,
         device_networks: Network::list(Network::PRIVATE).expect("valid"),
         logs: LogsConfig::default(),
+        firewall_cache: Default::default(),
+        firewall_worker: Default::default(),
         apps_file: None,
         alerts: AlertsConfig::default(),
+        palladium: Default::default(),
         web_dir: None,
         db: DbConfig {
             host: "127.0.0.1".to_owned(),
@@ -154,6 +157,15 @@ pub fn build(config: AppConfig, auth: RsAuth) -> Router {
 }
 
 pub fn with_services(config: AppConfig, auth: RsAuth, services: Services) -> Router {
+    with_services_and_polls(config, auth, services, Arc::default())
+}
+
+pub fn with_services_and_polls(
+    config: AppConfig,
+    auth: RsAuth,
+    services: Services,
+    polls: Arc<crate::helpers::polls::Polls>,
+) -> Router {
     let db = headquarter_database::create_pool(&config.db);
     let containers = ContainerService::new(
         services.apps.clone(),
@@ -173,7 +185,7 @@ pub fn with_services(config: AppConfig, auth: RsAuth, services: Services) -> Rou
         apps: services.apps,
         containers,
         alerts: services.alerts,
-        polls: Arc::default(),
+        polls,
         jobs: Arc::default(),
     })
 }
@@ -271,6 +283,12 @@ pub async fn account(auth: &RsAuth, admin: &Account, username: &str, role: Role)
         .enroll_finish(step.token.expose(), &FakeOpaque::upload(PASSPHRASE))
         .await
         .expect("enrolled");
+    sign_in(auth, username).await
+}
+
+/// Opens another interactive session for an enrolled fixture account.
+pub async fn sign_in(auth: &RsAuth, username: &str) -> Account {
+    let opaque = auth.opaque().expect("password sign-in");
     let client = ClientInfo::default();
     let login = opaque
         .login_start(username, &FakeOpaque::request(), &client)

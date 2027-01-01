@@ -68,8 +68,11 @@ fn config() -> AppConfig {
         device_port: 0,
         device_networks: Network::list(Network::PRIVATE).expect("valid"),
         logs: LogsConfig::default(),
+        firewall_cache: Default::default(),
+        firewall_worker: Default::default(),
         apps_file: None,
         alerts: AlertsConfig::default(),
+        palladium: Default::default(),
         web_dir: None,
         db: DbConfig {
             host: "127.0.0.1".to_owned(),

@@ -84,7 +84,7 @@ Turning a field off deletes its stored history. Agents buffer reports and log li
 ## Shared Concerns
 
 - **Security.** The [security review skill](../.claude/skills/headquarter-security-review/SKILL.md) lists the boundaries a change must keep.
-- **Privacy.** Only shared fields are collected. There is no traffic log ([ADR-014](adr/014-no-traffic-logs.md)). The request log has no bodies or queries.
+- **Privacy.** Only shared fields are collected. The hub keeps no traffic history. Authorized live Palladium reads use a separate path from telemetry and leave no durable Activity payload ([ADR-014](adr/014-no-traffic-logs.md)).
 - **Logs and errors.** [Structured logging](../.claude/rules/structured-logging.md) and [error messages](../.claude/skills/dotted-error-messages/SKILL.md).
 - **Performance.** Agent binaries have size budgets (`scripts/agent-size.sh`).
 - **Tests.** Rust and TypeScript unit tests, PostgreSQL tests, Bruno API tests, and agent package, router and emulator checks in CI ([commands](../CLAUDE.md#local-checks)).

@@ -185,8 +185,8 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # One SBOM for the shipped dependency tree; the Linux targets share it. Its tool comes from a
-  # third party, so it runs in a job without secrets or write access.
+  # The release SBOM uses the x86_64 Linux build features from scripts/agent-build.sh.
+  # Its tool runs in a job without secrets or write access.
   sbom:
     name: SBOM
     needs: version
@@ -209,7 +209,7 @@ jobs:
       - name: List the dependencies
         run: |
           cargo cyclonedx --manifest-path apps/agent/Cargo.toml --no-build-deps --spec-version 1.6 \
-            --format json --target x86_64-unknown-linux-musl --override-filename sbom
+            --format json --target x86_64-unknown-linux-musl --features palladium --override-filename sbom
           mkdir sbom-out
           cp apps/agent/sbom.json "sbom-out/headquarter-agent-$VERSION.cdx.json"
 

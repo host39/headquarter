@@ -14,6 +14,17 @@ pub const ENROLL: &str = "/agent/v1/enroll";
 /// heartbeat.
 pub const POLL: &str = "/agent/v1/poll";
 
+/// [`FirewallStatusReply`](crate::FirewallStatusReply), answered with 204.
+pub const FIREWALL_STATUS: &str = "/agent/v1/firewall/status";
+
+/// [`FirewallPolicyReply`](crate::firewall_policy::FirewallPolicyReply), answered with 204.
+pub const FIREWALL_POLICY: &str = "/agent/v1/firewall/policy";
+pub const FIREWALL_POLICY_PREVIEW_REPLY: &str = "/agent/v1/firewall/policy/preview";
+
+/// [`FirewallActivityReply`](crate::firewall_activity::FirewallActivityReply), answered with 204.
+#[cfg(feature = "firewall-activity")]
+pub const FIREWALL_ACTIVITY_REPLY: &str = "/agent/v1/firewall-activity-reply";
+
 /// No body, answered with [`Settings`](crate::Settings).
 pub const SETTINGS: &str = "/agent/v1/settings";
 

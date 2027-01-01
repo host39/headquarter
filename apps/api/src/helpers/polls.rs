@@ -8,8 +8,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+use crate::helpers::firewall_reads::{
+    ConnectionId, DeviceStamp, FirewallReads, HeldRead, ReadSupport,
+};
+
 #[derive(Default)]
-pub struct Polls(Mutex<HashMap<Uuid, Slot>>);
+pub struct Polls {
+    slots: Mutex<HashMap<Uuid, Slot>>,
+    pub firewall: Arc<FirewallReads>,
+}
 
 struct Slot {
     generation: u64,
@@ -24,9 +31,28 @@ pub struct Hold {
 }
 
 impl Polls {
+    #[cfg(test)]
+    pub(crate) fn with_clock(clock: Arc<dyn headquarter_core::Clock>) -> Self {
+        Self {
+            slots: Mutex::default(),
+            firewall: Arc::new(FirewallReads::with_clock(clock)),
+        }
+    }
+
     /// Starts holding a poll for `device`, ending the one it held before.
     pub fn hold(&self, device: Uuid) -> Hold {
+        self.hold_poll(device, None)
+    }
+
+    pub fn hold_on(&self, device: Uuid, connection: &ConnectionId) -> Hold {
+        self.hold_poll(device, Some(connection))
+    }
+
+    fn hold_poll(&self, device: Uuid, connection: Option<&ConnectionId>) -> Hold {
         let mut slots = self.lock();
+        if let Some(connection) = connection {
+            self.firewall.observe_poll(device, connection);
+        }
         let slot = slots.entry(device).or_insert_with(|| Slot {
             generation: 0,
             notify: Arc::new(Notify::new()),
@@ -40,6 +66,31 @@ impl Polls {
         }
     }
 
+    pub fn hold_firewall(
+        &self,
+        hold: &Hold,
+        connection: ConnectionId,
+        stamp: DeviceStamp,
+        status: ReadSupport,
+        policy: ReadSupport,
+        activity_and_preview: (ReadSupport, bool),
+    ) -> Option<HeldRead> {
+        let slots = self.lock();
+        let current = slots
+            .get(&hold.device)
+            .is_some_and(|slot| slot.generation == hold.generation);
+        current.then(|| {
+            self.firewall.hold_reads_with_preview(
+                hold.device,
+                connection,
+                stamp,
+                status,
+                policy,
+                activity_and_preview,
+            )
+        })
+    }
+
     /// Whether `hold` is still the device's latest poll.
     pub fn current(&self, hold: &Hold) -> bool {
         self.lock()
@@ -49,6 +100,17 @@ impl Polls {
 
     /// Wakes the held poll of `device`.
     pub fn wake(&self, device: Uuid) {
+        self.firewall.invalidate_status_and_policy(Some(device));
+        self.notify(device);
+    }
+
+    /// Invalidates live reads after a device lifecycle or ownership change.
+    pub fn wake_device_change(&self, device: Uuid) {
+        self.firewall.invalidate(Some(device));
+        self.notify(device);
+    }
+
+    fn notify(&self, device: Uuid) {
         if let Some(slot) = self.lock().get(&device) {
             slot.notify.notify_waiters();
         }
@@ -56,13 +118,14 @@ impl Polls {
 
     /// Wakes every held poll, after a change that concerns all devices.
     pub fn wake_all(&self) {
+        self.firewall.invalidate(None);
         for slot in self.lock().values() {
             slot.notify.notify_waiters();
         }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Slot>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
