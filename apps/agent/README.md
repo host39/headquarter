@@ -63,7 +63,7 @@ JSON on Linux, Windows and macOS, UCI on OpenWrt (below). On Linux and macOS the
 | `log` | `info` | `error`, `warn`, `info` or `debug` |
 | `containers` | Docker's and rootful Podman's sockets, where they exist | Container engines for `containers.list` and container logs: absolute Unix socket paths or loopback `address:port` (see Containers); `[]` reads none |
 | `palladium_socket` | none | Linux builds with the `palladium` feature only. The absolute path of the local Palladium socket, normally `/run/palladium/firewall.sock`, for a live status read. Grant the agent's operating-system user `status.read` in Palladium. The hub needs a held long poll to request the read |
-| `palladium_policy_socket` | none | Linux builds with the `palladium` feature only. The absolute path of the local Palladium socket for live rules and workloads. Grant the agent's operating-system user `policy.read` in Palladium. The hub requires the current device owner to be an administrator. Configure this path independently of the status socket. When Palladium enables rules caching, the agent can confirm an unchanged policy stamp through a fresh scoped read |
+| `palladium_policy_socket` | none | Linux builds with the `palladium` feature only. The absolute path of the local Palladium socket for live rules and workloads. Grant the agent's operating-system user `policy.read` in Palladium. The hub requires an administrator who owns the device or has a current policy grant from the device owner. Configure this path independently of the status socket. When Palladium enables rules caching, the agent can confirm an unchanged policy stamp through a fresh scoped read |
 | `palladium_activity_socket` | none | Linux builds with the `palladium` feature only. The absolute path of the local Palladium socket for live retained Activity. Grant the agent's operating-system user `activity.read` and grant `destinations.read` only if authorized views need destinations. Activity views use a held poll and expire within one minute |
 | `paths` | none | Log file patterns this device allows, such as `/var/log/nginx/*.log` (at most 32; absolute, `*` and `?` within one component, no `.` or `..`). The agent reads a file only when an administrator added a matching pattern on the hub and the owner shares it (see Logs) |
 | `log_buffer` | 64 KiB on OpenWrt, 1 MiB elsewhere | Log line buffer cap in bytes (at least 4096); when full, the oldest lines go and the next batch tells the hub how many |
@@ -342,6 +342,8 @@ Releases also carry the Linux packages and the OpenWrt packages below, built fro
 | `install.sh` | tarball only | Installs under `/usr/local`; `--uninstall` removes it again and keeps config and identity |
 
 `scripts/agent-deb.sh <version> <target> <binary> <output>` builds the `.deb` (`amd64`, `arm64`, `armhf`) with `dpkg-deb`; times follow `SOURCE_DATE_EPOCH`, so it rebuilds byte for byte. `scripts/agent-release.sh` calls it and lists each package in `release.json` as kind `deb` with its Debian architecture. The package's homepage makes the agent list itself under `apps.host39`.
+
+The 64-bit Linux `.deb` and tarball installers include the Palladium read adapters. To enable an adapter, set its socket in `/etc/headquarter-agent/config.json`, give the `headquarter-agent` system user the corresponding Palladium read grant, and restart the agent. The example configuration omits the socket settings. ZTNET installs the same `.deb` when its release pins that package.
 
 ### Install
 

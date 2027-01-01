@@ -45,7 +45,7 @@ use tower_http::decompression::RequestDecompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 
 use crate::helpers::addresses::Addresses;
-use crate::helpers::firewall_reads::{DeviceStamp, PolicySupport, ReadKind, ReadOffer};
+use crate::helpers::firewall_reads::{DeviceStamp, ReadKind, ReadOffer, ReadSupport};
 use crate::helpers::limits::{Buckets, source};
 use crate::helpers::listener::Peer;
 use crate::helpers::polls::Polls;
@@ -235,6 +235,7 @@ async fn poll(
     JsonBody(LivePoll {
         poll: message,
         firewall_status,
+        firewall_status_conditional,
         firewall_policy,
         firewall_policy_conditional,
         firewall_activity,
@@ -248,19 +249,16 @@ async fn poll(
     let mut woken = pin!(hold.notify.notified());
     woken.as_mut().enable();
     let stamp = DeviceStamp::eligible(&device);
+    let status = ReadSupport::from_poll(firewall_status, firewall_status_conditional);
     state
         .polls
         .firewall
-        .observe_status(device.id, firewall_status, stamp);
+        .observe_status(device.id, &peer.connection, status, stamp);
     state
         .polls
         .firewall
         .observe_activity(device.id, &peer.connection, firewall_activity, stamp);
-    let policy = match (firewall_policy, firewall_policy_conditional) {
-        (true, true) => PolicySupport::Conditional,
-        (true, false) => PolicySupport::Basic,
-        (false, _) => PolicySupport::None,
-    };
+    let policy = ReadSupport::from_poll(firewall_policy, firewall_policy_conditional);
     state
         .polls
         .firewall
@@ -281,7 +279,7 @@ async fn poll(
                     &hold,
                     peer.connection.clone(),
                     stamp,
-                    firewall_status,
+                    status,
                     policy,
                     firewall_activity,
                 )
@@ -342,36 +340,30 @@ type PollReply = (
 );
 
 fn poll_reply(answer: PollAnswer, offer: Option<ReadOffer>) -> PollReply {
-    let (firewall_status, firewall_policy, firewall_policy_conditional, firewall_activity) =
-        match offer {
-            Some(ReadOffer {
-                kind: ReadKind::Status,
-                read,
-                ..
-            }) => (Some(read), None, None, None),
-            Some(ReadOffer {
-                kind: ReadKind::Policy,
-                read,
-                policy_conditional,
-                ..
-            }) => (None, Some(read), policy_conditional, None),
-            Some(ReadOffer {
-                kind: ReadKind::Activity,
-                activity,
-                ..
-            }) => (None, None, None, activity.map(|value| *value)),
-            None => (None, None, None, None),
-        };
-    (
-        [(CACHE_CONTROL, "no-store")],
-        Json(LivePollAnswer {
-            answer,
-            firewall_status,
-            firewall_policy,
-            firewall_policy_conditional,
-            firewall_activity,
-        }),
-    )
+    let mut reply = LivePollAnswer {
+        answer,
+        firewall_status: None,
+        firewall_status_conditional: None,
+        firewall_policy: None,
+        firewall_policy_conditional: None,
+        firewall_activity: None,
+    };
+    if let Some(offer) = offer {
+        match offer.kind {
+            ReadKind::Status => {
+                reply.firewall_status = Some(offer.read);
+                reply.firewall_status_conditional = offer.status_conditional;
+            }
+            ReadKind::Policy => {
+                reply.firewall_policy = Some(offer.read);
+                reply.firewall_policy_conditional = offer.policy_conditional;
+            }
+            ReadKind::Activity => {
+                reply.firewall_activity = offer.activity.map(|value| *value);
+            }
+        }
+    }
+    ([(CACHE_CONTROL, "no-store")], Json(reply))
 }
 
 async fn firewall_status_reply(
@@ -1060,6 +1052,45 @@ mod tests {
             (agent, nonce, result)
         }
 
+        async fn conditional_request(
+            &self,
+            mut agent: Agent,
+            token: &str,
+            refresh: bool,
+        ) -> (
+            Agent,
+            Value,
+            tokio::task::JoinHandle<crate::helpers::testing::TestResponse>,
+        ) {
+            let settings = self.settings;
+            let policy = self.kind == ReadKind::Policy;
+            let waiting = tokio::spawn(async move {
+                let poll = agent
+                    .post(
+                        paths::POLL,
+                        &json!({"settings":settings,
+                            "firewall_policy":policy,"firewall_policy_conditional":policy,
+                            "firewall_status":!policy,"firewall_status_conditional":!policy,"sent":2}),
+                    )
+                    .await;
+                (agent, poll)
+            });
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !self.hub.polls.firewall.is_held(self.id) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let mut request = self.browser_request(token);
+            if refresh {
+                *request.uri_mut() = format!("{}?refresh=true", request.uri()).parse().unwrap();
+            }
+            let result = tokio::spawn(crate::helpers::testing::send(self.app.clone(), request));
+            let (agent, offer) = waiting.await.unwrap();
+            (agent, offer.body, result)
+        }
+
         fn callback(&self) -> &'static str {
             match self.kind {
                 ReadKind::Status => paths::FIREWALL_STATUS,
@@ -1545,43 +1576,15 @@ mod tests {
                 "rules_ttl_seconds":30,"activity_ttl_seconds":30,"max_memory_mb":1},
             "revisions":{"rules_revision":"r:1","status_revision":"e:status:1:false","inventory_revision":null}
         }});
-        let begin = async |mut agent: Agent, refresh: bool| {
-            let settings = test.settings;
-            let waiting = tokio::spawn(async move {
-                let poll = agent
-                    .post(
-                        paths::POLL,
-                        &json!({"settings":settings,"firewall_policy":true,
-                    "firewall_policy_conditional":true,"sent":2}),
-                    )
-                    .await;
-                (agent, poll)
-            });
-            tokio::time::timeout(Duration::from_secs(1), async {
-                while !test.hub.polls.firewall.is_held(test.id) {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .unwrap();
-            let mut request = test.browser_request(&test.admin.token);
-            if refresh {
-                *request.uri_mut() =
-                    format!("/api/v1/devices/{}/firewall/policy?refresh=true", test.id)
-                        .parse()
-                        .unwrap();
-            }
-            let result = tokio::spawn(crate::helpers::testing::send(test.app.clone(), request));
-            let (agent, offer) = waiting.await.unwrap();
-            (agent, offer.body, result)
-        };
         let respond = async |agent: &mut Agent, reply: Value| {
             assert_eq!(
                 agent.post(paths::FIREWALL_POLICY, &reply).await.status,
                 StatusCode::NO_CONTENT
             );
         };
-        let (mut agent, initial, result) = begin(agent, false).await;
+        let (mut agent, initial, result) = test
+            .conditional_request(agent, &test.admin.token, false)
+            .await;
         assert_eq!(initial["firewall_policy_conditional"], json!({}));
         let mut full = test.reply(initial["firewall_policy"]["nonce"].clone());
         full["proof"] = proof.clone();
@@ -1592,7 +1595,9 @@ mod tests {
         assert_eq!(initial.body["data"]["state"], "available");
         assert!(initial.body["data"].get("proof").is_none());
 
-        let (mut agent, hit, result) = begin(agent, false).await;
+        let (mut agent, hit, result) = test
+            .conditional_request(agent, &test.admin.token, false)
+            .await;
         assert_eq!(hit["firewall_policy_conditional"]["known"], proof["stamp"]);
         respond(
             &mut agent,
@@ -1602,7 +1607,9 @@ mod tests {
         .await;
         assert_eq!(result.await.unwrap().body, initial.body);
 
-        let (mut agent, forced, result) = begin(agent, true).await;
+        let (mut agent, forced, result) = test
+            .conditional_request(agent, &test.admin.token, true)
+            .await;
         assert_eq!(forced["firewall_policy_conditional"], json!({}));
         full["nonce"] = forced["firewall_policy"]["nonce"].clone();
         respond(&mut agent, full.clone()).await;
@@ -1612,10 +1619,76 @@ mod tests {
         let other = Agent::connect(&test.hub, Some(&test.identity), test.hub.pin())
             .await
             .unwrap();
-        let (mut agent, reconnected, result) = begin(other, false).await;
+        let (mut agent, reconnected, result) = test
+            .conditional_request(other, &test.admin.token, false)
+            .await;
         assert_eq!(reconnected["firewall_policy_conditional"], json!({}));
         full["nonce"] = reconnected["firewall_policy"]["nonce"].clone();
         respond(&mut agent, full).await;
+        assert_eq!(result.await.unwrap().body, initial.body);
+    }
+
+    #[tokio::test]
+    async fn firewall_status_http_reuses_only_with_live_proof_for_the_same_session() {
+        let (test, agent) = LiveFirewallTest::start(ReadKind::Status).await;
+        let token = &test.admin.token;
+        let other = crate::helpers::testing::sign_in(&test.auth, "admin").await;
+        let proof = json!({
+            "device":"fixture-daemon","grant_generation":"grant:1","status_revision":"e:status:1:false",
+            "cache":{"enabled":true,"generation":"cache:1","status_ttl_seconds":30,
+                "rules_ttl_seconds":0,"activity_ttl_seconds":0,"max_memory_mb":1}
+        });
+        let (mut agent, initial, result) = test.conditional_request(agent, token, false).await;
+        assert_eq!(initial["firewall_status_conditional"], json!({}));
+        let mut full = test.reply(initial["firewall_status"]["nonce"].clone());
+        full["cache_proof"] = proof.clone();
+        assert_eq!(
+            agent.post(paths::FIREWALL_STATUS, &full).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let initial = result.await.unwrap();
+        assert_eq!(initial.body["data"]["state"], "available");
+        assert_eq!(initial.headers[CACHE_CONTROL], "no-store");
+        assert!(initial.body["data"].get("cache_proof").is_none());
+
+        let (mut agent, hit, result) = test.conditional_request(agent, token, false).await;
+        assert_eq!(hit["firewall_status_conditional"]["known"], proof);
+        let unchanged = json!({
+            "nonce":hit["firewall_status"]["nonce"],"sent":3,
+            "result":{"state":"unchanged"},"cache_proof":proof
+        });
+        assert_eq!(
+            agent.post(paths::FIREWALL_STATUS, &unchanged).await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(result.await.unwrap().body, initial.body);
+
+        let (mut agent, different, result) =
+            test.conditional_request(agent, &other.token, false).await;
+        assert_eq!(different["firewall_status_conditional"], json!({}));
+        full["nonce"] = different["firewall_status"]["nonce"].clone();
+        assert_eq!(
+            agent.post(paths::FIREWALL_STATUS, &full).await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(result.await.unwrap().body, initial.body);
+
+        let (mut agent, forced, result) = test.conditional_request(agent, token, true).await;
+        assert_eq!(forced["firewall_status_conditional"], json!({}));
+        let plain = test.reply(forced["firewall_status"]["nonce"].clone());
+        assert_eq!(
+            agent.post(paths::FIREWALL_STATUS, &plain).await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(result.await.unwrap().body, initial.body);
+
+        let (mut agent, disabled, result) = test.conditional_request(agent, token, false).await;
+        assert_eq!(disabled["firewall_status_conditional"], json!({}));
+        let plain = test.reply(disabled["firewall_status"]["nonce"].clone());
+        assert_eq!(
+            agent.post(paths::FIREWALL_STATUS, &plain).await.status,
+            StatusCode::NO_CONTENT
+        );
         assert_eq!(result.await.unwrap().body, initial.body);
     }
 

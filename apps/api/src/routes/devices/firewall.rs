@@ -26,17 +26,17 @@ use crate::routes::devices::parse;
 
 #[derive(serde::Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-pub(super) struct PolicyQuery {
+pub(super) struct ReadRefresh {
     /// Fetch full current rules and workloads without offering an existing cache stamp.
     #[serde(default)]
-    refresh: bool,
+    pub(super) refresh: bool,
 }
 
 #[utoipa::path(
     post,
     path = "/api/v1/devices/{deviceId}/firewall/policy",
     tag = "devices",
-    params(("deviceId" = String, Path, description = "Device id"), PolicyQuery),
+    params(("deviceId" = String, Path, description = "Device id"), ReadRefresh),
     responses(
         (status = OK, description = "One live policy snapshot or unavailability", body = DetailsResponse<FirewallPolicyDto>),
         (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
@@ -49,7 +49,7 @@ pub(super) async fn policy(
     Identity(caller): Identity,
     session: Session,
     PathParams(device_id): PathParams<String>,
-    QueryParams(query): QueryParams<PolicyQuery>,
+    QueryParams(query): QueryParams<ReadRefresh>,
 ) -> Result<Response, HttpError> {
     let id = parse(&device_id)?;
     let binding = session

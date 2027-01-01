@@ -86,6 +86,11 @@ if [[ "$target" == mips* ]]; then
   build_args+=(--no-default-features --features standard)
 fi
 
+case "$target" in
+  # The Linux firewall reads still require explicitly configured local Palladium sockets.
+  x86_64-unknown-linux-musl|aarch64-unknown-linux-musl) build_args+=(--features palladium) ;;
+esac
+
 CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; echo "${flags[*]}")" rustup run "$NIGHTLY" cargo auditable "$build" \
   "${build_args[@]}" \
   -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size >&2
