@@ -70,7 +70,7 @@ importers:
         version: link:../../packages/contracts
       '@rsauth/contracts':
         specifier: github:atb00ker/rsauth#12f1797cb9300590af40ed2509aa66a38b1f2b4a&path:packages/contracts
-        version: https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a#path:packages/contracts(zod@4.6.7)
+        version: git+https://git@github.com:atb00ker/rsauth.git#12f1797cb9300590af40ed2509aa66a38b1f2b4a&path:packages/contracts(zod@4.6.7)
       '@serenity-kit/opaque':
         specifier: ^1.1.0
         version: 1.1.0
@@ -78,8 +78,8 @@ importers:
         specifier: ^4.3.5
         version: 4.3.5
       '@tanstack/react-query':
-        specifier: ^5.108.0
-        version: 5.108.7(@types/react@19.3.4)(react@19.3.1)
+        specifier: ^5.109.0
+        version: 5.109.0(@types/react@19.3.4)(react@19.3.1)
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -727,8 +727,8 @@ packages:
   '@protobufjs/utf8@1.1.2':
     resolution: {integrity: sha512-b1UQwcEZ4yCnMCD8DAL1VlbvBJE9/IX4FTIp7BG1xYpf29SLazLSrqUkj4w7Y5y7cCVP6E5tcqqcI0xemPkHug==}
 
-  '@rsauth/contracts@https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a#path:packages/contracts':
-    resolution: {path: packages/contracts, tarball: https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a}
+  '@rsauth/contracts@git+https://git@github.com:atb00ker/rsauth.git#12f1797cb9300590af40ed2509aa66a38b1f2b4a&path:packages/contracts':
+    resolution: {commit: 12f1797cb9300590af40ed2509aa66a38b1f2b4a, path: packages/contracts, repo: git@github.com:atb00ker/rsauth.git, type: git}
     version: 0.1.0
     peerDependencies:
       zod: ^4.0.0
@@ -1095,11 +1095,11 @@ packages:
   '@tailwindcss/postcss@4.3.5':
     resolution: {integrity: sha512-FAV37Tlx9wBiT/hkfgVD0Q6CWsP2oUX3lf28nrfjW8+ksILjnpuFulUqWDfNR4/ZiEHHDRBX8DUTzD1Rys687A==}
 
-  '@tanstack/query-core@5.108.7':
-    resolution: {integrity: sha512-xtKF9iDnfshAv9PCytGLAjt7CmZASPhDLa+7CacrrvvAo4ZEMyIlYxM0hcXHsWjoMzbLuPlqcgungQibpaDsyA==}
+  '@tanstack/query-core@5.109.0':
+    resolution: {integrity: sha512-D4HU6uqb2+PQfew0sr2nPJNrN3r10DNohrrlRoqaPXu8UznIt0VlIpfVRAlihfnmt3J0clIc/inD5qja5c2Weg==}
 
-  '@tanstack/react-query@5.108.7':
-    resolution: {integrity: sha512-vM3UWn7Q+0GYWrYl3ijwJMr6M77tbZfxNZjnsgT2yYAbr3D5jL7JqfLS/yWCICeAc3TWLCIvshTxH0i3+vqL5A==}
+  '@tanstack/react-query@5.109.0':
+    resolution: {integrity: sha512-qjyRLMe2kAm2yfoKdj+epKcQ/OcFggVDvDAr1MHxrOnoRKTx9oHqdynnVXjuIG8NsP861td1QvwD4OTesUSdwg==}
     peerDependencies:
       '@types/react': ^18 || ^19
       react: ^18 || ^19
@@ -3910,7 +3910,7 @@ snapshots:
 
   '@protobufjs/utf8@1.1.2': {}
 
-  '@rsauth/contracts@https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a#path:packages/contracts(zod@4.6.7)':
+  '@rsauth/contracts@git+https://git@github.com:atb00ker/rsauth.git#12f1797cb9300590af40ed2509aa66a38b1f2b4a&path:packages/contracts(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
 
@@ -4257,11 +4257,11 @@ snapshots:
       postcss: 8.5.35
       tailwindcss: 4.3.5
 
-  '@tanstack/query-core@5.108.7': {}
+  '@tanstack/query-core@5.109.0': {}
 
-  '@tanstack/react-query@5.108.7(@types/react@19.3.4)(react@19.3.1)':
+  '@tanstack/react-query@5.109.0(@types/react@19.3.4)(react@19.3.1)':
     dependencies:
-      '@tanstack/query-core': 5.108.7
+      '@tanstack/query-core': 5.109.0
       react: 19.3.1
     optionalDependencies:
       '@types/react': 19.3.4
