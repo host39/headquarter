@@ -74,6 +74,7 @@ The x86-64 and ARM64 Linux packages build the `palladium` feature. A custom buil
 | --- | --- | --- |
 | Status | `palladium_socket` | `status.read`. Conditional caching also needs v2 capabilities. |
 | Policy | `palladium_policy_socket` | v2 scoped session with `policy.read`, plus rules and workload projections. The destination projection also needs `destinations.read` and the confirmed export operation. |
+| Rule preview | `palladium_policy_preview_socket` | v2 scoped session with `policy.manage` and the `validate` operation. |
 | Activity | `palladium_activity_socket` | v2 scoped session with `activity.read`. Changes and first-page replay also require advertised `activity_changes`. |
 
 For Policy and Activity, use a Palladium build with the scoped read session API, as in the pinned [Palladium socket fixtures](../apps/agent/fixtures/palladium/README.md). Local access goes through the agent’s operating-system identity and works with Palladium HTTP disabled. The hub dispatches each operation only when the agent advertises that capability.
@@ -83,6 +84,12 @@ The agent protocol tests include [Status](../packages/protocol/tests/status_cach
 An expired device heartbeat without a live local poll returns `offline`. A matching live poll that advertises no support for the requested read returns `unsupportedAgent` for Status and Policy or `unsupported_agent` for Activity. A busy agent or a recent heartbeat without a local poll returns `unavailable`. The local daemon can separately return `stopped`, `denied` or `incompatible`. An invalidated Activity receipt returns `cursor_reset`.
 
 ### Hub request examples
+
+`POST /api/v1/devices/{deviceId}/firewall/policy/preview` validates a proposed rule on the enrolled device. It requires an interactive administrator with management access to an active, writable Linux device that opted in. Supply the target, expected rules revision, current container incarnation when applicable, and proposed rule. The serialized preview limit is 48 KiB. Input and output are transient. Every preview uses a fresh live request and returns `Cache-Control: no-store`. Previewing leaves the saved and effective rules untouched.
+
+```json
+{"target":{"kind":"container","id":"fixture-container"},"expected_revision":"rule:7","expected_incarnation":"instance:2","rule":{"mode":"limit","sites":["example.test"]}}
+```
 
 `POST /api/v1/devices/{deviceId}/firewall/status?refresh=true` and `POST /api/v1/devices/{deviceId}/firewall/policy?refresh=true` request full reads. The response wraps the state and, when available, the `status` or `policy` payload in `data`. An available Status response looks like this.
 

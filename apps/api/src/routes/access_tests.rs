@@ -50,6 +50,11 @@ async fn statuses(method: &str, path: &str) -> Vec<u16> {
             ("GET" | "DELETE", _, _) => None,
             (_, true, _) => Some(json!({ "pattern": "/var/log/app.log" })),
             ("PUT", _, true) => Some(grant_input("0")),
+            ("POST", _, _) if path.ends_with("/firewall/policy/preview") => Some(json!({
+                "target": {"kind": "application", "id": "/opt/preview"},
+                "expected_revision": "fixture:rules:1", "expected_incarnation": null,
+                "rule": {"mode": "block"}
+            })),
             _ => Some(json!({})),
         };
         let response = send(app, build(method, &path, account[caller], body)).await;

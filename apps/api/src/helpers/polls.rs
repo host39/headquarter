@@ -73,15 +73,21 @@ impl Polls {
         stamp: DeviceStamp,
         status: ReadSupport,
         policy: ReadSupport,
-        activity: ReadSupport,
+        activity_and_preview: (ReadSupport, bool),
     ) -> Option<HeldRead> {
         let slots = self.lock();
         let current = slots
             .get(&hold.device)
             .is_some_and(|slot| slot.generation == hold.generation);
         current.then(|| {
-            self.firewall
-                .hold_reads(hold.device, connection, stamp, status, policy, activity)
+            self.firewall.hold_reads_with_preview(
+                hold.device,
+                connection,
+                stamp,
+                status,
+                policy,
+                activity_and_preview,
+            )
         })
     }
 

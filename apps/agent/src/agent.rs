@@ -649,7 +649,7 @@ impl Agent {
         #[cfg(all(target_os = "linux", feature = "palladium"))]
         let timeout = until_view.map_or(timeout, |until| timeout.min(until + ACTIVITY_POLL_SLACK));
         #[cfg(all(target_os = "linux", feature = "palladium"))]
-        let (answer, status_offer, policy_offer, activity_offer) = {
+        let (answer, status_offer, policy_offer, activity_offer, preview_offer) = {
             use headquarter_protocol::{LivePoll, LivePollAnswer};
 
             let eligible = hub_wait > 0
@@ -658,12 +658,15 @@ impl Agent {
                 && self.next.is_none();
             let firewall_status = eligible && self.config.palladium_socket.is_some();
             let firewall_policy = eligible && self.config.palladium_policy_socket.is_some();
+            let firewall_policy_preview =
+                eligible && self.config.palladium_policy_preview_socket.is_some();
             let firewall_activity = eligible && self.config.palladium_activity_socket.is_some();
             let message = LivePoll {
                 poll: message,
                 firewall_status,
                 firewall_status_conditional: firewall_status,
                 firewall_policy,
+                firewall_policy_preview,
                 firewall_policy_conditional: firewall_policy,
                 firewall_policy_destinations: firewall_policy,
                 firewall_activity,
@@ -682,6 +685,7 @@ impl Agent {
                 reply.firewall_status.is_some(),
                 reply.firewall_policy.is_some(),
                 reply.firewall_activity.is_some(),
+                reply.firewall_policy_preview.is_some(),
             ]
             .into_iter()
             .filter(|present| *present)
@@ -704,6 +708,9 @@ impl Agent {
                 reply
                     .firewall_activity
                     .filter(|_| firewall_activity && one_offer),
+                reply
+                    .firewall_policy_preview
+                    .filter(|_| firewall_policy_preview && one_offer),
             )
         };
         #[cfg(not(all(target_os = "linux", feature = "palladium")))]
@@ -736,6 +743,9 @@ impl Agent {
             }
             if let Some(offer) = activity_offer {
                 self.send_firewall_activity(offer);
+            }
+            if let Some(offer) = preview_offer {
+                self.send_firewall_policy_preview(offer);
             }
         }
         #[cfg(feature = "update")]
@@ -881,6 +891,60 @@ impl Agent {
         let response = open
             .http
             .post_before(paths::FIREWALL_POLICY, &body, false, deadline, 1024);
+        if !response.is_ok_and(|response| !response.close && response.status == 204) {
+            self.connection = None;
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    fn send_firewall_policy_preview(
+        &mut self,
+        offer: headquarter_protocol::firewall_management::PolicyPreviewOffer,
+    ) {
+        use headquarter_protocol::firewall_management::{
+            PolicyPreviewOutcome as Outcome, PolicyPreviewReply,
+        };
+
+        use crate::modules::palladium::{ReadError, management::preview_rule};
+
+        if offer.read.validate().is_err() {
+            return;
+        }
+        let Some(open) = self.connection.as_mut().filter(|open| !open.next) else {
+            return;
+        };
+        let Some(path) = self.config.palladium_policy_preview_socket.as_deref() else {
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_millis(u64::from(offer.read.budget_ms));
+        let result = match preview_rule(path, &offer.preview, deadline) {
+            Ok(result) => Outcome::Available(result),
+            Err(error) => match error {
+                ReadError::InvalidRequest => Outcome::Invalid,
+                ReadError::StaleRevision => Outcome::StaleRevision,
+                ReadError::StaleTarget => Outcome::StaleTarget,
+                ReadError::PermissionDenied => Outcome::Denied,
+                ReadError::ServiceStopped => Outcome::Stopped,
+                ReadError::Incompatible | ReadError::Oversized => Outcome::Incompatible,
+                ReadError::Unsupported => Outcome::Unsupported,
+                _ => Outcome::Unavailable,
+            },
+        };
+        if Instant::now() >= deadline {
+            return;
+        }
+        let (body, gzip) = encode(&PolicyPreviewReply {
+            nonce: offer.read.nonce,
+            sent: now(),
+            result,
+        });
+        let response = open.http.post_before(
+            paths::FIREWALL_POLICY_PREVIEW_REPLY,
+            &body,
+            gzip,
+            deadline,
+            1024,
+        );
         if !response.is_ok_and(|response| !response.close && response.status == 204) {
             self.connection = None;
         }

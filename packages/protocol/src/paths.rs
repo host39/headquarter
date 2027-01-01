@@ -19,6 +19,7 @@ pub const FIREWALL_STATUS: &str = "/agent/v1/firewall/status";
 
 /// [`FirewallPolicyReply`](crate::firewall_policy::FirewallPolicyReply), answered with 204.
 pub const FIREWALL_POLICY: &str = "/agent/v1/firewall/policy";
+pub const FIREWALL_POLICY_PREVIEW_REPLY: &str = "/agent/v1/firewall/policy/preview";
 
 /// [`FirewallActivityReply`](crate::firewall_activity::FirewallActivityReply), answered with 204.
 #[cfg(feature = "firewall-activity")]

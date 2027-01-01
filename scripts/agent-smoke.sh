@@ -72,6 +72,7 @@ palladium_config=
 if [[ "$target" == x86_64-unknown-linux-musl || "$target" == aarch64-unknown-linux-musl ]]; then
   palladium_config=',"palladium_socket":"/run/palladium/status.sock"'
   palladium_config+=',"palladium_policy_socket":"/run/palladium/policy.sock"'
+  palladium_config+=',"palladium_policy_preview_socket":"/run/palladium/preview.sock"'
   palladium_config+=',"palladium_activity_socket":"/run/palladium/activity.sock"'
 fi
 

@@ -5,10 +5,11 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::domains::devices::entities::{
-    Audit, AuditAction, Device, DeviceState, FirewallReadAuthorization, FirewallReadGrant,
-    FirewallReadGrantInput, FirewallReadGrants, FirewallReadKind,
+    Audit, AuditAction, Device, DeviceState, FirewallManagementAuthorization,
+    FirewallReadAuthorization, FirewallReadGrant, FirewallReadGrantInput, FirewallReadGrants,
+    FirewallReadKind, FirewallReadScope,
 };
-use crate::domains::devices::repositories::FirewallGrantChange;
+use crate::domains::devices::repositories::{FirewallGrantChange, StoredFirewallGrants};
 use crate::domains::devices::services::device_service::{DeviceService, changed};
 use crate::shared::errors::{DomainError, DomainResult};
 use crate::shared::time::rfc3339;
@@ -158,56 +159,104 @@ impl DeviceService {
         id: Uuid,
         kind: FirewallReadKind,
     ) -> DomainResult<FirewallReadAuthorization> {
+        let (device, state, grant) = self
+            .firewall_access(caller, id, |scope| scope.reads(kind), read_denied)
+            .await?;
+        let destinations = grant.is_none_or(|grant| match kind {
+            FirewallReadKind::Policy => grant.scope.policy_destinations,
+            FirewallReadKind::Activity => grant.scope.destinations,
+        });
+        Ok(FirewallReadAuthorization {
+            owner: device.owner.ok_or_else(read_denied)?,
+            device_revision: state.device_revision,
+            revision: state.grants.revision,
+            destinations,
+            expires_at: grant.and_then(|grant| grant.expires_at),
+        })
+    }
+
+    /// Checks the owner or delegated management grant for a writable active Linux device.
+    /// The caller must independently verify the interactive session and local daemon permission.
+    pub async fn authorize_firewall_management(
+        &self,
+        caller: &Caller,
+        id: Uuid,
+    ) -> DomainResult<FirewallManagementAuthorization> {
+        let (device, state, grant) = self
+            .firewall_access(caller, id, |scope| scope.management, management_denied)
+            .await?;
+        if device.revision != state.device_revision {
+            return Err(grants_changed());
+        }
+        if device.state != DeviceState::Active
+            || device.platform != Platform::Linux
+            || device.read_only
+            || device.device_policy.read_only
+        {
+            return Err(DomainError::business_rule(
+                "Firewall management requires a writable, active Linux device.",
+                "DEVICE_STATE",
+            ));
+        }
+        Ok(FirewallManagementAuthorization {
+            device: id,
+            administrator: caller.id().ok_or_else(management_denied)?,
+            owner: device.owner.ok_or_else(management_denied)?,
+            device_revision: state.device_revision,
+            grant_revision: state.grants.revision,
+            expires_at: grant.and_then(|grant| grant.expires_at),
+            requires_owner_approval: device.ask && grant.is_some(),
+        })
+    }
+
+    async fn firewall_access(
+        &self,
+        caller: &Caller,
+        id: Uuid,
+        permits: impl Fn(FirewallReadScope) -> bool,
+        denied: fn() -> DomainError,
+    ) -> DomainResult<(Device, StoredFirewallGrants, Option<FirewallReadGrant>)> {
         let reader = caller
             .id()
             .filter(|_| caller.reaches(Level::Administrator))
-            .ok_or_else(read_denied)?;
-        let owner = self.find(id).await?.owner.ok_or_else(read_denied)?;
+            .ok_or_else(denied)?;
+        let device = self.find(id).await?;
+        let owner = device.owner.ok_or_else(denied)?;
         let accounts = self.accounts.accounts(&[owner, reader]).await?;
         let owner_account = accounts
             .iter()
             .find(|account| account.id == owner && account.level.is_some())
-            .ok_or_else(read_denied)?;
+            .ok_or_else(denied)?;
         let reader_account = accounts
             .iter()
             .find(|account| account.id == reader && account.level == Some(Level::Administrator))
-            .ok_or_else(read_denied)?;
+            .ok_or_else(denied)?;
         let state = self
             .devices
             .firewall_read_grants(id, owner, Some(reader))
             .await?
-            .ok_or_else(read_denied)?;
-        let revision = state.grants.revision;
-        let (destinations, expires_at) = if owner == reader {
-            (true, None)
+            .ok_or_else(denied)?;
+        let grant = if owner == reader {
+            None
         } else {
             let now = self.clock.now();
-            let grant = state
-                .grants
-                .entries
-                .into_iter()
-                .find(|grant| {
-                    grant.grantee == reader
-                        && grant.scope.reads(kind)
-                        && grant.issued_at <= now
-                        && grant.expires_at.is_none_or(|expiry| expiry > now)
-                        && owner_account.admits(grant.issued_at)
-                        && reader_account.admits(grant.issued_at)
-                })
-                .ok_or_else(read_denied)?;
-            let destinations = match kind {
-                FirewallReadKind::Policy => grant.scope.policy_destinations,
-                FirewallReadKind::Activity => grant.scope.destinations,
-            };
-            (destinations, grant.expires_at)
+            Some(
+                *state
+                    .grants
+                    .entries
+                    .iter()
+                    .find(|grant| {
+                        grant.grantee == reader
+                            && permits(grant.scope)
+                            && grant.issued_at <= now
+                            && grant.expires_at.is_none_or(|expiry| expiry > now)
+                            && owner_account.admits(grant.issued_at)
+                            && reader_account.admits(grant.issued_at)
+                    })
+                    .ok_or_else(denied)?,
+            )
         };
-        Ok(FirewallReadAuthorization {
-            owner,
-            device_revision: state.device_revision,
-            revision,
-            destinations,
-            expires_at,
-        })
+        Ok((device, state, grant))
     }
 
     async fn firewall_grant_owner(
@@ -246,6 +295,10 @@ fn read_denied() -> DomainError {
     DomainError::forbidden("This administrator may not read the device's firewall data.")
 }
 
+fn management_denied() -> DomainError {
+    DomainError::forbidden("This administrator may not manage the device’s firewall.")
+}
+
 fn unavailable() -> DomainError {
     DomainError::business_rule(
         "Firewall reads require an active Linux device.",
@@ -268,12 +321,12 @@ mod tests {
     use jiff::SignedDuration;
 
     use super::*;
-    use crate::domains::devices::entities::FirewallReadScope;
     use crate::ports::clock::Clock;
     use crate::testing::{FixedClock, MemoryAccounts, MemoryDevices, MemoryHubKeys};
 
     struct Setup {
         service: DeviceService,
+        devices: Arc<MemoryDevices>,
         accounts: Arc<MemoryAccounts>,
         clock: Arc<FixedClock>,
         device: Uuid,
@@ -298,11 +351,12 @@ mod tests {
             devices.put(device);
             Self {
                 service: DeviceService::new(
-                    devices,
+                    devices.clone(),
                     accounts.clone(),
                     clock.clone(),
                     Arc::new(MemoryHubKeys::new(KeyHash([1; 32]))),
                 ),
+                devices,
                 accounts,
                 clock,
                 device: id,
@@ -407,6 +461,97 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn management_consent_is_independent_revisioned_and_expires() {
+        let setup = Setup::new();
+        let authorize = || {
+            setup
+                .service
+                .authorize_firewall_management(&setup.reader, setup.device)
+        };
+        let read = setup.set(0, setup.input(true, true, true)).await.unwrap();
+        assert!(authorize().await.is_err());
+
+        let mut device = setup.devices.device(setup.device);
+        device.ask = true;
+        device.revision += 1;
+        setup.devices.put(device);
+        let expiry = setup.clock.now() + SignedDuration::from_secs(60);
+        let mut input = setup.input(false, false, false);
+        input.scope.management = true;
+        input.expires_at = Some(expiry);
+        let management = setup.set(read, input).await.unwrap();
+        let authority = authorize().await.unwrap();
+        assert_eq!(authority.administrator, setup.grantee);
+        assert_eq!(authority.device, setup.device);
+        assert_eq!(Some(authority.owner), setup.owner.id());
+        assert_eq!(authority.device_revision, 2);
+        assert_eq!(authority.grant_revision, management);
+        assert_eq!(authority.expires_at, Some(expiry));
+        assert!(authority.requires_owner_approval);
+        for kind in [FirewallReadKind::Policy, FirewallReadKind::Activity] {
+            assert!(setup.access(kind).await.is_err());
+        }
+        setup.clock.advance(SignedDuration::from_secs(60));
+        assert!(authorize().await.is_err());
+        input.expires_at = None;
+        let renewed = setup.set(management, input).await.unwrap();
+        assert!(renewed > management);
+        assert_eq!(authorize().await.unwrap().grant_revision, renewed);
+        setup
+            .service
+            .revoke_firewall_read_grant(&setup.owner, setup.device, renewed, setup.grantee)
+            .await
+            .unwrap();
+        assert!(authorize().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn management_checks_the_current_owner_administrator_and_device_write_ceiling() {
+        let setup = Setup::new();
+        let owner_id = setup.owner.id().unwrap();
+        let administrator = Caller::Account {
+            id: owner_id,
+            level: Level::Administrator,
+        };
+        let authorize = || {
+            setup
+                .service
+                .authorize_firewall_management(&administrator, setup.device)
+        };
+        assert!(authorize().await.is_err());
+        setup.accounts.set(owner_id, Some(Level::Administrator));
+        assert!(!authorize().await.unwrap().requires_owner_approval);
+
+        let active = setup.devices.device(setup.device);
+        let mut device = active.clone();
+        device.device_policy.read_only = true;
+        setup.devices.put(device);
+        assert_eq!(authorize().await.unwrap_err().code(), "DEVICE_STATE");
+        for device in [
+            Device {
+                read_only: true,
+                ..active.clone()
+            },
+            Device {
+                state: DeviceState::Pending,
+                ..active.clone()
+            },
+            Device {
+                platform: Platform::OpenWrt,
+                ..active.clone()
+            },
+        ] {
+            setup.devices.put(device);
+            assert_eq!(authorize().await.unwrap_err().code(), "DEVICE_STATE");
+        }
+        setup.devices.put(Device {
+            owner: Some(setup.grantee),
+            ..active
+        });
+        assert!(authorize().await.is_err());
     }
 
     #[tokio::test]

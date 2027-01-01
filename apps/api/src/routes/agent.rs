@@ -33,6 +33,9 @@ use headquarter_middleware::{
     HttpError, JsonBody, catch_panics, method_not_allowed, not_found, request_id, request_logger,
 };
 use headquarter_protocol::firewall_activity::{FirewallActivityReply, MAX_ACTIVITY_REPLY_BYTES};
+use headquarter_protocol::firewall_management::{
+    MAX_POLICY_PREVIEW_REPLY_BYTES, PolicyPreviewReply,
+};
 use headquarter_protocol::firewall_policy::{
     FirewallPolicyReply, FirewallPolicyResult, MAX_POLICY_REPLY_BYTES,
 };
@@ -116,6 +119,11 @@ pub fn router(state: AgentState) -> Router {
         .route(
             paths::FIREWALL_POLICY,
             post(firewall_policy_reply).layer(DefaultBodyLimit::max(MAX_POLICY_REPLY_BYTES)),
+        )
+        .route(
+            paths::FIREWALL_POLICY_PREVIEW_REPLY,
+            post(firewall_preview_reply)
+                .layer(DefaultBodyLimit::max(MAX_POLICY_PREVIEW_REPLY_BYTES)),
         )
         .route(
             paths::FIREWALL_ACTIVITY_REPLY,
@@ -239,6 +247,7 @@ async fn poll(
         firewall_policy,
         firewall_policy_conditional,
         firewall_policy_destinations,
+        firewall_policy_preview,
         firewall_activity,
         firewall_activity_repeat,
     }): JsonBody<LivePoll>,
@@ -270,6 +279,12 @@ async fn poll(
         .polls
         .firewall
         .observe_policy(device.id, &peer.connection, policy, stamp);
+    state.polls.firewall.observe_preview(
+        device.id,
+        &peer.connection,
+        firewall_policy_preview,
+        stamp,
+    );
     let (answer, ready) = state.agent.answer(&device, message.settings).await?;
     if ready {
         return Ok(poll_reply(answer, None));
@@ -289,7 +304,7 @@ async fn poll(
                 stamp,
                 status,
                 policy,
-                activity,
+                (activity, firewall_policy_preview),
             )
         })
     };
@@ -352,6 +367,7 @@ fn poll_reply(answer: PollAnswer, offer: Option<ReadOffer>) -> PollReply {
         firewall_status_conditional: None,
         firewall_policy: None,
         firewall_policy_conditional: None,
+        firewall_policy_preview: None,
         firewall_activity: None,
     };
     if let Some(offer) = offer {
@@ -363,6 +379,9 @@ fn poll_reply(answer: PollAnswer, offer: Option<ReadOffer>) -> PollReply {
             ReadKind::Policy => {
                 reply.firewall_policy = Some(offer.read);
                 reply.firewall_policy_conditional = offer.policy_conditional;
+            }
+            ReadKind::PolicyPreview => {
+                reply.firewall_policy_preview = offer.preview.map(|value| *value);
             }
             ReadKind::Activity => {
                 reply.firewall_activity = offer.activity.map(|value| *value);
@@ -419,6 +438,29 @@ async fn firewall_policy_reply(
             .polls
             .firewall
             .complete_policy(device.id, &peer.connection, stamp, reply);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn firewall_preview_reply(
+    State(state): State<AgentState>,
+    Extension(peer): Extension<Peer>,
+    body: axum::body::Bytes,
+) -> Answer<StatusCode> {
+    if body.len() <= MAX_POLICY_PREVIEW_REPLY_BYTES
+        && let Ok(reply) = serde_json::from_slice::<PolicyPreviewReply>(&body)
+        && let Some(id) = state.polls.firewall.callback_device(
+            &peer.connection,
+            reply.nonce,
+            ReadKind::PolicyPreview,
+        )
+        && let Ok(device) = state.agent.reload(id, peer.key).await
+        && let Some(stamp) = DeviceStamp::eligible(&device)
+    {
+        state
+            .polls
+            .firewall
+            .complete_preview(id, &peer.connection, stamp, reply);
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1022,7 +1064,9 @@ mod tests {
             let route = match kind {
                 ReadKind::Status => "status",
                 ReadKind::Policy => "policy",
-                ReadKind::Activity => unreachable!("Activity uses its own request body"),
+                ReadKind::Activity | ReadKind::PolicyPreview => {
+                    unreachable!("This operation uses its own request body")
+                }
             };
             Request::post(format!("/api/v1/devices/{}/firewall/{route}", self.id))
                 .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
@@ -1172,6 +1216,7 @@ mod tests {
                 ReadKind::Status => paths::FIREWALL_STATUS,
                 ReadKind::Policy => paths::FIREWALL_POLICY,
                 ReadKind::Activity => paths::FIREWALL_ACTIVITY_REPLY,
+                ReadKind::PolicyPreview => paths::FIREWALL_POLICY_PREVIEW_REPLY,
             }
         }
 
@@ -1186,7 +1231,9 @@ mod tests {
                 ReadKind::Status => {
                     json!({"state":"available", "status":{"on":true,"enforcing":false,"status_revision":"e:status:1:false"}})
                 }
-                ReadKind::Activity => unreachable!("Activity uses its own reply envelope"),
+                ReadKind::Activity | ReadKind::PolicyPreview => {
+                    unreachable!("This operation uses its own reply envelope")
+                }
             };
             json!({"nonce":nonce, "result":payload, "sent":4})
         }
@@ -1248,7 +1295,9 @@ mod tests {
                     available.body["data"]["status"]["statusRevision"],
                     "e:status:1:false"
                 ),
-                ReadKind::Activity => unreachable!("Activity uses its own result"),
+                ReadKind::Activity | ReadKind::PolicyPreview => {
+                    unreachable!("This operation uses its own result")
+                }
             }
             assert_eq!(
                 agent.post(self.callback(), &reply).await.status,
@@ -1998,6 +2047,92 @@ mod tests {
         let refused = result.await.unwrap();
         assert_eq!(refused.status, StatusCode::FORBIDDEN);
         assert!(refused.body.get("data").is_none());
+    }
+
+    #[tokio::test]
+    async fn policy_preview_requires_management_and_its_originating_tls_connection() {
+        use crate::helpers::testing;
+
+        let (test, mut agent) = LiveFirewallTest::start(ReadKind::PolicyPreview).await;
+        let other = testing::account(
+            &test.auth,
+            &test.admin,
+            "preview_other",
+            rsauth::Role::Administrator,
+        )
+        .await;
+        let mut wrong_connection = Agent::connect(&test.hub, Some(&test.identity), test.hub.pin())
+            .await
+            .unwrap();
+        let query = json!({
+            "target": {"kind": "application", "id": "/opt/preview"},
+            "expected_revision": "fixture:rules:1", "expected_incarnation": null,
+            "rule": {"mode": "block", "sites": []}
+        });
+        let request = |token: &str, body: &Value| {
+            Request::post(format!(
+                "/api/v1/devices/{}/firewall/policy/preview",
+                test.id
+            ))
+            .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap()
+        };
+        let refused = testing::send(test.app.clone(), request(&other.token, &query)).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert!(refused.body.get("data").is_none());
+
+        let secret = "private-preview-value-marker";
+        let mut malformed = query.clone();
+        malformed["rule"]["mode"] = json!(secret);
+        let rejected =
+            testing::send(test.app.clone(), request(&test.admin.token, &malformed)).await;
+        assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+        assert_eq!(rejected.body["code"], "VALIDATION_ERROR");
+        assert!(!rejected.body.to_string().contains(secret));
+
+        let settings = test.settings;
+        let waiting = tokio::spawn(async move {
+            let answer = agent
+                .post(
+                    paths::POLL,
+                    &json!({"settings":settings,"firewall_policy_preview":true,"sent":2}),
+                )
+                .await;
+            (agent, answer)
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !test.hub.polls.firewall.is_held(test.id) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let browser = tokio::spawn(testing::send(
+            test.app.clone(),
+            request(&test.admin.token, &query),
+        ));
+        let (mut agent, offered) = waiting.await.unwrap();
+        assert_eq!(offered.status, StatusCode::OK);
+        assert_eq!(offered.headers[CACHE_CONTROL], "no-store");
+        assert_eq!(offered.body["firewall_policy_preview"]["preview"], query);
+        let nonce = offered.body["firewall_policy_preview"]["read"]["nonce"].clone();
+        assert!(nonce.is_string());
+        let forged = json!({"nonce":nonce,"sent":3,"result":{"state":"available","preview":{"can_activate":true}}});
+        assert_eq!(
+            wrong_connection.post(test.callback(), &forged).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let stale = json!({"nonce":nonce,"sent":4,"result":{"state":"stale_revision"}});
+        assert_eq!(
+            agent.post(test.callback(), &stale).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let answer = browser.await.unwrap();
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.headers[CACHE_CONTROL], "no-store");
+        assert_eq!(answer.body["data"], json!({"state":"stale_revision"}));
     }
 
     fn enroll(token: &Token) -> Value {
