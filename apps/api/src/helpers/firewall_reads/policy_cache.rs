@@ -27,6 +27,7 @@ pub(super) struct PolicyRead {
     candidate: Option<u64>,
 }
 
+#[derive(Clone)]
 pub(super) struct PolicyResult {
     pub result: FirewallPolicyResult,
     pub proof: Option<PolicyCacheProof>,
