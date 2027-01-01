@@ -31,6 +31,9 @@ const EnrollPage: FC = () => {
             don’t recognize it.
           </p>
         )}
+        {saved.passkeysEnded > 0 && (
+          <p className="mb-4">Register new sign-in passkeys after you sign in.</p>
+        )}
         {saved.contentNeedsKey && (
           <p className="mb-4">
             Your encrypted data still needs an existing device or recovery key.

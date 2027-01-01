@@ -2121,6 +2121,7 @@ dependencies = [
  "rsauth-opaque",
  "rsauth-postgres",
  "rsauth-smtp",
+ "rsauth-webauthn",
  "sqlx",
  "thiserror",
  "tokio",
@@ -2254,6 +2255,17 @@ dependencies = [
  "unicode-normalization",
  "x-wing",
  "zeroize",
+]
+
+[[package]]
+name = "rsauth-webauthn"
+version = "0.1.0"
+source = "git+https://github.com/atb00ker/rsauth?rev=12f1797cb9300590af40ed2509aa66a38b1f2b4a#12f1797cb9300590af40ed2509aa66a38b1f2b4a"
+dependencies = [
+ "aws-lc-rs",
+ "rsauth-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

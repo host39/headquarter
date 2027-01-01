@@ -10,6 +10,7 @@ import {
 import { stepUp } from "@web/auth/mfa";
 import { ROLES, useToken, useUser } from "@web/auth/session";
 import { getToken } from "@web/auth/token";
+import { securityKeyStepUp, supportsPasskeys } from "@web/auth/webauthn";
 import { Button } from "@web/components/Button/Button";
 import { Card, Fact } from "@web/components/Card/Card";
 import { Dialog } from "@web/components/Dialog/Dialog";
@@ -154,7 +155,20 @@ const PasswordDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
       }
       return changePassword(user.username, current, next, minimum);
     },
-    ["me", "sessions"],
+    ["me", "passkeys", "sessions"],
+    { quiet: true }
+  );
+  const canUseKey = user.mfa?.factors.includes("webauthn") && supportsPasskeys();
+  const verifyKey = useChange(
+    async () => {
+      if (!session || getToken() !== session)
+        throw new Error("Your sign-in changed. Reopen Account Settings.");
+      await securityKeyStepUp();
+      if (getToken() !== session) throw new Error("Your sign-in changed. Reopen Account Settings.");
+      setNeedsFactor(false);
+      save.reset();
+    },
+    ["me"],
     { quiet: true }
   );
   return (
@@ -168,12 +182,12 @@ const PasswordDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
             if (error instanceof ApiError && error.code === "STEP_UP_REQUIRED")
               setNeedsFactor(true);
           },
-          onSuccess: ({ signInEmail }) => {
-            notify(
-              signInEmail
-                ? `Password changed. ${signInEmail} can still sign in. Remove it under Verified Email if you don’t recognize it.`
-                : "Password Changed"
-            );
+          onSuccess: ({ signInEmail, passkeysEnded }) => {
+            const changed = signInEmail
+              ? `Password changed. ${signInEmail} can still sign in. Remove it under Verified Email if you don’t recognize it.`
+              : "Password Changed";
+            notify(changed);
+            if (passkeysEnded) notify("Register new sign-in passkeys in Account Settings.");
             onClose();
           },
         });
@@ -184,7 +198,7 @@ const PasswordDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
           <Button
             type="submit"
             variant="primary"
-            disabled={save.isPending || minLength === undefined}
+            disabled={save.isPending || verifyKey.isPending || minLength === undefined}
           >
             Change Password
           </Button>
@@ -209,6 +223,14 @@ const PasswordDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
             onChange={(event) => setFactor(event.currentTarget.value)}
           />
         )}
+        {needsFactor && canUseKey && (
+          <Button
+            disabled={save.isPending || verifyKey.isPending}
+            onClick={() => verifyKey.mutate()}
+          >
+            Verify With A Security Key
+          </Button>
+        )}
         <Field
           label={
             minLength === undefined
@@ -223,7 +245,11 @@ const PasswordDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
           onChange={(event) => setNext(event.currentTarget.value)}
         />
         <Problem
-          text={(setup.error && describe(setup.error)) || (save.error && describe(save.error))}
+          text={
+            (setup.error && describe(setup.error)) ||
+            (verifyKey.error && describe(verifyKey.error)) ||
+            (save.error && describe(save.error))
+          }
         />
         {setup.isError && <Button onClick={() => void setup.refetch()}>Try Again</Button>}
       </div>

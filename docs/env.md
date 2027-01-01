@@ -101,7 +101,7 @@ People sign in through [RSAuth](https://github.com/atb00ker/rsauth) ([ADR-005](.
 | `AUTH_SETUP_TOKEN` | No | random, logged once | Token for the first registration, which creates the first administrator. Set it when several instances run, and for `server admin <username>`, which registers the first administrator with it |
 | `AUTH_REGISTRATION` | No | `off` | `off`, `pending` (an administrator approves each sign-up), or `open` |
 | `AUTH_TRUSTED_PROXIES` | No | none | IPs or CIDRs of the reverse proxy, so per-IP sign-in limits see the real client address |
-| `AUTH_METHODS` | No | `password` | Use `password,email` to turn on email sign-in and password recovery together with the following settings |
+| `AUTH_METHODS` | No | `password` | Keep `password` and optionally add `email`, `passkey`, or both |
 
 ### Two-Factor Sign-In
 
@@ -113,6 +113,10 @@ People sign in through [RSAuth](https://github.com/atb00ker/rsauth) ([ADR-005](.
 | `AUTH_MFA_ISSUER` | No | `RSAuth` | Name shown in authenticator apps |
 | `AUTH_MFA_REQUIRED_ROLES` | No | none | Comma-separated roles that must enroll an authenticator at sign-in, such as `administrator` |
 | `AUTH_MFA_ADMIN_RESET` | No | `false` | Enables the separately authorized RSAuth administrator reset route |
+| `AUTH_MFA_WEBAUTHN` | No | `false` | Enable security keys as second factors. Also required when `AUTH_METHODS` includes `passkey` |
+| `AUTH_WEBAUTHN_RP_ID` | With WebAuthn | none | Stable relying-party domain. Changing it makes existing keys unusable |
+| `AUTH_WEBAUTHN_ORIGINS` | With WebAuthn | none | Comma-separated exact HTTPS origins. Include `AUTH_PUBLIC_URL`. Local HTTP is available on localhost |
+| `AUTH_WEBAUTHN_RP_NAME` | No | MFA issuer | The name shown in the browser's security-key prompt |
 | `AUTH_ACCESS_TOKENS_END_ON_FACTOR_CHANGE` | No | `true` | With `AUTH_ACCESS_TOKENS=true`, set to `false` to require an explicit choice when a factor changes. Otherwise leave unset |
 
 ### Account Mail
