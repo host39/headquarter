@@ -2,7 +2,7 @@
 # Build from the repository root. See docs/deployment-container.md.
 
 # The browser WebAssembly module is independent of the runtime image's architecture.
-FROM --platform=$BUILDPLATFORM rust:1.100.1-alpine@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0 AS vault-wasm
+FROM --platform=$BUILDPLATFORM rust:1.101.0-alpine@sha256:8d4d01b8a90fa378730b35ca7a07c6dae02c95a3b4ca5e4905807206f26ae997 AS vault-wasm
 RUN apk add --no-cache build-base ca-certificates curl
 WORKDIR /app
 COPY scripts/vault-wasm.sh scripts/
@@ -28,7 +28,7 @@ COPY scripts/vault-wasm.sh scripts/web.compress.mjs scripts/
 COPY --from=vault-wasm /app/target/rsauth-vault/pkg target/rsauth-vault/pkg
 RUN pnpm --filter @headquarter/web build && node scripts/web.compress.mjs apps/web/dist
 
-FROM rust:1.100.1-alpine@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0 AS build
+FROM rust:1.101.0-alpine@sha256:8d4d01b8a90fa378730b35ca7a07c6dae02c95a3b4ca5e4905807206f26ae997 AS build
 RUN apk add --no-cache build-base ca-certificates
 WORKDIR /app
 
