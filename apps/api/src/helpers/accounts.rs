@@ -24,6 +24,7 @@ impl Accounts for AuthAccounts {
                 id: user.id.as_uuid(),
                 level: user.is_active().then(|| level_of(user.role)),
                 username: user.username.as_str().to_owned(),
+                access_ended_at: user.access_ended_at,
             })
             .collect())
     }

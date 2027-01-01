@@ -51,6 +51,31 @@ pub enum DeviceState {
     Revoked,
 }
 
+/// The local firewall's live state at the time of the read.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallStatusDetailsDto {
+    pub on: bool,
+    pub enforcing: bool,
+    pub status_revision: String,
+}
+
+/// The result of requesting live firewall status for a single device.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "state", content = "status", rename_all = "camelCase")]
+pub enum FirewallStatusDto {
+    Available(FirewallStatusDetailsDto),
+    Stopped,
+    Denied,
+    Incompatible,
+    Unavailable,
+    TimedOut,
+    Offline,
+    UnsupportedAgent,
+}
+
 /// How long a new token stays valid.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -132,6 +157,9 @@ pub struct DeviceDetailsDto {
     pub background: Option<BackgroundDto>,
 }
 
+/// A device visible to the caller. `firewallPreview` is present on the device detail when this
+/// interactive caller can request a live rule preview. `palladium` is present only on the
+/// authorized single-device read when Palladium is enabled.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
@@ -156,6 +184,24 @@ pub struct DeviceDto {
     pub archived_at: Option<String>,
     /// `null` for managers looking at someone else's device.
     pub details: Option<DeviceDetailsDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub firewall_preview: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub palladium: Option<DevicePalladiumDto>,
+}
+
+/// Authorized Palladium integration for one device. An administrator may configure an optional
+/// browser destination in `browserUrl`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct DevicePalladiumDto {
+    pub browser_url: Option<String>,
+    pub policy: bool,
+    pub policy_destinations: bool,
+    pub activity: bool,
 }
 
 /// One upkeep job since the server started (`/api/v1/jobs`).

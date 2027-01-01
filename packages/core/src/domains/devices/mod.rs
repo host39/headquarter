@@ -9,11 +9,14 @@ pub mod repositories;
 pub mod services;
 
 pub use crate::domains::devices::entities::{
-    Audit, AuditAction, Device, DeviceState, EnrollmentToken, Expiry, Forget, History, LogKey,
-    LogSettings, MAX_LOG_DAYS,
+    Audit, AuditAction, Device, DeviceState, EnrollmentToken, Expiry,
+    FirewallManagementAuthorization, FirewallReadAuthorization, FirewallReadGrant,
+    FirewallReadGrantInput, FirewallReadGrants, FirewallReadKind, FirewallReadScope, Forget,
+    History, LogKey, LogSettings, MAX_LOG_DAYS,
 };
 pub use crate::domains::devices::repositories::{
-    ActivityQuery, Announcement, DeviceQuery, DeviceRepository, Enrollment,
+    ActivityQuery, Announcement, DeviceQuery, DeviceRepository, Enrollment, FirewallGrantChange,
+    StoredFirewallGrants,
 };
 pub use crate::domains::devices::services::{
     ActivityFilter, AgentService, DeviceService, DeviceUpdate, Enroll, HubKey, NewToken,

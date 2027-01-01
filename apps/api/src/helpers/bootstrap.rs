@@ -39,6 +39,7 @@ pub struct ApiContext {
     pub app: Router,
     /// The device listener's app and TLS configuration.
     pub device_app: Router,
+    pub polls: Arc<Polls>,
     pub tls: Arc<ServerConfig>,
     pub db: DbPool,
     pub auth: RsAuth,
@@ -158,12 +159,19 @@ impl ApiContext {
             DEFAULT_WAIT,
         );
         // Reports after downtime need the partitions of the last two days.
-        telemetry
-            .prepare()
-            .await
-            .map_err(|error| format!("api.telemetry.prepare.failed {error}"))?;
-        // Apps come from the apps file (#39), loaded once before the server answers.
-        let (apps, apps_file) = apps::open(repository.clone(), config.apps_file.as_deref()).await;
+        if !config.firewall_worker.is_forwarder() {
+            telemetry
+                .prepare()
+                .await
+                .map_err(|error| format!("api.telemetry.prepare.failed {error}"))?;
+        }
+        // Only the owner loads access levels from the apps file into the shared repository.
+        let apps_path = if config.firewall_worker.is_forwarder() {
+            None
+        } else {
+            config.apps_file.as_deref()
+        };
+        let (apps, apps_file) = apps::open(repository.clone(), apps_path).await;
         let alerts = AlertService::new(
             Arc::new(SqlxAlertRepository::new(db.clone())),
             repository.clone(),
@@ -203,13 +211,14 @@ impl ApiContext {
             releases,
             logs.clone(),
             apps.clone(),
-            polls,
+            polls.clone(),
         );
 
         Ok(Self {
             config,
             app,
             device_app,
+            polls,
             tls,
             db,
             auth,

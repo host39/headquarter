@@ -7,6 +7,12 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# Opt-in live Activity codecs. The default agent has no Activity code.
+firewall-activity = []
+# Opt-in validation of volatile policy cache entries over a fresh local read.
+firewall-policy-cache = []
+
 # Built into the hub and into every agent target, including MIPS musl routers (ADR-007), so it
 # keeps to serde and small no-IO crates.
 [dependencies]

@@ -38,7 +38,7 @@ The person who owns a device decides for it, whatever their role. [ADR-010](adr/
 - Headquarter owns the device agent. Other apps include it and do not copy its monitoring code.
 - DNS reporting starts on and the owner can turn it off. Reporting a value never grants permission to change it.
 - Location is optional, off until explicitly enabled, and its permission is not requested before that. The phone works without it.
-- Call logs are never collected. Network traffic logs are never collected ([ADR-014](adr/014-no-traffic-logs.md)), and the agent does not read Palladium's log.
+- Call logs and network traffic logs are excluded from collection. An opted-in agent can read device-retained Palladium firewall decisions on demand for an authorized live view ([ADR-014](adr/014-no-traffic-logs.md)).
 - Read-only enrollment is a real option. View and change permissions stay separate.
 - Unsupported or unapproved actions never appear to succeed.
 - Apps come from a config file and have one of four access levels, Public, Signed-In Users, Managers and Administrators. There is no per-person or per-group visibility.
@@ -72,7 +72,7 @@ The person who owns a device decides for it, whatever their role. [ADR-010](adr/
 ## Assumptions
 
 - The defaults in the [accepted decision records](adr/README.md), such as retention times, size caps and report intervals, stand until the owner changes them. Several records say they are recommendations.
-- "Each of those runs on its own" also means that no part of Headquarter needs the Proton Pack or Palladium to report, show or change anything.
+- Headquarter can report device health, show devices and apps, and apply its own device changes on its own. Palladium and Proton Pack integrations are optional.
 - Container actions and uptime history are still wanted. The README lists them and no open issue carries them.
 
 ## Open Questions

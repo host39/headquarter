@@ -20,6 +20,11 @@ pub mod catalog;
 pub mod certificate;
 pub mod command;
 pub mod error;
+#[cfg(feature = "firewall-activity")]
+pub mod firewall_activity;
+pub mod firewall_management;
+pub mod firewall_policy;
+pub mod firewall_status;
 mod ids;
 pub mod limits;
 pub mod logs;
@@ -35,6 +40,10 @@ pub use crate::command::{
     Action, ArgumentError, DnsServers, HostChange, Network, Refresh, RouteChange, Update,
 };
 pub use crate::error::Invalid;
+pub use crate::firewall_status::{
+    FirewallRead, FirewallStatus, FirewallStatusReply, FirewallStatusResult, LivePoll,
+    LivePollAnswer,
+};
 pub use crate::logs::{Level, Line, Logs, Source};
 pub use crate::messages::{
     Background, Bucket, Capabilities, Command, CommandResult, Download, Enroll, Enrolled, Outcome,

@@ -24,6 +24,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "firewall_read_grants",
+        summary: "Per-device firewall consent and expiry for named administrators",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "enrollment_tokens",
         summary: "One-time enrollment tokens and the device settings they bind",
         omitted_columns: &[OmittedColumn {

@@ -143,6 +143,22 @@ pub struct Config {
     /// Podman's sockets are used where they exist; empty reads none.
     #[serde(default)]
     pub containers: Option<Vec<Endpoint>>,
+    /// Explicit opt-in to read firewall status from this local Unix socket.
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    #[serde(default)]
+    pub palladium_socket: Option<PathBuf>,
+    /// Separate opt-in for a locally scoped policy snapshot.
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    #[serde(default)]
+    pub palladium_policy_socket: Option<PathBuf>,
+    /// Separate opt-in to validate proposed firewall rules through the local management grant.
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    #[serde(default)]
+    pub palladium_policy_preview_socket: Option<PathBuf>,
+    /// Separate opt-in for locally retained firewall Activity.
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    #[serde(default)]
+    pub palladium_activity_socket: Option<PathBuf>,
     /// Log file patterns this device allows, such as `/var/log/nginx/*.log`: absolute, `*` and
     /// `?` within one component. None by default; an administrator adds paths on the hub, and
     /// the agent reads only files that match a pattern here too.
@@ -304,6 +320,46 @@ impl Config {
         if !self.state.is_absolute() {
             return Err(ConfigError::Value("state must be an absolute path"));
         }
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        if self
+            .palladium_socket
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
+        {
+            return Err(ConfigError::Value(
+                "palladium_socket must be an absolute path",
+            ));
+        }
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        if self
+            .palladium_policy_socket
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
+        {
+            return Err(ConfigError::Value(
+                "palladium_policy_socket must be an absolute path",
+            ));
+        }
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        if self.palladium_activity_socket.as_ref().is_some_and(|path| {
+            !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0)
+        }) {
+            return Err(ConfigError::Value(
+                "palladium_activity_socket must be an absolute Unix socket path",
+            ));
+        }
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        if self
+            .palladium_policy_preview_socket
+            .as_ref()
+            .is_some_and(|path| {
+                !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0)
+            })
+        {
+            return Err(ConfigError::Value(
+                "palladium_policy_preview_socket must be an absolute Unix socket path",
+            ));
+        }
         Ok(())
     }
 
@@ -396,6 +452,55 @@ mod tests {
         })?;
         config.check()?;
         Ok(config)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    #[test]
+    fn firewall_socket_requires_an_explicit_absolute_path() {
+        assert!(
+            parse(r#"{"hub":"hub:3443"}"#)
+                .unwrap()
+                .palladium_socket
+                .is_none()
+        );
+        let config =
+            parse(r#"{"hub":"hub:3443","palladium_socket":"/run/firewall.sock"}"#).unwrap();
+        assert_eq!(
+            config.palladium_socket.as_deref(),
+            Some(Path::new("/run/firewall.sock"))
+        );
+        assert!(parse(r#"{"hub":"hub:3443","palladium_socket":"firewall.sock"}"#).is_err());
+        assert!(config.palladium_activity_socket.is_none());
+        assert!(config.palladium_policy_preview_socket.is_none());
+        let preview = parse(
+            r#"{"hub":"hub:3443","palladium_policy_preview_socket":"/run/palladium/preview.sock"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            preview.palladium_policy_preview_socket.as_deref(),
+            Some(Path::new("/run/palladium/preview.sock"))
+        );
+        assert!(preview.palladium_policy_socket.is_none());
+        assert!(
+            parse(r#"{"hub":"hub:3443","palladium_policy_preview_socket":"preview.sock"}"#)
+                .is_err()
+        );
+        let activity = parse(
+            r#"{"hub":"hub:3443","palladium_activity_socket":"/run/palladium/activity.sock"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            activity.palladium_activity_socket.as_deref(),
+            Some(Path::new("/run/palladium/activity.sock"))
+        );
+        assert!(activity.palladium_socket.is_none());
+        assert!(
+            parse(r#"{"hub":"hub:3443","palladium_activity_socket":"activity.sock"}"#).is_err()
+        );
+        assert!(
+            parse(r#"{"hub":"hub:3443","palladium_activity_socket":"/run/\u0000activity.sock"}"#)
+                .is_err()
+        );
     }
 
     #[test]

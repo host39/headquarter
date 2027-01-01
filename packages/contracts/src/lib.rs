@@ -14,6 +14,7 @@ pub mod commands;
 pub mod devices;
 pub mod envelopes;
 pub mod error;
+pub mod firewall;
 pub mod health;
 pub mod logs;
 pub mod releases;
@@ -32,11 +33,20 @@ pub use crate::apps::{
 pub use crate::commands::{CommandDto, CommandState, CreateCommandRequest};
 pub use crate::devices::{
     BackgroundDto, CreateEnrollmentTokenRequest, CreatedEnrollmentTokenDto, DeviceDetailsDto,
-    DeviceDto, DevicePlatform, DeviceState, EnrollmentTokenDto, HubKeyDto, JobDto, StandbyBucket,
-    TokenExpiry, UpdateDeviceRequest,
+    DeviceDto, DevicePalladiumDto, DevicePlatform, DeviceState, EnrollmentTokenDto,
+    FirewallStatusDetailsDto, FirewallStatusDto, HubKeyDto, JobDto, StandbyBucket, TokenExpiry,
+    UpdateDeviceRequest,
 };
 pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;
+pub use crate::firewall::{
+    FirewallPolicyCoverageDto, FirewallPolicyCoverageReasonDto, FirewallPolicyDto,
+    FirewallPolicyImageRuleDto, FirewallPolicyModeDto, FirewallPolicyNetworksDto,
+    FirewallPolicyRevisionsDto, FirewallPolicyRuleDestinationsDto, FirewallPolicyRuleDto,
+    FirewallPolicyRuntimeDto, FirewallPolicySnapshotDto, FirewallPolicyTargetDto,
+    FirewallPolicyTargetKindDto, FirewallPolicyWorkloadDto, FirewallReadGrantDto,
+    FirewallReadGrantsDto, FirewallReadScopeDto, SetFirewallReadGrantRequest,
+};
 pub use crate::health::{HealthResponse, ReadyResponse};
 pub use crate::logs::{
     AddLogPathRequest, AppLogsResponseDto, DeviceLogStorageDto, DeviceLogsDto, HubLogsDto,

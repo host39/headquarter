@@ -28,7 +28,10 @@ pub use crate::domains::commands::{
 pub use crate::domains::devices::{
     ActivityFilter, ActivityQuery, AgentService, Announcement, Audit, AuditAction, Device,
     DeviceQuery, DeviceRepository, DeviceService, DeviceState, DeviceUpdate, Enroll, Enrollment,
-    EnrollmentToken, Expiry, Forget, History, HubKey, LogKey, LogSettings, MAX_LOG_DAYS, NewToken,
+    EnrollmentToken, Expiry, FirewallGrantChange, FirewallManagementAuthorization,
+    FirewallReadAuthorization, FirewallReadGrant, FirewallReadGrantInput, FirewallReadGrants,
+    FirewallReadKind, FirewallReadScope, Forget, History, HubKey, LogKey, LogSettings,
+    MAX_LOG_DAYS, NewToken, StoredFirewallGrants,
 };
 pub use crate::domains::logs::{
     APP_FIELD, AppLines, AppRetention, AppTags, Deletion, DeviceLogs, HubLogRequest, HubLogs,
