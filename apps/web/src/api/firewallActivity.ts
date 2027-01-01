@@ -112,6 +112,12 @@ function displayEvent(row: FirewallActivityEvent): FirewallActivityEvent {
   };
 }
 
+function displayEvents(rows: FirewallActivityEvent[], container?: ActivityContainer) {
+  // Match wire values before revealing hidden characters for display.
+  const matchingRows = container ? rows.filter((row) => matchesContainer(row, container)) : rows;
+  return matchingRows.map(displayEvent);
+}
+
 type StartQuery = {
   op: "start";
   filter?: { kind?: FirewallActivityKind; search?: string };
@@ -169,28 +175,22 @@ export async function fetchFirewallActivity(
   const { result } = activityResponse;
   if (result.state === "page") {
     const { activity } = result;
-    // Match wire values before revealing hidden characters for display.
-    const entries = container
-      ? activity.entries.filter((row) => matchesContainer(row, container))
-      : activity.entries;
     return {
       ...activityResponse,
       result: {
         ...result,
-        activity: {
-          ...activity,
-          entries: entries.map(displayEvent),
-          can_read_changes: !container && activity.can_read_changes,
-        },
+        activity: { ...activity, entries: displayEvents(activity.entries, container) },
       },
     };
   }
   if (result.state === "changes") {
-    if (container) return { ...activityResponse, result: { state: "cursor_reset" } };
     const { activity } = result;
     return {
       ...activityResponse,
-      result: { ...result, activity: { ...activity, upserts: activity.upserts.map(displayEvent) } },
+      result: {
+        ...result,
+        activity: { ...activity, upserts: displayEvents(activity.upserts, container) },
+      },
     };
   }
   return activityResponse;

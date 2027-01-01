@@ -1626,8 +1626,18 @@ mod tests {
         assert!(body["receipt"].is_string());
         assert_eq!(body["result"]["activity"]["entries"], json!([matching]));
         assert_eq!(body["result"]["activity"]["has_older"], true);
-        assert_eq!(body["result"]["activity"]["can_read_changes"], false);
+        assert_eq!(body["result"]["activity"]["can_read_changes"], true);
         let receipt = &body["receipt"];
+
+        let incremental = json!({"op":"incremental","limit":5});
+        let premature = send(
+            test.app.clone(),
+            test.activity_request(json!({
+                "container":container,"receipt":receipt,"query":incremental
+            })),
+        )
+        .await;
+        assert_eq!(premature.body["data"]["result"]["state"], "cursor_reset");
 
         let older = json!({"op":"older_page","limit":2});
         let unscoped = send(
@@ -1679,6 +1689,50 @@ mod tests {
         assert_eq!(data["result"]["activity"]["has_older"], true);
         assert_ne!(data["receipt"], *receipt);
 
+        let (mut agent, final_page, browser) = test
+            .activity_offer(
+                agent,
+                json!({
+                    "container":container,"receipt":data["receipt"],"query":older
+                }),
+                true,
+            )
+            .await;
+        respond(
+            &mut agent,
+            &final_page,
+            vec![traffic("before", "local-id", "current-incarnation")],
+            false,
+            false,
+        )
+        .await;
+        let final_page = browser.await.unwrap();
+        let (mut agent, updates, browser) = test.activity_offer(agent, json!({
+            "container":container,"receipt":final_page.body["data"]["receipt"],"query":incremental
+        }), true).await;
+        assert_eq!(updates["query"]["op"], "incremental");
+        let visible = traffic("new", "local-id", "current-incarnation");
+        let reply = json!({
+            "view":updates["view"],"nonce":updates["read"]["nonce"],"sent":3,
+            "result":{"state":"changes","activity":{
+                "generation":"activity:one",
+                "upserts":[visible, traffic("foreign", "other-id", "current-incarnation")],
+                "deleted":["match","unseen"],
+                "has_more":true
+            }}
+        });
+        assert_eq!(
+            agent
+                .post(paths::FIREWALL_ACTIVITY_REPLY, &reply)
+                .await
+                .status,
+            StatusCode::NO_CONTENT
+        );
+        let updates = browser.await.unwrap();
+        let data = &updates.body["data"];
+        assert_eq!(data["result"]["activity"]["upserts"], json!([visible]));
+        assert_eq!(data["result"]["activity"]["deleted"], json!(["match"]));
+        assert_eq!(data["result"]["activity"]["has_more"], true);
         let previous = data["receipt"].clone();
         drop(agent);
         let reconnect = Agent::connect(&test.hub, Some(&test.identity), test.hub.pin())
@@ -1688,7 +1742,7 @@ mod tests {
             .activity_offer(
                 reconnect,
                 json!({
-                    "container":container,"receipt":previous,"query":older
+                    "container":container,"receipt":previous,"query":incremental
                 }),
                 true,
             )

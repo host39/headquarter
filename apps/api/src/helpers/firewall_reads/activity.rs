@@ -9,7 +9,9 @@ use headquarter_protocol::firewall_activity::{
 use jiff::Timestamp;
 
 use crate::helpers::firewall_reads::activity_catalog::ActivityCatalogs;
-use crate::helpers::firewall_reads::activity_container::ActivityContainer;
+use crate::helpers::firewall_reads::activity_container::{
+    ActivityContainer, DeliveredActivityRows,
+};
 use crate::helpers::firewall_reads::cache::ReadCache;
 use crate::helpers::firewall_reads::{
     ConnectionId, DeviceStamp, Duration, FirewallRead, Instant, ReadUnavailable, Scope, Secret,
@@ -80,6 +82,7 @@ pub(super) struct ActivityView {
     projection: ActivityProjection,
     container: Option<ScopedActivity>,
     binding_epoch: Option<Secret>,
+    delivered_rows: DeliveredActivityRows,
     generation: Option<String>,
     has_older: bool,
     incremental: bool,
@@ -282,6 +285,7 @@ impl Slots {
             projection,
             container: binding.0,
             binding_epoch: binding.1,
+            delivered_rows: DeliveredActivityRows::default(),
             opened,
             expires: opened + VIEW_LIFETIME,
             generation: None,
@@ -361,7 +365,7 @@ impl PendingActivity {
             result
         };
         let result = if let Some(binding) = &view.container {
-            binding.selection.project(result)
+            binding.selection.project(result, &mut view.delivered_rows)
         } else {
             result
         };
@@ -421,9 +425,7 @@ impl ActivityView {
         match query {
             ActivityQuery::Start { .. } => false,
             ActivityQuery::OlderPage { .. } => self.has_older,
-            ActivityQuery::Incremental { .. } => {
-                self.container.is_none() && !self.has_older && self.incremental
-            }
+            ActivityQuery::Incremental { .. } => !self.has_older && self.incremental,
             ActivityQuery::RepeatFirst {} => {
                 self.container.is_none() && !self.has_older && self.incremental
             }

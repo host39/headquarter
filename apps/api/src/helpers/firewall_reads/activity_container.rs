@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use headquarter_protocol::firewall_activity::{
-    ActivityEvent, ActivityTargetKind, FirewallActivityResult,
+    ActivityEvent, ActivityRecord, ActivityTargetKind, FirewallActivityResult,
 };
 use headquarter_protocol::firewall_policy::{PolicyRuntime, PolicySnapshot, PolicyWorkload};
 use serde::{Deserialize, Deserializer, de::Error};
@@ -12,6 +13,8 @@ use utoipa::ToSchema;
 const MAX_WORKLOAD_ROWS: usize = 1024;
 const MAX_TARGET_ID_BYTES: usize = 255;
 const MAX_BINDING_TEXT_BYTES: usize = 256;
+// Cap per-view memory without forgetting any row the browser can still display.
+const MAX_DELIVERED_ROWS: usize = 2048;
 
 #[derive(Clone, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -36,30 +39,76 @@ impl ActivityContainer {
             && valid_binding_text(&self.incarnation, MAX_BINDING_TEXT_BYTES)
     }
 
-    pub fn project(&self, result: FirewallActivityResult) -> FirewallActivityResult {
-        match result {
-            FirewallActivityResult::Page(mut page) => {
-                if !self.valid() {
-                    return FirewallActivityResult::CursorReset;
-                }
-                page.entries.retain(|entry| {
-                    let traffic = match &entry.event {
-                        ActivityEvent::Allowed { traffic }
-                        | ActivityEvent::Blocked { traffic, .. } => traffic,
-                        ActivityEvent::Change { .. } => return false,
-                    };
-                    traffic.target.kind == ActivityTargetKind::Container
-                        && traffic.target.id == self.target_id
-                        && traffic.incarnation.as_deref() == Some(self.incarnation.as_str())
-                });
-                page.can_read_changes = false;
-                FirewallActivityResult::Page(page)
-            }
-            FirewallActivityResult::Changes(_) | FirewallActivityResult::Unchanged => {
-                FirewallActivityResult::CursorReset
-            }
-            terminal => terminal,
+    pub(crate) fn project(
+        &self,
+        mut result: FirewallActivityResult,
+        delivered: &mut DeliveredActivityRows,
+    ) -> FirewallActivityResult {
+        let (rows, deletions) = match &mut result {
+            FirewallActivityResult::Page(page) => (&mut page.entries, None),
+            FirewallActivityResult::Changes(page) => (&mut page.upserts, Some(&mut page.deleted)),
+            FirewallActivityResult::Unchanged => return FirewallActivityResult::CursorReset,
+            _ => return result,
+        };
+        if !self.valid()
+            || rows
+                .iter()
+                .any(|row| !self.matches(row) && delivered.contains(&row.id))
+        {
+            return FirewallActivityResult::CursorReset;
         }
+
+        // Stage changes so an oversized batch cannot partially advance tracking.
+        let mut next = delivered.clone();
+        if let Some(deletions) = deletions {
+            deletions.retain(|id| next.remove(id));
+        }
+        rows.retain(|row| self.matches(row));
+        if !next.record(rows) {
+            return FirewallActivityResult::Oversized;
+        }
+        *delivered = next;
+        result
+    }
+
+    fn matches(&self, row: &ActivityRecord) -> bool {
+        let traffic = match &row.event {
+            ActivityEvent::Allowed { traffic } | ActivityEvent::Blocked { traffic, .. } => traffic,
+            ActivityEvent::Change { .. } => return false,
+        };
+        traffic.target.kind == ActivityTargetKind::Container
+            && traffic.target.id == self.target_id
+            && traffic.incarnation.as_deref() == Some(self.incarnation.as_str())
+    }
+}
+
+/// Retain fingerprints only so deletion authorization does not require storing activity rows.
+#[derive(Clone, Default)]
+pub(crate) struct DeliveredActivityRows(Arc<HashSet<[u8; 32]>>);
+
+impl DeliveredActivityRows {
+    fn contains(&self, id: &str) -> bool {
+        let fingerprint: [u8; 32] = Sha256::digest(id.as_bytes()).into();
+        self.0.contains(&fingerprint)
+    }
+
+    fn remove(&mut self, id: &str) -> bool {
+        let fingerprint: [u8; 32] = Sha256::digest(id.as_bytes()).into();
+        self.0.contains(&fingerprint) && Arc::make_mut(&mut self.0).remove(&fingerprint)
+    }
+
+    fn record(&mut self, rows: &[ActivityRecord]) -> bool {
+        for row in rows {
+            let fingerprint: [u8; 32] = Sha256::digest(row.id.as_bytes()).into();
+            if self.0.contains(&fingerprint) {
+                continue;
+            }
+            if self.0.len() == MAX_DELIVERED_ROWS {
+                return false;
+            }
+            Arc::make_mut(&mut self.0).insert(fingerprint);
+        }
+        true
     }
 }
 
@@ -168,8 +217,8 @@ fn binding_fingerprint(
 #[cfg(test)]
 mod tests {
     use headquarter_protocol::firewall_activity::{
-        ActivityBlockReason, ActivityChange, ActivityHistoryPage, ActivityRecord, ActivityTarget,
-        ActivityTraffic,
+        ActivityBlockReason, ActivityChange, ActivityChangePage, ActivityHistoryPage,
+        ActivityTarget, ActivityTraffic,
     };
     use headquarter_protocol::firewall_policy::{
         PolicyCoverage, PolicyCoverageReason, PolicyRevisions,
@@ -333,22 +382,20 @@ mod tests {
         let entries = events
             .into_iter()
             .enumerate()
-            .map(|(index, event)| ActivityRecord {
-                id: index.to_string(),
-                first: 1,
-                last: 2,
-                count: 3,
-                event,
-            })
+            .map(|(index, event)| record(&index.to_string(), event))
             .collect();
 
-        let result = container.project(FirewallActivityResult::Page(ActivityHistoryPage {
-            generation: "generation".into(),
-            entries,
-            recovered: true,
-            has_older: true,
-            can_read_changes: true,
-        }));
+        let mut delivered = DeliveredActivityRows::default();
+        let result = container.project(
+            FirewallActivityResult::Page(ActivityHistoryPage {
+                generation: "generation".into(),
+                entries,
+                recovered: true,
+                has_older: true,
+                can_read_changes: true,
+            }),
+            &mut delivered,
+        );
         let FirewallActivityResult::Page(page) = result else {
             panic!("expected history page")
         };
@@ -362,13 +409,17 @@ mod tests {
         assert_eq!(page.generation, "generation");
         assert!(page.recovered);
         assert!(page.has_older);
-        assert!(!page.can_read_changes);
+        assert!(page.can_read_changes);
+        assert!(delivered.contains("0"));
+        assert!(delivered.contains("7"));
+        assert!(!delivered.contains("5"));
 
         let other = ActivityContainer {
             incarnation: "different".into(),
             ..container
         };
-        let result = other.project(FirewallActivityResult::Page(page));
+        let mut other_delivered = DeliveredActivityRows::default();
+        let result = other.project(FirewallActivityResult::Page(page), &mut other_delivered);
         let FirewallActivityResult::Page(page) = result else {
             panic!("expected empty history page")
         };
@@ -376,14 +427,207 @@ mod tests {
         assert_eq!(page.generation, "generation");
         assert!(page.recovered);
         assert!(page.has_older);
-        assert!(!page.can_read_changes);
+        assert!(page.can_read_changes);
         assert!(matches!(
-            other.project(FirewallActivityResult::Unchanged),
+            other.project(FirewallActivityResult::Unchanged, &mut other_delivered),
             FirewallActivityResult::CursorReset
         ));
         assert!(matches!(
-            other.project(FirewallActivityResult::Closed),
+            other.project(FirewallActivityResult::Closed, &mut other_delivered),
             FirewallActivityResult::Closed
         ));
+    }
+
+    fn record(id: &str, event: ActivityEvent) -> ActivityRecord {
+        ActivityRecord {
+            id: id.into(),
+            first: 1,
+            last: 2,
+            count: 3,
+            event,
+        }
+    }
+
+    fn matching_row(id: &str) -> ActivityRecord {
+        record(
+            id,
+            allowed(ActivityTargetKind::Container, "workload", Some("current")),
+        )
+    }
+
+    fn history(entries: Vec<ActivityRecord>) -> FirewallActivityResult {
+        FirewallActivityResult::Page(ActivityHistoryPage {
+            generation: "generation".into(),
+            entries,
+            recovered: false,
+            has_older: false,
+            can_read_changes: true,
+        })
+    }
+
+    fn changes(
+        upserts: Vec<ActivityRecord>,
+        deleted: &[&str],
+        has_more: bool,
+    ) -> FirewallActivityResult {
+        FirewallActivityResult::Changes(ActivityChangePage {
+            generation: "generation".into(),
+            upserts,
+            deleted: deleted.iter().copied().map(str::to_owned).collect(),
+            has_more,
+        })
+    }
+
+    #[test]
+    fn changes_send_only_scoped_upserts_and_delivered_deletions() {
+        use ActivityTargetKind::{Application, Container};
+
+        let container = container();
+        let mut delivered = DeliveredActivityRows::default();
+        let result = container.project(history(vec![matching_row("history-row")]), &mut delivered);
+        assert!(matches!(result, FirewallActivityResult::Page(_)));
+
+        let result = container.project(
+            changes(
+                vec![
+                    matching_row("new-row"),
+                    record("old", allowed(Container, "workload", Some("old"))),
+                    record("missing", allowed(Container, "workload", None)),
+                    record("other", allowed(Container, "other", Some("current"))),
+                    record("app", allowed(Application, "workload", Some("current"))),
+                    record(
+                        "change",
+                        ActivityEvent::Change {
+                            change: ActivityChange::Rules,
+                        },
+                    ),
+                ],
+                &["history-row", "hidden-row"],
+                false,
+            ),
+            &mut delivered,
+        );
+        let FirewallActivityResult::Changes(page) = result else {
+            panic!("expected change page")
+        };
+        assert_eq!(page.generation, "generation");
+        assert!(!page.has_more);
+        assert_eq!(page.deleted, ["history-row"]);
+        assert_eq!(page.upserts.len(), 1);
+        assert_eq!(page.upserts[0].id, "new-row");
+
+        let result = container.project(
+            changes(vec![], &["history-row", "new-row", "old"], false),
+            &mut delivered,
+        );
+        let FirewallActivityResult::Changes(page) = result else {
+            panic!("expected change page")
+        };
+        assert_eq!(page.deleted, ["new-row"]);
+    }
+
+    #[test]
+    fn changes_reset_when_a_delivered_id_changes_binding() {
+        use ActivityTargetKind::{Application, Container};
+
+        let container = container();
+        let mut delivered = DeliveredActivityRows::default();
+        assert!(matches!(
+            container.project(history(vec![matching_row("delivered")]), &mut delivered),
+            FirewallActivityResult::Page(_)
+        ));
+
+        for event in [
+            allowed(Container, "workload", Some("old")),
+            allowed(Container, "other", Some("current")),
+            allowed(Application, "workload", Some("current")),
+            ActivityEvent::Change {
+                change: ActivityChange::Rules,
+            },
+        ] {
+            let result = container.project(
+                changes(
+                    vec![matching_row("extra"), record("delivered", event)],
+                    &[],
+                    true,
+                ),
+                &mut delivered,
+            );
+            assert!(matches!(result, FirewallActivityResult::CursorReset));
+            assert!(delivered.contains("delivered"));
+            assert!(!delivered.contains("extra"));
+        }
+
+        let result = container.project(
+            history(vec![record(
+                "delivered",
+                allowed(Container, "workload", Some("old")),
+            )]),
+            &mut delivered,
+        );
+        assert!(matches!(result, FirewallActivityResult::CursorReset));
+    }
+
+    #[test]
+    fn changes_preserve_empty_batches_with_more() {
+        let mut delivered = DeliveredActivityRows::default();
+        let result = container().project(
+            changes(
+                vec![record(
+                    "hidden",
+                    allowed(ActivityTargetKind::Container, "other", Some("current")),
+                )],
+                &["hidden-deletion"],
+                true,
+            ),
+            &mut delivered,
+        );
+        let FirewallActivityResult::Changes(page) = result else {
+            panic!("expected change page")
+        };
+        assert_eq!(page.generation, "generation");
+        assert!(page.has_more);
+        assert!(page.deleted.is_empty());
+        assert!(page.upserts.is_empty());
+    }
+
+    #[test]
+    fn delivered_rows_overflow_without_partial_tracking() {
+        let container = container();
+        let mut delivered = DeliveredActivityRows::default();
+        let entries = (0..MAX_DELIVERED_ROWS)
+            .map(|index| matching_row(&index.to_string()))
+            .collect();
+        assert!(matches!(
+            container.project(history(entries), &mut delivered),
+            FirewallActivityResult::Page(_)
+        ));
+        assert!(matches!(
+            container.project(history(vec![matching_row("older")]), &mut delivered),
+            FirewallActivityResult::Oversized
+        ));
+
+        let result = container.project(
+            changes(
+                vec![matching_row("first"), matching_row("second")],
+                &["0"],
+                false,
+            ),
+            &mut delivered,
+        );
+        assert!(matches!(result, FirewallActivityResult::Oversized));
+        assert!(!delivered.contains("older"));
+        assert!(!delivered.contains("first"));
+        assert!(!delivered.contains("second"));
+
+        let result = container.project(
+            changes(vec![matching_row("new")], &["0"], false),
+            &mut delivered,
+        );
+        let FirewallActivityResult::Changes(page) = result else {
+            panic!("a deletion should free capacity for a new upsert")
+        };
+        assert_eq!(page.deleted, ["0"]);
+        assert_eq!(page.upserts[0].id, "new");
     }
 }

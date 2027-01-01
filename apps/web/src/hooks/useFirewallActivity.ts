@@ -26,6 +26,8 @@ type Failure = Exclude<
 type State = { view?: Ready; busy?: Read; failure?: Failure };
 const LIMIT = 40;
 const POLL_DELAY = 12_000;
+// Container Activity relies on the Policy catalogue, which expires after 30 seconds.
+const SCOPED_POLL_DELAY = 6_000;
 const PAGE_GAP = 750;
 // The Hub's one-use receipts expire 45 seconds after the view is admitted.
 const VIEW_LIFETIME = 45_000;
@@ -149,15 +151,17 @@ export function useFirewallActivity(id: string, filter: Filter, scope?: Activity
         void close(response.receipt);
         return;
       }
-      if (container || !canIncrement(current)) return;
+      if (!canIncrement(current)) return;
       const more = response.result.state === "changes" && response.result.activity.has_more;
-      timer = setTimeout(() => void run("incremental"), more ? PAGE_GAP : POLL_DELAY);
+      const catchUp = more || (container && op !== "incremental");
+      const pollDelay = container ? SCOPED_POLL_DELAY : POLL_DELAY;
+      timer = setTimeout(() => void run("incremental"), catchUp ? PAGE_GAP : pollDelay);
     }
 
     function getRequest(op: Read, prior?: Ready): FirewallActivityRequest | undefined {
       if (op === "start")
         return { container, query: { op, filter: { kind, search }, limit: LIMIT } };
-      if (prior && (op !== "incremental" || !container)) {
+      if (prior && (op !== "incremental" || canIncrement(prior))) {
         return { container, receipt: prior.receipt, query: { op, limit: LIMIT } };
       }
       return undefined;
@@ -214,7 +218,7 @@ export function useFirewallActivity(id: string, filter: Filter, scope?: Activity
       if (mode === "older") {
         if (current?.hasOlder) void run("older_page");
       } else {
-        void run(!container && canIncrement(current) ? "incremental" : "start");
+        void run(canIncrement(current) ? "incremental" : "start");
       }
     };
     void run("start");

@@ -258,52 +258,81 @@ try {
   };
   const scopedCalls = [];
   let resetScope = false;
+  let scopedBatches = 0;
+  const scopedResponse = (query, inputReceipt, container, withResult) => {
+    assert.deepEqual(container, {
+      targetId: "container-2",
+      runtime: "podman",
+      instance: "podman-user",
+      ownerUid: 1001,
+      incarnation: "current-podman",
+    });
+    scopedCalls.push(query.op);
+    if (query.op === "start") {
+      assert.equal(inputReceipt, undefined);
+      assert.equal(query.projection, "redacted");
+      if (resetScope) return withResult(null, { state: "cursor_reset" });
+      return withResult(rotateReceipt(true), {
+        state: "page",
+        activity: { generation: "scoped", entries: [], has_older: true, can_read_changes: true },
+      });
+    }
+    const hadOlder = activityLeases.get(inputReceipt);
+    assert.ok(activityLeases.delete(inputReceipt));
+    if (query.op === "close") return withResult(null, { state: "closed" });
+    if (query.op === "incremental") {
+      assert.equal(hadOlder, false);
+      scopedBatches += 1;
+      const activity =
+        scopedBatches === 1
+          ? { generation: "scoped", upserts: [], deleted: [], has_more: true }
+          : {
+              generation: "scoped",
+              upserts: [
+                {
+                  ...trafficRow("scoped-live", "container-2", 140),
+                  count: 9,
+                  incarnation: "current-podman",
+                },
+                {
+                  ...trafficRow("foreign-live", "foreign-container", 140),
+                  count: 8,
+                  incarnation: "current-podman",
+                },
+              ],
+              deleted: ["scoped-row", "unseen"],
+              has_more: false,
+            };
+      return withResult(rotateReceipt(false), { state: "changes", activity });
+    }
+    assert.equal(query.op, "older_page");
+    assert.equal(hadOlder, true);
+    return withResult(rotateReceipt(false), {
+      state: "page",
+      activity: {
+        generation: "scoped",
+        entries: [
+          {
+            ...trafficRow("scoped-row", "container-2", 100),
+            count: 3,
+            incarnation: "current-podman",
+          },
+          {
+            ...trafficRow("foreign-row", "foreign-container", 100),
+            incarnation: "current-podman",
+          },
+        ],
+        has_older: false,
+        can_read_changes: false,
+      },
+    });
+  };
   await firewall.route("**/firewall/activity", (route) => {
     assert.equal(route.request().method(), "POST");
     assert.equal(new URL(route.request().url()).search, "");
     const { query, receipt: inputReceipt, container } = route.request().postDataJSON();
     const withResult = (receipt, result) => route.fulfill({ json: { data: { receipt, result } } });
-    if (container) {
-      assert.deepEqual(container, {
-        targetId: "container-2",
-        runtime: "podman",
-        instance: "podman-user",
-        ownerUid: 1001,
-        incarnation: "current-podman",
-      });
-      scopedCalls.push(query.op);
-      if (query.op === "start") {
-        assert.equal(inputReceipt, undefined);
-        assert.equal(query.projection, "redacted");
-        if (resetScope) return withResult(null, { state: "cursor_reset" });
-        return withResult(rotateReceipt(true), {
-          state: "page",
-          activity: { generation: "scoped", entries: [], has_older: true, can_read_changes: false },
-        });
-      }
-      assert.ok(activityLeases.delete(inputReceipt));
-      if (query.op === "close") return withResult(null, { state: "closed" });
-      assert.equal(query.op, "older_page");
-      return withResult(rotateReceipt(false), {
-        state: "page",
-        activity: {
-          generation: "scoped",
-          entries: [
-            {
-              ...trafficRow("scoped-row", "container-2", 100),
-              count: 3,
-              incarnation: "current-podman",
-            },
-            {
-              ...trafficRow("foreign-row", "foreign-container", 100),
-              incarnation: "current-podman",
-            },
-          ],
-          has_older: false,
-          can_read_changes: false,
-        },
-      });
-    }
+    if (container) return scopedResponse(query, inputReceipt, container, withResult);
     activityCalls.push(query);
     if (query.op === "start") {
       assert.equal(query.projection, "redacted");
@@ -523,16 +552,19 @@ try {
   await olderScoped.click();
   await shows(firewall, /3 events/);
   assert.equal(await firewall.getByText("foreign-container", { exact: true }).count(), 0);
-  await firewall.clock.runFor(12_100);
+  await firewall.clock.runFor(2_500);
+  await shows(firewall, /9 events/);
+  assert.equal(await firewall.getByText(/8 events/).count(), 0);
+  await firewall.getByText(/3 events/).waitFor({ state: "detached" });
   const closingScope = firewall.waitForResponse(
     (response) =>
       new URL(response.url()).pathname.endsWith("/firewall/activity") &&
       response.request().postDataJSON()?.query?.op === "close"
   );
   await firewall.getByRole("button", { name: "Hide Container Traffic" }).click();
-  await firewall.getByText(/3 events/).waitFor({ state: "detached" });
+  await firewall.getByText(/9 events/).waitFor({ state: "detached" });
   await closingScope;
-  assert.deepEqual(scopedCalls, ["start", "older_page", "close"]);
+  assert.deepEqual(scopedCalls, ["start", "older_page", "incremental", "incremental", "close"]);
   resetScope = true;
   await firewall.getByRole("button", { name: "View Container Traffic" }).click();
   await shows(
