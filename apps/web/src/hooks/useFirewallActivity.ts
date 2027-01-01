@@ -1,5 +1,6 @@
 import { ApiError } from "@web/api/client";
 import {
+  type ActivityContainer,
   type FirewallActivityEvent,
   type FirewallActivityKind,
   type FirewallActivityRequest,
@@ -102,12 +103,21 @@ async function read(id: string, request: FirewallActivityRequest, signal: AbortS
   return canRead(signal) ? fetchFirewallActivity(id, request, signal) : response;
 }
 
-export function useFirewallActivity(id: string, filter: Filter) {
+export function useFirewallActivity(id: string, filter: Filter, scope?: ActivityContainer) {
   const [state, setState] = useState<State>({ busy: "start" });
   const action = useRef<(mode: "older" | "refresh") => void>(() => {});
   const { kind, search } = filter;
+  const { targetId, runtime, instance, ownerUid, incarnation } = scope ?? {};
 
   useEffect(() => {
+    const container =
+      targetId !== undefined &&
+      runtime !== undefined &&
+      instance !== undefined &&
+      ownerUid !== undefined &&
+      incarnation !== undefined
+        ? { targetId, runtime, instance, ownerUid, incarnation }
+        : undefined;
     let current: Ready | undefined;
     let active: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout>;
@@ -117,7 +127,9 @@ export function useFirewallActivity(id: string, filter: Filter) {
     async function close(receipt?: string | null) {
       if (!receipt) return;
       // The receipt is best effort on navigation. In-flight continuations may have consumed it.
-      await fetchFirewallActivity(id, { receipt, query: { op: "close" } }).catch(() => undefined);
+      await fetchFirewallActivity(id, { container, receipt, query: { op: "close" } }).catch(
+        () => undefined
+      );
     }
 
     function expire() {
@@ -137,14 +149,17 @@ export function useFirewallActivity(id: string, filter: Filter) {
         void close(response.receipt);
         return;
       }
-      if (!canIncrement(current)) return;
+      if (container || !canIncrement(current)) return;
       const more = response.result.state === "changes" && response.result.activity.has_more;
       timer = setTimeout(() => void run("incremental"), more ? PAGE_GAP : POLL_DELAY);
     }
 
     function getRequest(op: Read, prior?: Ready): FirewallActivityRequest | undefined {
-      if (op === "start") return { query: { op, filter: { kind, search }, limit: LIMIT } };
-      if (prior) return { receipt: prior.receipt, query: { op, limit: LIMIT } };
+      if (op === "start")
+        return { container, query: { op, filter: { kind, search }, limit: LIMIT } };
+      if (prior && (op !== "incremental" || !container)) {
+        return { container, receipt: prior.receipt, query: { op, limit: LIMIT } };
+      }
       return undefined;
     }
 
@@ -199,7 +214,7 @@ export function useFirewallActivity(id: string, filter: Filter) {
       if (mode === "older") {
         if (current?.hasOlder) void run("older_page");
       } else {
-        void run(canIncrement(current) ? "incremental" : "start");
+        void run(!container && canIncrement(current) ? "incremental" : "start");
       }
     };
     void run("start");
@@ -210,7 +225,7 @@ export function useFirewallActivity(id: string, filter: Filter) {
       active?.abort();
       void close(current?.receipt);
     };
-  }, [id, kind, search]);
+  }, [id, kind, search, targetId, runtime, instance, ownerUid, incarnation]);
 
   return { ...state, request: (mode: "older" | "refresh") => action.current(mode) };
 }

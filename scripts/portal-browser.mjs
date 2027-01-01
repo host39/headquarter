@@ -256,12 +256,55 @@ try {
     activityLeases.set(receipt, hasOlder);
     return receipt;
   };
+  const scopedCalls = [];
+  let resetScope = false;
   await firewall.route("**/firewall/activity", (route) => {
     assert.equal(route.request().method(), "POST");
     assert.equal(new URL(route.request().url()).search, "");
-    const { query, receipt: inputReceipt } = route.request().postDataJSON();
-    activityCalls.push(query);
+    const { query, receipt: inputReceipt, container } = route.request().postDataJSON();
     const withResult = (receipt, result) => route.fulfill({ json: { data: { receipt, result } } });
+    if (container) {
+      assert.deepEqual(container, {
+        targetId: "container-2",
+        runtime: "podman",
+        instance: "podman-user",
+        ownerUid: 1001,
+        incarnation: "current-podman",
+      });
+      scopedCalls.push(query.op);
+      if (query.op === "start") {
+        assert.equal(inputReceipt, undefined);
+        assert.equal(query.projection, "redacted");
+        if (resetScope) return withResult(null, { state: "cursor_reset" });
+        return withResult(rotateReceipt(true), {
+          state: "page",
+          activity: { generation: "scoped", entries: [], has_older: true, can_read_changes: false },
+        });
+      }
+      assert.ok(activityLeases.delete(inputReceipt));
+      if (query.op === "close") return withResult(null, { state: "closed" });
+      assert.equal(query.op, "older_page");
+      return withResult(rotateReceipt(false), {
+        state: "page",
+        activity: {
+          generation: "scoped",
+          entries: [
+            {
+              ...trafficRow("scoped-row", "container-2", 100),
+              count: 3,
+              incarnation: "current-podman",
+            },
+            {
+              ...trafficRow("foreign-row", "foreign-container", 100),
+              incarnation: "current-podman",
+            },
+          ],
+          has_older: false,
+          can_read_changes: false,
+        },
+      });
+    }
+    activityCalls.push(query);
     if (query.op === "start") {
       assert.equal(query.projection, "redacted");
       assert.equal(inputReceipt, undefined);
@@ -473,12 +516,38 @@ try {
   await shows(firewall, /^Except$/);
   assert.equal(await firewall.getByText("Allow", { exact: true }).count(), 0);
 
+  await firewall.getByRole("button", { name: "View Container Traffic" }).click();
+  const olderScoped = firewall.getByRole("button", { name: "Load Older Activity" });
+  await olderScoped.waitFor();
+  assert.equal(await firewall.getByText("No matching activity.", { exact: true }).count(), 0);
+  await olderScoped.click();
+  await shows(firewall, /3 events/);
+  assert.equal(await firewall.getByText("foreign-container", { exact: true }).count(), 0);
+  await firewall.clock.runFor(12_100);
+  const closingScope = firewall.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname.endsWith("/firewall/activity") &&
+      response.request().postDataJSON()?.query?.op === "close"
+  );
+  await firewall.getByRole("button", { name: "Hide Container Traffic" }).click();
+  await firewall.getByText(/3 events/).waitFor({ state: "detached" });
+  await closingScope;
+  assert.deepEqual(scopedCalls, ["start", "older_page", "close"]);
+  resetScope = true;
+  await firewall.getByRole("button", { name: "View Container Traffic" }).click();
+  await shows(
+    firewall,
+    "Refresh Container Firewall to verify the container before reopening traffic."
+  );
+  assert.equal(await firewall.getByRole("button", { name: "Refresh Activity" }).isDisabled(), true);
+  await firewall.getByRole("button", { name: "Hide Container Traffic" }).click();
+
   await firewall.getByRole("button", { name: "Show Destination Details" }).click();
   await shows(firewall, "container-2.private.example");
   assert.equal(await firewall.getByText("container-1.private.example").count(), 0);
   assert.deepEqual(calls.slice(-2), [
     "status?refresh=true",
-    "policy?refresh=true&withDestinations=true",
+    "policy?refresh=true&withDestinations=true&containerBindings=true",
   ]);
   await firewall.getByRole("button", { name: "Hide Destination Details" }).click();
   await firewall.getByText("container-2.private.example").waitFor({ state: "detached" });
@@ -496,7 +565,10 @@ try {
     "The selected container incarnation changed or is no longer verified. Select a container again."
   );
   assert.equal(await firewall.getByText("Limit", { exact: true }).count(), 0);
-  assert.deepEqual(calls.slice(-2), ["status?refresh=true", "policy?refresh=true"]);
+  assert.deepEqual(calls.slice(-2), [
+    "status?refresh=true",
+    "policy?refresh=true&containerBindings=true",
+  ]);
   assert.equal(await firewall.evaluate(() => document.documentElement.scrollWidth), 390);
   await chooseRuntime(/Backup Worker.*Podman/i);
   await shows(firewall, /^Limit$/);

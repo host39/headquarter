@@ -1,5 +1,7 @@
 import type { FirewallPolicyDto } from "@headquarter/contracts";
+import type { ActivityContainer } from "@web/api/firewallActivity";
 import { Card } from "@web/components/Card/Card";
+import { FirewallActivity } from "@web/components/Device/FirewallActivity";
 import { Select } from "@web/components/Form/Controls";
 import { useState } from "react";
 
@@ -29,6 +31,12 @@ const REASONS = {
 function stableKey({ target, runtime, instance, ownerUid }: Workload) {
   if (!target.id.trim() || !runtime || !instance?.trim() || ownerUid === null) return undefined;
   return JSON.stringify([target.id, runtime, instance, ownerUid]);
+}
+
+function activityBinding(workload: Workload): ActivityContainer | undefined {
+  const { target, runtime, instance, ownerUid, incarnation } = workload;
+  if (!runtime || !instance || ownerUid === null || !incarnation) return undefined;
+  return { targetId: target.id, runtime, instance, ownerUid, incarnation };
 }
 
 function indexBy<Item>(items: Item[], keyFor: (item: Item) => string | undefined) {
@@ -153,12 +161,28 @@ function bindingNotice(
   return undefined;
 }
 
+function ContainerHistory({
+  id,
+  workload,
+  bindingKey,
+}: {
+  id?: string;
+  workload?: Workload;
+  bindingKey?: string;
+}) {
+  if (!id || !workload) return null;
+  const container = activityBinding(workload);
+  return container ? <FirewallActivity id={id} container={container} key={bindingKey} /> : null;
+}
+
 export function ContainerFirewallPolicy({
   policy,
   showDestinations,
+  activityDeviceId,
 }: {
   policy: FirewallPolicyDto | undefined;
   showDestinations: boolean;
+  activityDeviceId?: string;
 }) {
   const [selection, setSelection] = useState<Selection>();
   if (policy?.state !== "available") {
@@ -193,33 +217,40 @@ export function ContainerFirewallPolicy({
     `${workload.displayName || workload.target.id} (${workload.runtime}, ${workload.instance}, UID ${workload.ownerUid}, ${workload.target.id})`,
   ]);
   return (
-    <Card title="Container Firewall Policy">
-      <div className="space-y-3 px-4 py-3 text-sm">
-        <div className="max-w-lg">
-          <Select
-            label="Container"
-            value={selected?.binding.key ?? ""}
-            options={[["", "Select a container"], ...options]}
-            disabled={containers.length === 0}
-            onChange={(key) => {
-              const container = containers.find(({ binding }) => binding.key === key);
-              setSelection(container?.binding);
-            }}
-          />
+    <>
+      <Card title="Container Firewall Policy">
+        <div className="space-y-3 px-4 py-3 text-sm">
+          <div className="max-w-lg">
+            <Select
+              label="Container"
+              value={selected?.binding.key ?? ""}
+              options={[["", "Select a container"], ...options]}
+              disabled={containers.length === 0}
+              onChange={(key) => {
+                const container = containers.find(({ binding }) => binding.key === key);
+                setSelection(container?.binding);
+              }}
+            />
+          </div>
+          {notice && (
+            <p className="text-muted" role="status">
+              {notice}
+            </p>
+          )}
+          {selected && (
+            <ContainerPolicyDetails
+              workload={selected.workload}
+              rule={selected.rule}
+              withDestinations={showDestinations && snapshot.withDestinations === true}
+            />
+          )}
         </div>
-        {notice && (
-          <p className="text-muted" role="status">
-            {notice}
-          </p>
-        )}
-        {selected && (
-          <ContainerPolicyDetails
-            workload={selected.workload}
-            rule={selected.rule}
-            withDestinations={showDestinations && snapshot.withDestinations === true}
-          />
-        )}
-      </div>
-    </Card>
+      </Card>
+      <ContainerHistory
+        id={activityDeviceId}
+        workload={selected?.workload}
+        bindingKey={selected?.binding.key}
+      />
+    </>
   );
 }

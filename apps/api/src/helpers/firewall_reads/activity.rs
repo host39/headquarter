@@ -8,6 +8,8 @@ use headquarter_protocol::firewall_activity::{
 };
 use jiff::Timestamp;
 
+use crate::helpers::firewall_reads::activity_catalog::ActivityCatalogs;
+use crate::helpers::firewall_reads::activity_container::ActivityContainer;
 use crate::helpers::firewall_reads::cache::ReadCache;
 use crate::helpers::firewall_reads::{
     ConnectionId, DeviceStamp, Duration, FirewallRead, Instant, ReadUnavailable, Scope, Secret,
@@ -17,12 +19,19 @@ use crate::helpers::firewall_reads::{
 const VIEW_LIFETIME: Duration = Duration::from_secs(45);
 const MAX_VIEWS: usize = 64;
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct ScopedActivity {
+    pub selection: ActivityContainer,
+    pub policy: FirewallReadAuthorization,
+}
+
 pub struct ActivityRequest {
     pub caller: Uuid,
     pub session: Uuid,
     pub authority: FirewallReadAuthorization,
     pub receipt: Option<Secret>,
     pub query: ActivityQuery,
+    pub container: Option<ScopedActivity>,
 }
 
 impl ActivityRequest {
@@ -69,6 +78,8 @@ pub(super) struct ActivityView {
     pub(super) opened: Instant,
     pub(super) expires: Instant,
     projection: ActivityProjection,
+    container: Option<ScopedActivity>,
+    binding_epoch: Option<Secret>,
     generation: Option<String>,
     has_older: bool,
     incremental: bool,
@@ -94,11 +105,42 @@ impl Slots {
         receipt: Secret,
         authority: FirewallReadAuthorization,
     ) -> bool {
-        self.activity.get(&receipt).is_some_and(|view| {
+        self.current_view(scope, stamp, receipt, authority)
+            .is_some()
+    }
+
+    pub(super) fn continuation_current(
+        &self,
+        device: Uuid,
+        stamp: DeviceStamp,
+        request: &ActivityRequest,
+    ) -> bool {
+        request
+            .receipt
+            .and_then(|receipt| {
+                self.current_view(request.scope(device), stamp, receipt, request.authority)
+            })
+            .is_some_and(|view| {
+                view.container == request.container
+                    && (view.container.is_none() || view.permits(&request.query))
+            })
+    }
+
+    fn current_view(
+        &self,
+        scope: Scope,
+        stamp: DeviceStamp,
+        receipt: Secret,
+        authority: FirewallReadAuthorization,
+    ) -> Option<&ActivityView> {
+        let now = Instant::now();
+        let wall = self.clock.now();
+        self.activity.get(&receipt).filter(|view| {
             view.scope == scope
                 && view.stamp == stamp
                 && view.authority == authority
-                && view.current(Instant::now(), self.clock.now())
+                && view.current(now, wall)
+                && view.has_binding(&self.container_catalogs, now, wall)
         })
     }
 
@@ -136,6 +178,15 @@ impl Slots {
         let wall = self.clock.now();
         self.activity.retain(|_, view| view.current(now, wall));
         let scope = request.scope(device);
+        let binding_epoch = request
+            .container
+            .as_ref()
+            .map(|binding| {
+                self.container_catalogs
+                    .epoch(scope, (stamp, connection), binding, now, wall)
+                    .ok_or(ActivityReject::Reset)
+            })
+            .transpose()?;
         let view = match (&request.query, request.receipt) {
             (ActivityQuery::Start { projection, .. }, None) => {
                 if *projection == ActivityProjection::WithDestinations
@@ -143,7 +194,14 @@ impl Slots {
                 {
                     return Err(ActivityReject::Denied);
                 }
-                self.new_activity(scope, stamp, connection, request.authority, *projection)?
+                self.new_activity(
+                    scope,
+                    stamp,
+                    connection,
+                    request.authority,
+                    *projection,
+                    (request.container.clone(), binding_epoch),
+                )?
             }
             (ActivityQuery::Start { .. }, Some(_)) | (_, None) => {
                 return Err(ActivityReject::Invalid);
@@ -153,6 +211,8 @@ impl Slots {
                 if view.scope != scope
                     || view.stamp != stamp
                     || view.authority != request.authority
+                    || view.container != request.container
+                    || view.binding_epoch != binding_epoch
                     || !view.connection.same(connection)
                     || !view.permits(query)
                 {
@@ -170,6 +230,7 @@ impl Slots {
             read,
             view: view.id,
             replay: replay
+                && view.container.is_none()
                 && matches!(
                     request.query,
                     ActivityQuery::Start { .. } | ActivityQuery::RepeatFirst {}
@@ -192,6 +253,7 @@ impl Slots {
         connection: &ConnectionId,
         authority: FirewallReadAuthorization,
         projection: ActivityProjection,
+        binding: (Option<ScopedActivity>, Option<Secret>),
     ) -> Result<ActivityView, ActivityReject> {
         // Include starts already admitted but not delivered so parallel devices cannot exceed the cap.
         let initializing = self
@@ -218,6 +280,8 @@ impl Slots {
             connection: connection.clone(),
             id,
             projection,
+            container: binding.0,
+            binding_epoch: binding.1,
             opened,
             expires: opened + VIEW_LIFETIME,
             generation: None,
@@ -296,6 +360,11 @@ impl PendingActivity {
             }
             result
         };
+        let result = if let Some(binding) = &view.container {
+            binding.selection.project(result)
+        } else {
+            result
+        };
         match &result {
             FirewallActivityResult::Page(page) => {
                 view.generation = Some(page.generation.clone());
@@ -324,6 +393,26 @@ impl PendingActivity {
 }
 
 impl ActivityView {
+    pub(super) fn has_binding(
+        &self,
+        catalogs: &ActivityCatalogs,
+        now: Instant,
+        wall: Timestamp,
+    ) -> bool {
+        let Some(binding) = &self.container else {
+            return true;
+        };
+        self.binding_epoch.is_some_and(|epoch| {
+            catalogs.epoch(
+                self.scope,
+                (self.stamp, &self.connection),
+                binding,
+                now,
+                wall,
+            ) == Some(epoch)
+        })
+    }
+
     fn current(&self, now: Instant, wall: Timestamp) -> bool {
         now < self.expires && self.connection.live() && authority_current(self.authority, wall)
     }
@@ -332,8 +421,12 @@ impl ActivityView {
         match query {
             ActivityQuery::Start { .. } => false,
             ActivityQuery::OlderPage { .. } => self.has_older,
-            ActivityQuery::Incremental { .. } => !self.has_older && self.incremental,
-            ActivityQuery::RepeatFirst {} => !self.has_older && self.incremental,
+            ActivityQuery::Incremental { .. } => {
+                self.container.is_none() && !self.has_older && self.incremental
+            }
+            ActivityQuery::RepeatFirst {} => {
+                self.container.is_none() && !self.has_older && self.incremental
+            }
             ActivityQuery::Close {} => true,
         }
     }
@@ -398,6 +491,7 @@ mod tests {
                     &connection,
                     authority,
                     ActivityProjection::Redacted,
+                    (None, None),
                 )
                 .unwrap();
             view.opened = now;
@@ -451,6 +545,7 @@ mod tests {
             caller,
             session,
             authority,
+            container: None,
             receipt,
             query,
         };
@@ -548,6 +643,7 @@ mod tests {
                     caller,
                     session,
                     authority,
+                    container: None,
                     receipt: None,
                     query: ActivityQuery::Start {
                         filter: ActivityFilter::default(),
@@ -604,6 +700,7 @@ mod tests {
             caller,
             session,
             authority,
+            container: None,
             receipt: Some(receipt),
             query: ActivityQuery::Incremental { limit: 1 },
         };

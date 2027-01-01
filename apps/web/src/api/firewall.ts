@@ -12,11 +12,13 @@ function readOptions(
   id: string,
   operation: "status" | "policy",
   refresh: boolean,
-  withDestinations = false
+  withDestinations = false,
+  containerBindings = false
 ) {
   return withQuery(`/api/v1/devices/${encodeURIComponent(id)}/firewall/${operation}`, {
     refresh: refresh || undefined,
     withDestinations: withDestinations || undefined,
+    containerBindings: containerBindings || undefined,
   });
 }
 
@@ -34,13 +36,18 @@ export async function fetchFirewallPolicy(
   id: string,
   refresh: boolean,
   signal: AbortSignal,
-  withDestinations = false
+  withDestinations = false,
+  containerBindings = false
 ) {
   return (
-    await apiFetch(readOptions(id, "policy", refresh, withDestinations), policy, {
-      method: "POST",
-      cache: "no-store",
-      signal,
-    })
+    await apiFetch(
+      readOptions(id, "policy", refresh, withDestinations, containerBindings),
+      policy,
+      {
+        method: "POST",
+        cache: "no-store",
+        signal,
+      }
+    )
   ).data;
 }

@@ -25,12 +25,16 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 mod activity;
+mod activity_catalog;
+mod activity_container;
 mod cache;
 
 pub use crate::helpers::firewall_reads::activity::{
-    ActivityDelivery, ActivityReject, ActivityRequest,
+    ActivityDelivery, ActivityReject, ActivityRequest, ScopedActivity,
 };
 use crate::helpers::firewall_reads::activity::{ActivityView, PendingActivity};
+use crate::helpers::firewall_reads::activity_catalog::ActivityCatalogs;
+pub use crate::helpers::firewall_reads::activity_container::ActivityContainer;
 use crate::helpers::firewall_reads::cache::{
     CacheKind, PolicyQuery, PolicyRead, PolicyResult, ReadCache, StatusRead,
 };
@@ -114,6 +118,7 @@ struct Slots {
     held: HashMap<Uuid, Held>,
     pending: HashMap<Uuid, Pending>,
     activity: HashMap<Secret, ActivityView>,
+    container_catalogs: ActivityCatalogs,
     cache: ReadCache,
     clock: Arc<dyn Clock>,
 }
@@ -124,6 +129,7 @@ impl Default for Slots {
             held: HashMap::new(),
             pending: HashMap::new(),
             activity: HashMap::new(),
+            container_catalogs: ActivityCatalogs::default(),
             cache: ReadCache::default(),
             clock: Arc::new(SystemClock),
         }
@@ -137,6 +143,8 @@ fn authority_current(authority: FirewallReadAuthorization, now: Timestamp) -> bo
 impl Slots {
     fn supersede(&mut self, device: Uuid, connection: &ConnectionId) {
         self.prune_activity(device, connection, None);
+        self.container_catalogs
+            .retain(|scope, catalog| scope.device != device || catalog.connection.same(connection));
         self.cache
             .observe(device, connection, None, Instant::now(), self.clock.now());
         if self
@@ -324,13 +332,19 @@ impl LiveDelivery {
     pub fn into_policy_result(
         self,
         authority: FirewallReadAuthorization,
+        container_bindings: bool,
     ) -> Option<FirewallPolicyResult> {
         let ReadResult::Policy(packet) = self.result else {
             return None;
         };
         let mut slots = self.read.broker.lock();
         let wall = slots.clock.now();
-        let Slots { pending, cache, .. } = &mut *slots;
+        let Slots {
+            pending,
+            cache,
+            container_catalogs,
+            ..
+        } = &mut *slots;
         let pending = pending.get_mut(&self.read.device)?;
         let now = Instant::now();
         if pending.authority != Some(authority)
@@ -345,20 +359,34 @@ impl LiveDelivery {
         {
             return None;
         }
-        if let Some(flight) = &mut pending.flight {
-            if flight.cache_applied && !matches!(packet.result, FirewallPolicyResult::Unchanged) {
-                return Some(packet.result.clone());
-            }
+        let scope = pending.flight.as_ref().map(|flight| flight.key.scope());
+        let already_applied = pending.flight.as_mut().is_some_and(|flight| {
+            let applied = flight.cache_applied;
             flight.cache_applied = true;
-        }
-        Some(cache.deliver(
-            pending.policy.as_ref(),
-            self.read.device,
-            &self.read.connection,
-            pending.stamp,
-            Arc::unwrap_or_clone(packet),
+            applied
+        });
+        let result = if already_applied && !matches!(packet.result, FirewallPolicyResult::Unchanged)
+        {
+            packet.result.clone()
+        } else {
+            cache.deliver(
+                pending.policy.as_ref(),
+                self.read.device,
+                &self.read.connection,
+                pending.stamp,
+                Arc::unwrap_or_clone(packet),
+                now,
+            )
+        };
+        container_catalogs.observe(
+            (self.read.device, scope),
+            (pending.stamp, &self.read.connection),
+            authority,
+            &result,
+            container_bindings,
             now,
-        ))
+        );
+        Some(result)
     }
 
     pub fn into_activity_result(
@@ -373,6 +401,7 @@ impl LiveDelivery {
         let Slots {
             pending,
             activity: views,
+            container_catalogs,
             cache,
             ..
         } = &mut *slots;
@@ -389,6 +418,7 @@ impl LiveDelivery {
                 wall,
             )
             || !activity.current(now, wall)
+            || !activity.view.has_binding(container_catalogs, now, wall)
         {
             return None;
         }
@@ -470,6 +500,11 @@ impl FirewallReads {
     ) {
         let mut slots = self.lock();
         let wall = slots.clock.now();
+        slots.container_catalogs.observe_connection(
+            device,
+            connection,
+            stamp.filter(|_| support != ReadSupport::None),
+        );
         let full = support == ReadSupport::FullPolicy;
         let conditional = full || support == ReadSupport::Conditional;
         if !full {
@@ -525,6 +560,9 @@ impl FirewallReads {
         let mut slots = self.lock();
         slots.cache.invalidate(device);
         slots
+            .container_catalogs
+            .retain(|scope, _| device.is_some_and(|id| id != scope.device));
+        slots
             .activity
             .retain(|_, view| device.is_some_and(|id| id != view.scope.device));
         slots
@@ -535,6 +573,9 @@ impl FirewallReads {
     pub fn invalidate_granted_reads(&self, device: Uuid) {
         let mut slots = self.lock();
         slots.cache.invalidate_kind(device, CacheKind::Policy);
+        slots
+            .container_catalogs
+            .retain(|scope, _| scope.device != device);
         slots.cache.invalidate_kind(device, CacheKind::Activity);
         slots.activity.retain(|_, view| view.scope.device != device);
         slots
@@ -545,6 +586,9 @@ impl FirewallReads {
     pub fn invalidate_status_and_policy(&self, device: Option<Uuid>) {
         let mut slots = self.lock();
         slots.cache.invalidate_stateless(device);
+        slots
+            .container_catalogs
+            .retain(|scope, _| device.is_some_and(|id| id != scope.device));
         slots.pending.retain(|id, pending| {
             !pending.is_status_or_policy() || device.is_some_and(|target| target != *id)
         });
@@ -553,6 +597,9 @@ impl FirewallReads {
     pub(crate) fn leave_connection(&self, connection: &ConnectionId) {
         let mut slots = self.lock();
         slots.cache.leave(connection);
+        slots
+            .container_catalogs
+            .retain(|_, entry| !entry.connection.same(connection));
         slots
             .activity
             .retain(|_, view| !view.connection.same(connection));
@@ -572,6 +619,9 @@ impl FirewallReads {
     pub(crate) fn revoke_account(&self, account: Uuid, keep_status_session: Option<Uuid>) {
         let mut slots = self.lock();
         slots.cache.revoke_account(account, keep_status_session);
+        slots
+            .container_catalogs
+            .retain(|scope, entry| scope.caller != account && entry.authority.owner != account);
         slots
             .activity
             .retain(|_, view| view.scope.caller != account && view.authority.owner != account);
@@ -601,6 +651,7 @@ impl FirewallReads {
     fn purge_sessions(&self, revoked: impl Fn(Scope) -> bool) {
         let mut slots = self.lock();
         slots.cache.purge_sessions(&revoked);
+        slots.container_catalogs.retain(|scope, _| !revoked(*scope));
         slots.activity.retain(|_, view| !revoked(view.scope));
         slots.pending.retain(|_, pending| {
             pending
@@ -772,8 +823,8 @@ impl FirewallReads {
             .pending
             .retain(|_, pending| !pending.is_status_or_policy() || now < pending.deadline);
         if let Some(request) = &activity_request
-            && let Some(receipt) = request.receipt
-            && !slots.has_receipt(request.scope(device), stamp, receipt, request.authority)
+            && request.receipt.is_some()
+            && !slots.continuation_current(device, stamp, request)
         {
             return Err(ActivityReject::Reset);
         }
@@ -971,6 +1022,7 @@ impl FirewallReads {
         let Slots {
             pending,
             activity: views,
+            container_catalogs,
             cache,
             ..
         } = &mut *slots;
@@ -994,7 +1046,10 @@ impl FirewallReads {
         let read = FirewallRead { nonce, budget_ms };
         read.validate().ok()?;
         let activity = if let Some(activity) = &pending.activity {
-            if !activity.current(Instant::now(), wall) {
+            let now = Instant::now();
+            if !activity.current(now, wall)
+                || !activity.view.has_binding(container_catalogs, now, wall)
+            {
                 return None;
             }
             if matches!(activity.offer.query, ActivityQuery::RepeatFirst {})
@@ -1479,7 +1534,7 @@ mod tests {
             } else {
                 let delivery = browser.await.unwrap().unwrap();
                 clock.advance(second);
-                assert!(delivery.into_policy_result(authority).is_none());
+                assert!(delivery.into_policy_result(authority, false).is_none());
             }
         }
     }
@@ -1695,11 +1750,11 @@ mod tests {
         let leader = leader.await.unwrap().unwrap();
         let follower = follower.await.unwrap().unwrap();
         assert_eq!(
-            leader.into_policy_result(authority),
+            leader.into_policy_result(authority, false),
             Some(FirewallPolicyResult::Stopped)
         );
         assert_eq!(
-            follower.into_policy_result(authority),
+            follower.into_policy_result(authority, false),
             Some(FirewallPolicyResult::Stopped)
         );
         assert_eq!(broker.readers(device), 0);
@@ -1770,8 +1825,8 @@ mod tests {
         let follower = follower.await.unwrap().unwrap();
         broker.observe_poll(device, &ConnectionId::new(&replacement));
         assert!(connection.live());
-        assert!(leader.into_policy_result(authority).is_none());
-        assert!(follower.into_policy_result(authority).is_none());
+        assert!(leader.into_policy_result(authority, false).is_none());
+        assert!(follower.into_policy_result(authority, false).is_none());
     }
 
     #[tokio::test]
@@ -1825,7 +1880,7 @@ mod tests {
         ));
         let follower = follower.response(async || true).await.unwrap();
         assert_eq!(
-            follower.into_policy_result(authority),
+            follower.into_policy_result(authority, false),
             Some(FirewallPolicyResult::Stopped)
         );
         assert_eq!(broker.readers(device), 0);

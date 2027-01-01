@@ -1,4 +1,5 @@
 import {
+  type ActivityContainer,
   FIREWALL_ACTIVITY_SEARCH_BYTES,
   type FirewallActivityEvent,
   type FirewallActivityKind,
@@ -6,7 +7,7 @@ import {
 import { Button } from "@web/components/Button/Button";
 import { Card } from "@web/components/Card/Card";
 import { useFirewallActivity } from "@web/hooks/useFirewallActivity";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 type Filter = { kind?: FirewallActivityKind; search?: string };
 
@@ -56,17 +57,37 @@ function TrafficRow({ row }: { row: FirewallActivityEvent }) {
   );
 }
 
-function TrafficResults({ id, filter }: { id: string; filter: Filter }) {
-  const { view, busy, failure, request } = useFirewallActivity(id, filter);
+function trafficMessage(
+  {
+    failure,
+    busy,
+    view,
+  }: Pick<ReturnType<typeof useFirewallActivity>, "failure" | "busy" | "view">,
+  scoped: boolean
+) {
+  if (scoped && failure === "cursor_reset") {
+    return "Refresh Container Firewall to verify the container before reopening traffic.";
+  }
+  if (failure) return FAILURES[failure];
+  if (busy === "start") return "Reading retained activity…";
+  if (view?.rows.size === 0 && (!scoped || !view.hasOlder)) return "No matching activity.";
+  return undefined;
+}
+
+function TrafficResults({
+  id,
+  filter,
+  container,
+}: {
+  id: string;
+  filter: Filter;
+  container?: ActivityContainer;
+}) {
+  const { view, busy, failure, request } = useFirewallActivity(id, filter, container);
   const rows =
     view && [...view.rows.values()].sort((a, b) => b.last - a.last || a.id.localeCompare(b.id));
-  const message = failure
-    ? FAILURES[failure]
-    : busy === "start"
-      ? "Reading retained activity…"
-      : rows?.length === 0
-        ? "No matching activity."
-        : undefined;
+  const needsBinding = !!container && failure === "cursor_reset";
+  const message = trafficMessage({ failure, busy, view }, !!container);
   return (
     <div>
       {message && (
@@ -92,7 +113,7 @@ function TrafficResults({ id, filter }: { id: string; filter: Filter }) {
         </p>
       )}
       <div className="flex flex-wrap gap-2 px-4 py-3">
-        <Button small disabled={!!busy} onClick={() => request("refresh")}>
+        <Button small disabled={!!busy || needsBinding} onClick={() => request("refresh")}>
           Refresh Activity
         </Button>
         {view?.hasOlder && (
@@ -105,9 +126,10 @@ function TrafficResults({ id, filter }: { id: string; filter: Filter }) {
   );
 }
 
-function Filters({ id }: { id: string }) {
+function Filters({ id, container }: { id: string; container?: ActivityContainer }) {
   const [filter, setFilter] = useState<Filter>({});
   const [error, setError] = useState(false);
+  const searchErrorId = useId();
   return (
     <>
       <form
@@ -134,7 +156,7 @@ function Filters({ id }: { id: string }) {
             autoComplete="off"
             maxLength={FIREWALL_ACTIVITY_SEARCH_BYTES}
             aria-invalid={error}
-            aria-describedby={error ? "firewall-search-error" : undefined}
+            aria-describedby={error ? searchErrorId : undefined}
           />
         </label>
         <label className="flex flex-col gap-1 text-sm font-medium">
@@ -143,17 +165,17 @@ function Filters({ id }: { id: string }) {
             <option value="">All events</option>
             <option value="allowed">{LABELS.allowed}</option>
             <option value="blocked">{LABELS.blocked}</option>
-            <option value="change">{LABELS.change}</option>
+            {!container && <option value="change">{LABELS.change}</option>}
           </select>
         </label>
         <Button type="submit">Apply Filters</Button>
       </form>
       {error && (
-        <p id="firewall-search-error" className="px-4 text-sm text-down" role="alert">
+        <p id={searchErrorId} className="px-4 text-sm text-down" role="alert">
           Shorten the search to continue.
         </p>
       )}
-      <TrafficResults key={JSON.stringify(filter)} id={id} filter={filter} />
+      <TrafficResults key={JSON.stringify(filter)} id={id} filter={filter} container={container} />
     </>
   );
 }
@@ -175,25 +197,37 @@ function useTrafficVisibility() {
   return visible;
 }
 
-export function FirewallActivity({ id }: { id: string }) {
+export function FirewallActivity({ id, container }: { id: string; container?: ActivityContainer }) {
   const [open, setOpen] = useState(false);
   const visible = useTrafficVisibility();
+  const panelId = useId();
+  const label = container ? "Container Traffic" : "Activity";
+  const scopeKey = container
+    ? JSON.stringify([
+        id,
+        container.targetId,
+        container.runtime,
+        container.instance,
+        container.ownerUid,
+        container.incarnation,
+      ])
+    : id;
   return (
     <Card
-      title="Firewall Activity"
+      title={container ? label : "Firewall Activity"}
       actions={
         <Button
           small
           aria-expanded={open && visible}
-          aria-controls="firewall-activity"
+          aria-controls={panelId}
           onClick={() => setOpen(!open)}
         >
-          {open ? "Hide Activity" : "View Activity"}
+          {open ? "Hide" : "View"} {label}
         </Button>
       }
     >
-      <div id="firewall-activity" hidden={!open || !visible}>
-        {open && visible && <Filters id={id} />}
+      <div id={panelId} hidden={!open || !visible}>
+        {open && visible && <Filters key={scopeKey} id={id} container={container} />}
       </div>
     </Card>
   );

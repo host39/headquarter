@@ -63,10 +63,13 @@ async function readPolicy(
   id: string,
   refresh: boolean,
   signal: AbortSignal,
-  withDestinations: boolean
+  withDestinations: boolean,
+  containerBindings: boolean
 ) {
   const request = () =>
-    fetchFirewallPolicy(id, refresh, signal, withDestinations).catch(readFailure);
+    fetchFirewallPolicy(id, refresh, signal, withDestinations, containerBindings).catch(
+      readFailure
+    );
   const policy = await request();
   if (signal.aborted || policy.state !== "unavailable") return policy;
   // A status reply can arrive just before the Agent has opened its next poll.
@@ -160,13 +163,13 @@ function useLiveFirewall(id: string, readRules: boolean, containerView: boolean)
       if (signal.aborted) return;
       const policy =
         status.state === "available" && readRules
-          ? await readPolicy(id, refresh, signal, withDestinations)
+          ? await readPolicy(id, refresh, signal, withDestinations, containerView)
           : undefined;
       if (!signal.aborted) setSnapshot({ status, policy, readAt: new Date() });
     }
     void read();
     return () => controller.abort();
-  }, [id, revision, readRules, withDestinations]);
+  }, [id, revision, readRules, withDestinations, containerView]);
 
   useEffect(() => {
     if (!containerView || snapshot?.policy?.state !== "available") return;
@@ -312,7 +315,8 @@ function LiveFirewall({
       {containerView ? (
         <ContainerFirewallPolicy
           policy={status?.state === "available" ? policy : status}
-          showDestinations={access.policyDestinations && withDestinations}
+          showDestinations={withDestinations}
+          activityDeviceId={readActivity ? id : undefined}
         />
       ) : (
         <>

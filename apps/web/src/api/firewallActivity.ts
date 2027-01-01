@@ -16,9 +16,9 @@ const visibleText = (value: string) => String(reveal(value));
 const traffic = {
   target: z.strictObject({
     kind: z.enum(["application", "container"]),
-    id: z.string().min(1).transform(visibleText),
+    id: z.string().min(1),
   }),
-  incarnation: z.string().transform(visibleText).optional(),
+  incarnation: z.string().optional(),
 };
 
 // Reject a row that carries destination data even if it is otherwise a valid Activity event.
@@ -86,6 +86,32 @@ export type FirewallActivityEvent = z.infer<typeof eventSchema>;
 export type FirewallActivityKind = FirewallActivityEvent["kind"];
 export type FirewallActivityResponse = z.infer<typeof firewallActivityResponseSchema>;
 
+export type ActivityContainer = {
+  targetId: string;
+  runtime: "docker" | "podman";
+  instance: string;
+  ownerUid: number;
+  incarnation: string;
+};
+
+function matchesContainer(row: FirewallActivityEvent, container: ActivityContainer) {
+  return (
+    row.kind !== "change" &&
+    row.target.kind === "container" &&
+    row.target.id === container.targetId &&
+    row.incarnation === container.incarnation
+  );
+}
+
+function displayEvent(row: FirewallActivityEvent): FirewallActivityEvent {
+  if (row.kind === "change") return row;
+  return {
+    ...row,
+    target: { ...row.target, id: visibleText(row.target.id) },
+    incarnation: row.incarnation === undefined ? undefined : visibleText(row.incarnation),
+  };
+}
+
 type StartQuery = {
   op: "start";
   filter?: { kind?: FirewallActivityKind; search?: string };
@@ -95,8 +121,10 @@ type FollowUpQuery =
   { op: "older_page"; limit: number } | { op: "incremental"; limit: number } | { op: "close" };
 
 export type FirewallActivityQuery = StartQuery | FollowUpQuery;
-export type FirewallActivityRequest =
-  { query: StartQuery; receipt?: never } | { query: FollowUpQuery; receipt: string };
+export type FirewallActivityRequest = { container?: ActivityContainer } & (
+  | { query: StartQuery; receipt?: never }
+  | { query: FollowUpQuery; receipt: string }
+);
 
 const responseSchema = detailsResponseSchema(firewallActivityResponseSchema);
 
@@ -105,7 +133,7 @@ export async function fetchFirewallActivity(
   request: FirewallActivityRequest,
   signal?: AbortSignal
 ): Promise<FirewallActivityResponse> {
-  const { query } = request;
+  const { query, container } = request;
   const json =
     query.op === "start"
       ? {
@@ -122,7 +150,7 @@ export async function fetchFirewallActivity(
         };
   const response = await send(`/api/v1/devices/${encodeURIComponent(id)}/firewall/activity`, {
     method: "POST",
-    json,
+    json: { ...json, container },
     cache: "no-store",
     signal,
   });
@@ -137,5 +165,33 @@ export async function fetchFirewallActivity(
       response.status
     );
   }
-  return decoded.data.data;
+  const activityResponse = decoded.data.data;
+  const { result } = activityResponse;
+  if (result.state === "page") {
+    const { activity } = result;
+    // Match wire values before revealing hidden characters for display.
+    const entries = container
+      ? activity.entries.filter((row) => matchesContainer(row, container))
+      : activity.entries;
+    return {
+      ...activityResponse,
+      result: {
+        ...result,
+        activity: {
+          ...activity,
+          entries: entries.map(displayEvent),
+          can_read_changes: !container && activity.can_read_changes,
+        },
+      },
+    };
+  }
+  if (result.state === "changes") {
+    if (container) return { ...activityResponse, result: { state: "cursor_reset" } };
+    const { activity } = result;
+    return {
+      ...activityResponse,
+      result: { ...result, activity: { ...activity, upserts: activity.upserts.map(displayEvent) } },
+    };
+  }
+  return activityResponse;
 }

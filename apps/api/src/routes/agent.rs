@@ -945,6 +945,10 @@ mod tests {
 
     impl LiveFirewallTest {
         async fn start(kind: ReadKind) -> (Self, Agent) {
+            Self::start_with_config(kind, crate::helpers::testing::config()).await
+        }
+
+        async fn start_with_config(kind: ReadKind, config: crate::AppConfig) -> (Self, Agent) {
             use crate::helpers::testing;
 
             let auth = testing::auth().await;
@@ -993,12 +997,8 @@ mod tests {
                 hub.clock.clone(),
                 1,
             );
-            let app = testing::with_services_and_polls(
-                testing::config(),
-                auth.clone(),
-                services,
-                hub.polls.clone(),
-            );
+            let app =
+                testing::with_services_and_polls(config, auth.clone(), services, hub.polls.clone());
             (
                 Self {
                     hub,
@@ -1070,10 +1070,26 @@ mod tests {
 
         async fn conditional_request(
             &self,
+            agent: Agent,
+            token: &str,
+            refresh: bool,
+            with_destinations: bool,
+        ) -> (
+            Agent,
+            Value,
+            tokio::task::JoinHandle<crate::helpers::testing::TestResponse>,
+        ) {
+            self.conditional_request_with_bindings(agent, token, refresh, with_destinations, false)
+                .await
+        }
+
+        async fn conditional_request_with_bindings(
+            &self,
             mut agent: Agent,
             token: &str,
             refresh: bool,
             with_destinations: bool,
+            container_bindings: bool,
         ) -> (
             Agent,
             Value,
@@ -1102,7 +1118,7 @@ mod tests {
             let mut request = self.browser_request(token);
             if policy {
                 *request.uri_mut() = format!(
-                    "{}?refresh={refresh}&withDestinations={with_destinations}",
+                    "{}?refresh={refresh}&withDestinations={with_destinations}&containerBindings={container_bindings}",
                     request.uri()
                 )
                 .parse()
@@ -1142,7 +1158,7 @@ mod tests {
                     .post(
                         paths::POLL,
                         &json!({
-                            "settings":settings,"firewall_activity":true,
+                            "settings":settings,"firewall_activity":true,"firewall_policy":true,
                             "firewall_activity_repeat":replay,"sent":2
                         }),
                     )
@@ -1485,6 +1501,203 @@ mod tests {
         let reset = browser.await.unwrap();
         assert_eq!(reset.body["data"]["result"]["state"], "cursor_reset");
         assert!(reset.body["data"]["receipt"].is_null());
+    }
+
+    #[tokio::test]
+    async fn container_activity_history_requires_live_policy_and_projects_exact_receipts() {
+        use crate::helpers::testing::send;
+
+        let mut config = crate::helpers::testing::config();
+        config.palladium = crate::config::PalladiumConfig::new(true, None);
+        let (test, agent) = LiveFirewallTest::start_with_config(ReadKind::Policy, config).await;
+        let container = json!({
+            "targetId":"local-id","runtime":"docker","instance":"system","ownerUid":0,
+            "incarnation":"current-incarnation"
+        });
+        let start = json!({
+            "container":container, "query":{"op":"start","projection":"redacted","limit":3}
+        });
+        let reader = crate::helpers::testing::account(
+            &test.auth,
+            &test.admin,
+            "history_reader",
+            rsauth::Role::Administrator,
+        )
+        .await;
+        test.hub
+            .devices
+            .set_firewall_read_grant(
+                &Caller::Account {
+                    id: test.admin.id,
+                    level: Level::Administrator,
+                },
+                test.id,
+                0,
+                headquarter_core::FirewallReadGrantInput {
+                    grantee: reader.id,
+                    scope: headquarter_core::FirewallReadScope {
+                        policy: false,
+                        activity: true,
+                        destinations: false,
+                        policy_destinations: false,
+                        management: false,
+                    },
+                    expires_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        let mut activity_only = test.activity_request(start.clone());
+        activity_only.headers_mut().insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {}", reader.token).parse().unwrap(),
+        );
+        let denied = send(test.app.clone(), activity_only).await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN);
+        assert!(denied.body.get("data").is_none());
+
+        let (agent, absent, rejected) = test.activity_offer(agent, start.clone(), true).await;
+        assert!(absent.is_null());
+        let rejected = rejected.await.unwrap();
+        assert_eq!(rejected.body["data"]["result"]["state"], "cursor_reset");
+        assert!(rejected.body["data"]["receipt"].is_null());
+
+        let (mut agent, policy, browser) = test
+            .conditional_request_with_bindings(agent, &test.admin.token, false, false, true)
+            .await;
+        let mut policy_reply = test.reply(policy["firewall_policy"]["nonce"].clone());
+        let snapshot = &mut policy_reply["result"]["snapshot"];
+        snapshot["revisions"]["inventory_revision"] = json!("active-inventory");
+        snapshot["rules"][0]["coverage"] = json!("unsupported");
+        snapshot["workloads"] = json!([{
+            "target":{"kind":"container","id":"local-id"},"display_name":"worker",
+            "runtime":"docker","instance":"system","owner_uid":0,
+            "incarnation":"current-incarnation","coverage":"unsupported","reason":"first_packet_unverified"
+        }]);
+        assert_eq!(
+            agent
+                .post(paths::FIREWALL_POLICY, &policy_reply)
+                .await
+                .status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(browser.await.unwrap().body["data"]["state"], "available");
+
+        let (mut agent, offer, browser) = test.activity_offer(agent, start, true).await;
+        assert_eq!(offer["query"]["op"], "start");
+        assert!(offer.get("replay").is_none());
+        assert!(offer["query"].get("container").is_none());
+        let traffic = |id, target, incarnation| {
+            json!({
+                "id":id,"first":1,"last":1,"count":1,"kind":"allowed",
+                "target":{"kind":"container","id":target},"incarnation":incarnation
+            })
+        };
+        let respond =
+            async |agent: &mut Agent,
+                   offer: &Value,
+                   entries: Vec<Value>,
+                   has_older,
+                   can_read_changes| {
+                assert_eq!(agent.post(paths::FIREWALL_ACTIVITY_REPLY, &json!({
+                "view":offer["view"],"nonce":offer["read"]["nonce"],"sent":3,
+                "result":{"state":"page","activity":{
+                    "generation":"activity:one","entries":entries,"has_older":has_older,
+                    "can_read_changes":can_read_changes
+                }}
+            })).await.status, StatusCode::NO_CONTENT);
+            };
+        let matching = traffic("match", "local-id", "current-incarnation");
+        respond(
+            &mut agent,
+            &offer,
+            vec![
+                matching.clone(),
+                traffic("old", "local-id", "old-incarnation"),
+                traffic("other", "other-id", "current-incarnation"),
+            ],
+            true,
+            true,
+        )
+        .await;
+        let page = browser.await.unwrap();
+        assert_eq!(page.headers[CACHE_CONTROL], "no-store");
+        let body = &page.body["data"];
+        assert!(body["receipt"].is_string());
+        assert_eq!(body["result"]["activity"]["entries"], json!([matching]));
+        assert_eq!(body["result"]["activity"]["has_older"], true);
+        assert_eq!(body["result"]["activity"]["can_read_changes"], false);
+        let receipt = &body["receipt"];
+
+        let older = json!({"op":"older_page","limit":2});
+        let unscoped = send(
+            test.app.clone(),
+            test.activity_request(json!({
+                "receipt":receipt,"query":older
+            })),
+        )
+        .await;
+        assert_eq!(unscoped.body["data"]["result"]["state"], "cursor_reset");
+        let mut wrong_owner = container.clone();
+        wrong_owner["ownerUid"] = json!(1000);
+        let (agent, absent, wrong) = test
+            .activity_offer(
+                agent,
+                json!({
+                    "container":wrong_owner,"receipt":receipt,"query":older
+                }),
+                true,
+            )
+            .await;
+        assert!(absent.is_null());
+        assert_eq!(
+            wrong.await.unwrap().body["data"]["result"]["state"],
+            "cursor_reset"
+        );
+
+        let (mut agent, offer, browser) = test
+            .activity_offer(
+                agent,
+                json!({
+                    "container":container,"receipt":receipt,"query":older
+                }),
+                true,
+            )
+            .await;
+        assert_eq!(offer["query"]["op"], "older_page");
+        respond(
+            &mut agent,
+            &offer,
+            vec![traffic("other", "other-id", "later")],
+            true,
+            false,
+        )
+        .await;
+        let older_page = browser.await.unwrap();
+        let data = &older_page.body["data"];
+        assert_eq!(data["result"]["activity"]["entries"], json!([]));
+        assert_eq!(data["result"]["activity"]["has_older"], true);
+        assert_ne!(data["receipt"], *receipt);
+
+        let previous = data["receipt"].clone();
+        drop(agent);
+        let reconnect = Agent::connect(&test.hub, Some(&test.identity), test.hub.pin())
+            .await
+            .unwrap();
+        let (_, absent, reset) = test
+            .activity_offer(
+                reconnect,
+                json!({
+                    "container":container,"receipt":previous,"query":older
+                }),
+                true,
+            )
+            .await;
+        assert!(absent.is_null());
+        assert_eq!(
+            reset.await.unwrap().body["data"]["result"]["state"],
+            "cursor_reset"
+        );
     }
 
     #[tokio::test]

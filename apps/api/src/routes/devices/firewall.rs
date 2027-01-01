@@ -23,7 +23,8 @@ use headquarter_protocol::firewall_policy::{
 
 use crate::config::AppState;
 use crate::helpers::firewall_reads::{
-    ActivityReject, ActivityRequest, DeviceStamp, ReadUnavailable,
+    ActivityContainer, ActivityReject, ActivityRequest, DeviceStamp, ReadUnavailable,
+    ScopedActivity,
 };
 use crate::routes::devices::parse;
 
@@ -43,6 +44,9 @@ pub(super) struct ReadPolicy {
     /// Include destination fields with an interactive session and Policy destination consent.
     #[serde(default, rename = "withDestinations")]
     with_destinations: bool,
+    /// Keep a short-lived binding catalogue for this interactive session's container history.
+    #[serde(default, rename = "containerBindings")]
+    container_bindings: bool,
 }
 
 #[utoipa::path(
@@ -82,6 +86,16 @@ pub(super) async fn policy(
             .devices
             .authorize_firewall_read(&caller, id, FirewallReadKind::Policy)
             .await?;
+        if query.container_bindings && !state.config.palladium.enabled {
+            return Err(DomainError::forbidden(
+                "Container firewall integration is disabled.",
+            ));
+        }
+        if query.container_bindings && binding.is_none() {
+            return Err(DomainError::forbidden(
+                "Container bindings require an interactive session.",
+            ));
+        }
         if query.with_destinations && (binding.is_none() || !authority.destinations) {
             return Err(DomainError::forbidden(
                 "Policy destinations require an interactive session and Policy destination access.",
@@ -106,7 +120,7 @@ pub(super) async fn policy(
             id,
             stamp,
             session,
-            query.refresh,
+            query.refresh || query.container_bindings,
             authority,
             query.with_destinations,
         ) {
@@ -116,7 +130,9 @@ pub(super) async fn policy(
                     .await;
                 if authorize().await?.0 == Some((stamp, authority)) {
                     delivery
-                        .and_then(|delivery| delivery.into_policy_result(authority))
+                        .and_then(|delivery| {
+                            delivery.into_policy_result(authority, query.container_bindings)
+                        })
                         .map_or(FirewallPolicyDto::Unavailable, firewall_policy_dto)
                 } else {
                     FirewallPolicyDto::Unavailable
@@ -290,6 +306,8 @@ pub(super) struct ActivityInput {
     /// The start, older_page, incremental, or close operation.
     #[schema(value_type = Object)]
     query: headquarter_protocol::firewall_activity::ActivityQuery,
+    /// Optional exact binding from a fresh Policy inventory. Repeat it on every continuation.
+    container: Option<ActivityContainer>,
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
@@ -350,6 +368,17 @@ pub(super) async fn activity(
     let account = caller
         .id()
         .ok_or_else(|| DomainError::forbidden("An account is required."))?;
+    let scoped = input.container.is_some();
+    if scoped && !state.config.palladium.enabled {
+        return Err(DomainError::forbidden("Container firewall integration is disabled.").into());
+    }
+    if input
+        .container
+        .as_ref()
+        .is_some_and(|binding| !binding.valid())
+    {
+        return Err(DomainError::validation("The container binding is invalid.").into());
+    }
     let authorize = async || {
         if session.binding(&state.auth).await? != (caller, session_id) {
             return Err(DomainError::forbidden(
@@ -360,11 +389,27 @@ pub(super) async fn activity(
             .devices
             .authorize_firewall_read(&caller, id, FirewallReadKind::Activity)
             .await?;
+        let policy = if scoped {
+            Some(
+                state
+                    .devices
+                    .authorize_firewall_read(&caller, id, FirewallReadKind::Policy)
+                    .await?,
+            )
+        } else {
+            None
+        };
         let device = state.devices.get(&caller, id).await?;
-        Ok((
-            granted_device(&device, authority),
-            state.telemetry.online(&device),
-        ))
+        let granted = granted_device(&device, authority)
+            .filter(|_| {
+                policy.is_none_or(|policy| {
+                    policy.owner == authority.owner
+                        && policy.device_revision == authority.device_revision
+                        && policy.revision == authority.revision
+                })
+            })
+            .map(|(stamp, authority)| (stamp, authority, policy));
+        Ok((granted, state.telemetry.online(&device)))
     };
     if matches!(input.query, ActivityQuery::Start { .. }) == input.receipt.is_some() {
         return Err(DomainError::validation(
@@ -373,7 +418,7 @@ pub(super) async fn activity(
         .into());
     }
     let (granted, online) = authorize().await?;
-    let Some((stamp, authority)) = granted else {
+    let Some((stamp, authority, policy)) = granted else {
         let result = if input.receipt.is_some() {
             FirewallActivityResult::CursorReset
         } else {
@@ -391,6 +436,15 @@ pub(super) async fn activity(
     {
         return Err(destinations_denied().into());
     }
+    let container = match input.container {
+        Some(selection) => Some(ScopedActivity {
+            selection,
+            policy: policy.ok_or_else(|| {
+                DomainError::forbidden("Container history requires Policy access.")
+            })?,
+        }),
+        None => None,
+    };
     let receipt = input.receipt;
     let repeat = matches!(input.query, ActivityQuery::RepeatFirst {});
     let read = state.polls.firewall.start_activity(
@@ -402,6 +456,7 @@ pub(super) async fn activity(
             authority,
             receipt: input.receipt,
             query: input.query,
+            container,
         },
     );
     let read = match read {
@@ -438,9 +493,9 @@ pub(super) async fn activity(
         }
     };
     let delivery = read
-        .response(async || matches!(authorize().await, Ok((Some(current), _)) if current == (stamp, authority)))
+        .response(async || matches!(authorize().await, Ok((Some(current), _)) if current == (stamp, authority, policy)))
         .await;
-    let unchanged = authorize().await?.0 == Some((stamp, authority));
+    let unchanged = authorize().await?.0 == Some((stamp, authority, policy));
     if unchanged
         && let Some(delivery) =
             delivery.and_then(|delivery| delivery.into_activity_result(authority))
