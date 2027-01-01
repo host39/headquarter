@@ -5,6 +5,7 @@ import { useUser } from "@web/auth/session";
 import { Button } from "@web/components/Button/Button";
 import { Card } from "@web/components/Card/Card";
 import { FirewallActivity } from "@web/components/Device/FirewallActivity";
+import { PalladiumLink } from "@web/components/Device/PalladiumLink";
 import { useEffect, useState } from "react";
 import { LuRefreshCw } from "react-icons/lu";
 
@@ -132,7 +133,15 @@ function Rules({ policy }: { policy: Policy }) {
   );
 }
 
-function LiveFirewall({ id }: { id: string }) {
+function LiveFirewall({
+  device,
+  access,
+}: {
+  device: DeviceDto;
+  access: NonNullable<DeviceDto["palladium"]>;
+}) {
+  const { id } = device;
+  const { policy: readRules, activity: readActivity } = access;
   const [revision, setRevision] = useState(0);
   const [snapshot, setSnapshot] = useState<Snapshot>();
 
@@ -144,12 +153,14 @@ function LiveFirewall({ id }: { id: string }) {
       const status = await fetchFirewallStatus(id, refresh, signal).catch(readFailure);
       if (signal.aborted) return;
       const policy =
-        status.state === "available" ? await readPolicy(id, refresh, signal) : undefined;
+        status.state === "available" && readRules
+          ? await readPolicy(id, refresh, signal)
+          : undefined;
       if (!signal.aborted) setSnapshot({ status, policy, readAt: new Date() });
     }
     void read();
     return () => controller.abort();
-  }, [id, revision]);
+  }, [id, revision, readRules]);
 
   const status = snapshot?.status;
   const policy = snapshot?.policy;
@@ -165,17 +176,22 @@ function LiveFirewall({ id }: { id: string }) {
       <Card
         title="Firewall"
         actions={
-          <Button
-            small
-            disabled={!snapshot}
-            onClick={() => {
-              setSnapshot(undefined);
-              setRevision((value) => value + 1);
-            }}
-          >
-            <LuRefreshCw aria-hidden />
-            Refresh
-          </Button>
+          <>
+            {status?.state !== "offline" && policy?.state !== "offline" && (
+              <PalladiumLink device={device} />
+            )}
+            <Button
+              small
+              disabled={!snapshot}
+              onClick={() => {
+                setSnapshot(undefined);
+                setRevision((value) => value + 1);
+              }}
+            >
+              <LuRefreshCw aria-hidden />
+              Refresh
+            </Button>
+          </>
         }
       >
         {status?.state === "available" && snapshot && policy?.state !== "offline" && (
@@ -198,15 +214,23 @@ function LiveFirewall({ id }: { id: string }) {
         {banner && <Notice>{banner}</Notice>}
       </Card>
       {policy?.state === "available" && <Rules policy={policy.policy} />}
-      {status?.state === "available" && policy?.state !== "offline" && <FirewallActivity id={id} />}
+      {readActivity && status?.state === "available" && policy?.state !== "offline" && (
+        <FirewallActivity id={id} />
+      )}
     </div>
   );
 }
 
 export function FirewallTab({ device }: { device: DeviceDto }) {
   const { id } = useUser();
+  const access = device.palladium;
+  if (!access) return null;
   return device.online ? (
-    <LiveFirewall key={`${id}:${device.id}`} id={device.id} />
+    <LiveFirewall
+      key={`${id}:${device.id}:${access.policy}:${access.activity}`}
+      device={device}
+      access={access}
+    />
   ) : (
     <Card title="Firewall">
       <Notice>{MESSAGES.offline}</Notice>

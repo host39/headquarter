@@ -45,6 +45,7 @@ pub fn config() -> AppConfig {
         logs: LogsConfig::default(),
         apps_file: None,
         alerts: AlertsConfig::default(),
+        palladium: Default::default(),
         web_dir: None,
         db: DbConfig {
             host: "127.0.0.1".to_owned(),

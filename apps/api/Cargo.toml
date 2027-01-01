@@ -36,6 +36,7 @@ tokio-rustls = { workspace = true, features = ["tls12"] }
 tower = { workspace = true, features = ["util"] }
 tower-http = { workspace = true, features = ["decompression-gzip", "fs", "limit"] }
 tracing = { workspace = true }
+url = { workspace = true }
 utoipa = { workspace = true }
 utoipa-axum = { workspace = true }
 uuid = { workspace = true }

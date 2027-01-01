@@ -7,6 +7,7 @@ import type {
 import { Card, Fact } from "@web/components/Card/Card";
 import { Chart } from "@web/components/Chart/Chart";
 import { Sparkline } from "@web/components/Chart/Sparkline";
+import { PalladiumLink } from "@web/components/Device/PalladiumLink";
 import { Segmented } from "@web/components/Form/Controls";
 import { Choice } from "@web/components/Menu/Menu";
 import { Pill } from "@web/components/Pill";
@@ -288,7 +289,7 @@ export const HistoryTab: FC<TabProps> = ({ device, report }) => {
   );
 };
 
-export const ContainersTab: FC<TabProps> = ({ report }) => {
+export const ContainersTab: FC<TabProps> = ({ device, report }) => {
   const entry = field(report, "containers.list");
   const rows = asRows(entry?.value).toSorted((a, b) => (a.name ?? "").localeCompare(b.name ?? ""));
   const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -299,7 +300,15 @@ export const ContainersTab: FC<TabProps> = ({ report }) => {
       <Pill tone={value === "running" ? "up" : "neutral"}>{capital(value)}</Pill>
     );
   return (
-    <Card title="Containers" note={count(rows.length, "container")}>
+    <Card
+      title="Containers"
+      note={count(rows.length, "container")}
+      actions={
+        device.online && device.palladium?.browserUrl ? (
+          <PalladiumLink device={device} />
+        ) : undefined
+      }
+    >
       {rows.length === 0 ? (
         <p className="px-4 py-8 text-center text-muted">
           {entry?.status === "shared" ? "No Containers" : missing(entry)}

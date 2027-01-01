@@ -36,6 +36,7 @@ import type { DeviceDetailsDto } from "@contracts/generated/DeviceDetailsDto";
 import type { DeviceDto } from "@contracts/generated/DeviceDto";
 import type { DeviceLogStorageDto } from "@contracts/generated/DeviceLogStorageDto";
 import type { DeviceLogsDto } from "@contracts/generated/DeviceLogsDto";
+import type { DevicePalladiumDto } from "@contracts/generated/DevicePalladiumDto";
 import type { DevicePlatform } from "@contracts/generated/DevicePlatform";
 import type { DeviceState } from "@contracts/generated/DeviceState";
 import type { EnrollmentTokenDto } from "@contracts/generated/EnrollmentTokenDto";
@@ -268,6 +269,12 @@ export const deviceDetailsSchema = z.object({
   background: backgroundSchema.nullable(),
 }) satisfies z.ZodType<DeviceDetailsDto>;
 
+const devicePalladiumSchema = z.object({
+  browserUrl: z.string().nullable(),
+  policy: z.boolean(),
+  activity: z.boolean(),
+}) satisfies z.ZodType<DevicePalladiumDto>;
+
 export const deviceSchema = z.object({
   id: z.uuid(),
   name: z.string(),
@@ -283,6 +290,7 @@ export const deviceSchema = z.object({
   approvedAt: z.iso.datetime({ offset: true }).nullable(),
   archivedAt: z.iso.datetime({ offset: true }).nullable(),
   details: deviceDetailsSchema.nullable(),
+  palladium: devicePalladiumSchema.optional(),
 }) satisfies z.ZodType<DeviceDto>;
 
 export const firewallStatusSchema = z.discriminatedUnion("state", [

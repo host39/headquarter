@@ -124,7 +124,11 @@ try {
   // Firewall data stays on the active device and is cleared by denial or disconnect.
   const deviceApi = `/api/v1/devices/${device.id}`;
   const devicePage = `${portal}/devices/${device.id}`;
-  const linux = { ...device, name: "workstation", platform: "linux" };
+  const unconfigured = { ...device, name: "workstation", platform: "linux" };
+  const linux = {
+    ...unconfigured,
+    palladium: { browserUrl: null, policy: true, activity: true },
+  };
   const status = { state: "available", status: { on: true, enforcing: true, statusRevision: "1" } };
   const target = { kind: "container", id: "container-1" };
   const policy = {
@@ -147,17 +151,22 @@ try {
       },
     ],
   };
-  const firewallAnswers = { [deviceApi]: { data: linux } };
+  const firewallAnswers = { [deviceApi]: { data: unconfigured } };
   const firewall = await open(firewallAnswers);
   const calls = [];
   let denied = false;
+  let firewallAvailability;
   await firewall.route("**/firewall/*", (route) => {
     const request = route.request();
     assert.equal(request.method(), "POST");
     const { pathname, search } = new URL(request.url());
     const operation = pathname.split("/").at(-1);
     calls.push(operation + search);
-    if (operation === "status") return route.fulfill({ json: { data: status } });
+    if (operation === "status") {
+      return route.fulfill({
+        json: { data: firewallAvailability ? { state: firewallAvailability } : status },
+      });
+    }
     if (calls.length === 2) {
       return route.fulfill({ json: { data: { state: "unavailable" } } });
     }
@@ -168,6 +177,12 @@ try {
 
   await firewall.setViewportSize({ width: 1440, height: 900 });
   await firewall.goto(devicePage);
+  await shows(firewall, "workstation");
+  assert.equal(await firewall.getByRole("link", { name: "Firewall" }).count(), 0);
+  assert.equal(await firewall.getByRole("link", { name: "Open Palladium" }).count(), 0);
+  assert.deepEqual(calls, []);
+  firewallAnswers[deviceApi] = { data: linux };
+  await firewall.clock.runFor(31_000);
   await firewall.getByRole("link", { name: "Firewall" }).click();
   await shows(firewall, "Backup Worker");
   await shows(firewall, "Enforcing");
@@ -333,6 +348,44 @@ try {
   await firewall.getByText("Recent Job").waitFor({ state: "detached" });
   console.log(
     "Firewall Activity passed filtering, older pages, live updates, and data purge checks."
+  );
+
+  const externalUrl = "https://firewall-one.example/palladium/deploy/";
+  const externalRequests = [];
+  await firewall.context().route("https://firewall-one.example/**", (route) => {
+    externalRequests.push({ url: route.request().url(), headers: route.request().headers() });
+    return route.fulfill({ contentType: "text/html", body: "<h1>Palladium sign-in fixture</h1>" });
+  });
+  firewallAvailability = "unsupportedAgent";
+  const linked = { ...linux, palladium: { ...linux.palladium, browserUrl: externalUrl } };
+  firewallAnswers[deviceApi] = { data: linked };
+  await firewall.clock.runFor(31_000);
+  await shows(firewall, "This device Agent does not support live firewall reads.");
+  const openPalladium = firewall.getByRole("link", { name: "Open Palladium" });
+  assert.equal(await openPalladium.getAttribute("href"), externalUrl);
+  await firewall.getByRole("link", { name: "Containers" }).click();
+  await openPalladium.waitFor({ state: "visible" });
+  assert.deepEqual(externalRequests, []);
+  const popupOpened = firewall.waitForEvent("popup");
+  await openPalladium.click();
+  const popup = await popupOpened;
+  await shows(popup, "Palladium sign-in fixture");
+  assert.equal(await popup.evaluate(() => window.opener), null);
+  assert.equal(externalRequests.length, 1);
+  assert.equal(externalRequests[0].url, externalUrl);
+  assert.equal(externalRequests[0].headers.referer, undefined);
+  assert.equal(externalRequests[0].headers.authorization, undefined);
+  await popup.close();
+  firewallAvailability = "offline";
+  await firewall.getByRole("link", { name: "Firewall" }).click();
+  await shows(firewall, /Device offline. Firewall rules and network activity/);
+  assert.equal(await openPalladium.count(), 0);
+  firewallAnswers[deviceApi] = { data: { ...linked, online: false } };
+  await firewall.clock.runFor(31_000);
+  await shows(firewall, /Device offline. Firewall rules and network activity/);
+  assert.equal(await openPalladium.count(), 0);
+  console.log(
+    "Palladium uses an authorized link with no prefetch, opener, referrer, or API token."
   );
 
   console.log("Linux Firewall passed desktop and mobile layouts, refresh, denial, and reconnect.");

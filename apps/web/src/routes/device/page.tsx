@@ -292,10 +292,14 @@ const DevicePage: FC = () => {
     refetchInterval: REFRESH_MS,
   });
   useRowKeys();
-  const device = query.data;
+  // Other details may remain visible during a failed refresh. Drop the scoped integration.
+  const device =
+    query.isError && query.data?.palladium ? { ...query.data, palladium: undefined } : query.data;
   const tabs = device ? TABS[device.platform] : [];
   const visibleTabs =
-    device?.platform === "linux" && administrator ? [...tabs, LINUX_FIREWALL] : tabs;
+    device?.platform === "linux" && administrator && device.palladium
+      ? [...tabs, LINUX_FIREWALL]
+      : tabs;
   const current = visibleTabs.find(({ key }) => key === tab);
   const missing = query.error instanceof ApiError && query.error.status === 404;
   if (missing || (device && !current)) return <NotFoundPage />;

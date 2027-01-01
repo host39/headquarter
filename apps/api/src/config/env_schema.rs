@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use headquarter_core::{Environment, LogLevel, MAX_LOG_DAYS};
 use headquarter_database::{DbConfig, Env, EnvError, EnvParser};
 
+use super::PalladiumConfig;
 use crate::helpers::limits::Network;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -30,6 +31,7 @@ pub struct AppConfig {
     /// apps.
     pub apps_file: Option<PathBuf>,
     pub alerts: AlertsConfig,
+    pub palladium: PalladiumConfig,
     /// The built web app, which the server then serves; it holds `index.html`.
     pub web_dir: Option<PathBuf>,
     pub db: DbConfig,
@@ -135,6 +137,7 @@ impl AppConfig {
                 .map(|value| comma_list(&value))
                 .unwrap_or_default(),
         };
+        let palladium = PalladiumConfig::parse(&mut parser);
         let web_dir = parser.optional("WEB_DIR").map(PathBuf::from);
 
         if alerts.smtp_url.is_some() {
@@ -184,6 +187,7 @@ impl AppConfig {
             },
             apps_file,
             alerts,
+            palladium,
             web_dir,
             db: DbConfig::parse(env)?,
         })
@@ -242,6 +246,7 @@ mod tests {
         assert_eq!(config.logs, LogsConfig::default());
         assert_eq!(config.logs.cap, 1024 * MIB);
         assert_eq!(config.apps_file, None);
+        assert_eq!(config.palladium, PalladiumConfig::default());
     }
 
     #[test]
@@ -255,6 +260,56 @@ mod tests {
             config.apps_file,
             Some(PathBuf::from("/etc/headquarter/apps.yaml"))
         );
+    }
+
+    #[test]
+    fn reads_only_valid_palladium_urls_when_enabled() {
+        use uuid::Uuid;
+
+        let http = Uuid::from_u128(1);
+        let https = Uuid::from_u128(2);
+        let bad_url = Uuid::from_u128(3);
+        let bad_value = Uuid::from_u128(4);
+        let unknown = Uuid::from_u128(5);
+        let map = serde_json::json!({
+            http.to_string(): "http://[fd00::1]:8080/dash/",
+            https.to_string(): "https://dash.example/infra/palladium",
+            bad_url.to_string(): "https://dash.example/palladium?",
+            bad_value.to_string(): 3,
+            "not-a-uuid": "https://other.example/palladium",
+        })
+        .to_string();
+        let parse = |enabled, urls| {
+            AppConfig::parse(&env(&[
+                ("ENVIRONMENT", "local"),
+                ("PALLADIUM_ENABLED", enabled),
+                ("PALLADIUM_URLS", urls),
+            ]))
+            .expect("valid environment")
+            .palladium
+        };
+
+        let off = parse("false", &map);
+        assert!(!off.enabled);
+        assert_eq!(off.browser_url(http), None);
+
+        let on = parse("true", &map);
+        assert!(on.enabled);
+        assert_eq!(on.browser_url(http), Some("http://[fd00::1]:8080/dash/"));
+        assert_eq!(
+            on.browser_url(https),
+            Some("https://dash.example/infra/palladium")
+        );
+        for id in [bad_url, bad_value, unknown] {
+            assert_eq!(on.browser_url(id), None);
+        }
+        assert!(!format!("{on:?}").contains("dash.example"));
+
+        for invalid in ["", "{", "[]", "null"] {
+            let config = parse("true", invalid);
+            assert!(config.enabled);
+            assert_eq!(config.browser_url(http), None);
+        }
     }
 
     #[test]

@@ -57,6 +57,32 @@ Device logs (#36) are off unless `VICTORIALOGS_URL` names a VictoriaLogs server;
 | --- | --- | --- | --- |
 | `APPS_FILE` | No | none (no apps) | The apps file, such as `/etc/headquarter/apps.yaml`; reloaded when it changes ([apps.md](./apps.md)) |
 
+## Palladium
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `PALLADIUM_ENABLED` | No | `false` | Show the Palladium integration for authorized administrators on enrolled Linux devices |
+| `PALLADIUM_URLS` | No | none | A JSON object mapping stable Headquarter device UUIDs to optional browser URLs |
+
+Set these on the API. Use the device ID from the device page URL and include the independent
+Palladium deployment's path. For example, configure one host as follows.
+
+```dotenv
+PALLADIUM_ENABLED=true
+PALLADIUM_URLS='{"01900000-0000-7000-8000-000000000001":"https://firewall.example.com/palladium/"}'
+```
+
+For multiple hosts, replace the single-host map with one entry per device.
+
+```dotenv
+PALLADIUM_URLS='{"01900000-0000-7000-8000-000000000001":"https://firewall.example.com/palladium/","01900000-0000-7000-8000-000000000002":"https://second.example.com/firewall/"}'
+```
+
+Each link must be an absolute HTTP or HTTPS URL with a host and without credentials, a query,
+or a fragment. A missing or invalid entry hides the optional link. Device firewall reads still
+use the enrolled Agent when separately authorized and supported. Headquarter opens the configured
+address only on click, and Palladium handles its own sign-in.
+
 ## Alerts
 
 The built-in rules run without any of these; alerts then show in the portal only ([alerts.md](./alerts.md)).

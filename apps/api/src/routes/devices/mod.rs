@@ -19,12 +19,12 @@ use axum::http::StatusCode;
 use axum::http::header::CACHE_CONTROL;
 use headquarter_contracts::{
     CreateEnrollmentTokenRequest, CreatedEnrollmentTokenDto, DetailsResponse, DeviceDto,
-    EnrollmentTokenDto, ErrorResponse, FirewallStatusDetailsDto, FirewallStatusDto, ListResponse,
-    UpdateDeviceRequest,
+    DevicePalladiumDto, EnrollmentTokenDto, ErrorResponse, FirewallStatusDetailsDto,
+    FirewallStatusDto, ListResponse, UpdateDeviceRequest,
 };
 use headquarter_core::{
-    Caller, DEFAULT_PAGE_SIZE, Device, DeviceUpdate, DomainError, Level, NewToken,
-    PaginationOptions,
+    Caller, DEFAULT_PAGE_SIZE, Device, DeviceState, DeviceUpdate, DomainError, FirewallReadKind,
+    Level, NewToken, PaginationOptions,
 };
 use headquarter_middleware::{
     HttpError, Identity, JsonBody, PathParams, QueryParams, RsAuth, Session, guard,
@@ -70,6 +70,13 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
 }
 
 type DeviceResponse = Result<Json<DetailsResponse<DeviceDto>>, HttpError>;
+type LiveDeviceResponse = Result<
+    (
+        [(axum::http::HeaderName, &'static str); 1],
+        Json<DetailsResponse<DeviceDto>>,
+    ),
+    HttpError,
+>;
 
 #[utoipa::path(
     post,
@@ -219,10 +226,56 @@ pub async fn list_devices(
 pub async fn get_device(
     State(state): State<AppState>,
     Identity(caller): Identity,
+    session: Session,
     PathParams(device_id): PathParams<String>,
-) -> DeviceResponse {
+) -> LiveDeviceResponse {
     let device = state.devices.get(&caller, parse(&device_id)?).await?;
-    respond(&state, device, &caller).await
+    let palladium = palladium_for(&state, &device, &caller, &session).await;
+    let Json(mut response) = respond(&state, device, &caller).await?;
+    response.data.palladium = palladium;
+    Ok(([(CACHE_CONTROL, "no-store")], Json(response)))
+}
+
+async fn palladium_for(
+    state: &AppState,
+    device: &Device,
+    caller: &Caller,
+    session: &Session,
+) -> Option<DevicePalladiumDto> {
+    let settings = &state.config.palladium;
+    if !settings.enabled
+        || device.platform != headquarter_protocol::Platform::Linux
+        || device.state != DeviceState::Active
+        || device.archived_at.is_some()
+        || !caller.reaches(Level::Administrator)
+    {
+        return None;
+    }
+    let binding = session.binding(&state.auth).await.ok()?;
+    if &binding.0 != caller {
+        return None;
+    }
+    let (policy, activity) = tokio::join!(
+        state
+            .devices
+            .authorize_firewall_read(caller, device.id, FirewallReadKind::Policy),
+        state
+            .devices
+            .authorize_firewall_read(caller, device.id, FirewallReadKind::Activity),
+    );
+    let (policy, activity) = (policy.is_ok(), activity.is_ok());
+    if (!policy && !activity) || session.binding(&state.auth).await.ok()? != binding {
+        return None;
+    }
+    Some(DevicePalladiumDto {
+        browser_url: if policy {
+            settings.browser_url(device.id).map(str::to_owned)
+        } else {
+            None
+        },
+        policy,
+        activity,
+    })
 }
 
 #[utoipa::path(
@@ -577,8 +630,12 @@ mod tests {
 
         /// Enrolls a device the way the device listener does, and returns its id.
         async fn enroll(&self, owner: &Account, key: u8) -> String {
+            self.enroll_platform(owner, key, Platform::OpenWrt).await
+        }
+
+        async fn enroll_platform(&self, owner: &Account, key: u8, platform: Platform) -> String {
             let token = self
-                .token(json!({ "name": "Router", "platform": "openwrt", "ownerId": owner.id }))
+                .token(json!({ "name": "Router", "platform": platform, "ownerId": owner.id }))
                 .await;
             let device = self
                 .devices
@@ -586,7 +643,7 @@ mod tests {
                     message: headquarter_protocol::Enroll {
                         token: token.id,
                         secret: token.secret,
-                        platform: Platform::OpenWrt,
+                        platform,
                         hostname: "OpenWrt".to_owned(),
                         agent: "0.1.0".to_owned(),
                         supported: Default::default(),
@@ -600,6 +657,98 @@ mod tests {
                 .expect("enrolled");
             device.id.to_string()
         }
+    }
+
+    #[tokio::test]
+    async fn palladium_links_are_scoped_to_the_current_device_and_policy_reader() {
+        let world = world().await;
+        let first = world
+            .enroll_platform(&world.admin, 91, Platform::Linux)
+            .await;
+        let second = world
+            .enroll_platform(&world.admin, 92, Platform::Linux)
+            .await;
+        let guest_admin = account(
+            &world.auth,
+            &world.admin,
+            "other_admin",
+            Role::Administrator,
+        )
+        .await;
+        let first_path = format!("/api/v1/devices/{first}");
+        let second_path = format!("/api/v1/devices/{second}");
+        let first_url = "https://first.example/palladium/";
+        let second_url = "https://second.example/firewall/";
+        for path in [&first_path, &second_path] {
+            let approved = world
+                .call(
+                    Method::POST,
+                    &format!("{path}/approve"),
+                    Some(&world.admin),
+                    None,
+                )
+                .await;
+            assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+        }
+        let disabled = world
+            .call(Method::GET, &first_path, Some(&world.admin), None)
+            .await;
+        assert_eq!(disabled.status, StatusCode::OK);
+        assert!(disabled.body["data"].get("palladium").is_none());
+
+        let mut settings = config();
+        let urls = json!({ first.clone(): first_url, second.clone(): second_url }).to_string();
+        settings.palladium = crate::config::PalladiumConfig::new(true, Some(&urls));
+        let mut services = services();
+        services.devices = world.devices.clone();
+        let app = with_services(settings, world.auth.clone(), services);
+        let world = World { app, ..world };
+
+        for (path, url) in [(&first_path, first_url), (&second_path, second_url)] {
+            let answer = world
+                .call(Method::GET, path, Some(&world.admin), None)
+                .await;
+            assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+            assert_eq!(answer.headers["cache-control"], "no-store");
+            assert_eq!(
+                answer.body["data"]["palladium"],
+                json!({ "browserUrl": url, "policy": true, "activity": true })
+            );
+        }
+        let list = world
+            .call(Method::GET, "/api/v1/devices", Some(&world.admin), None)
+            .await;
+        assert_eq!(list.status, StatusCode::OK);
+        let items = list.body["items"].as_array().expect("device list");
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|item| item.get("palladium").is_none()));
+
+        for caller in [&world.manager, &guest_admin] {
+            let answer = world
+                .call(Method::GET, &first_path, Some(caller), None)
+                .await;
+            assert_eq!(answer.status, StatusCode::OK);
+            assert!(answer.body["data"].get("palladium").is_none());
+        }
+        let grant = world
+            .call(
+                Method::PUT,
+                &format!("{first_path}/firewall/grants/{}", guest_admin.id),
+                Some(&world.admin),
+                Some(json!({
+                    "revision": "0",
+                    "scope": { "policy": false, "activity": true, "destinations": false }
+                })),
+            )
+            .await;
+        assert_eq!(grant.status, StatusCode::OK, "{}", grant.body);
+        let answer = world
+            .call(Method::GET, &first_path, Some(&guest_admin), None)
+            .await;
+        assert_eq!(
+            answer.body["data"]["palladium"],
+            json!({ "browserUrl": null, "policy": false, "activity": true })
+        );
     }
 
     /// Every route with the lowest level it allows.

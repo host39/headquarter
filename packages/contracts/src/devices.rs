@@ -180,6 +180,21 @@ pub struct DeviceDto {
     pub archived_at: Option<String>,
     /// `null` for managers looking at someone else's device.
     pub details: Option<DeviceDetailsDto>,
+    /// Present only on the authorized single-device read when Palladium is enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub palladium: Option<DevicePalladiumDto>,
+}
+
+/// Authorized Palladium integration for one device.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct DevicePalladiumDto {
+    /// An optional browser destination configured by the administrator.
+    pub browser_url: Option<String>,
+    pub policy: bool,
+    pub activity: bool,
 }
 
 /// One upkeep job since the server started (`/api/v1/jobs`).
