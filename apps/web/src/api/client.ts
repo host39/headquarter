@@ -12,6 +12,7 @@ type RequestOptions = {
   /** Sent as JSON. */
   json?: unknown;
   signal?: AbortSignal;
+  cache?: RequestCache;
 };
 
 export class ApiError extends Error {
@@ -60,6 +61,7 @@ export async function send(path: string, options: RequestOptions = {}): Promise<
     headers,
     body: options.json === undefined ? undefined : JSON.stringify(options.json),
     signal: options.signal,
+    cache: options.cache,
   });
   if (response.ok) return response;
 

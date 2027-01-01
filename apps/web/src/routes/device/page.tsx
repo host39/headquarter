@@ -9,6 +9,7 @@ import { Card, Fact } from "@web/components/Card/Card";
 import { Approval } from "@web/components/Device/Approval";
 import { DeviceIcon } from "@web/components/Device/DeviceIcon";
 import { DeviceMenu } from "@web/components/Device/DeviceMenu";
+import { FirewallTab } from "@web/components/Device/FirewallTab";
 import {
   ContainersTab,
   HistoryTab,
@@ -91,6 +92,8 @@ const HISTORY: Tab = { key: "history", name: "History", Content: HistoryTab };
 const LOGS: Tab = { key: "logs", name: "Logs", Content: LogsTab };
 const PERMISSIONS: Tab = { key: "permissions", name: "Permissions", Content: PermissionsTab };
 const ACTIVITY: Tab = { key: "activity", name: "Activity", Content: DeviceActivity };
+
+const LINUX_FIREWALL: Tab = { key: "firewall", name: "Firewall", Content: FirewallTab };
 
 const TABS: Record<DeviceDto["platform"], Tab[]> = {
   linux: [
@@ -282,6 +285,7 @@ const DeviceScreen: FC<DeviceScreenProps> = ({ device, tab, tabs }) => {
 
 const DevicePage: FC = () => {
   const { id = "", tab = "" } = useParams();
+  const administrator = isAdministrator(useUser());
   const query = useQuery({
     queryKey: ["devices", id, "device"],
     queryFn: () => fetchDevice(id),
@@ -290,12 +294,14 @@ const DevicePage: FC = () => {
   useRowKeys();
   const device = query.data;
   const tabs = device ? TABS[device.platform] : [];
-  const current = tabs.find(({ key }) => key === tab);
+  const visibleTabs =
+    device?.platform === "linux" && administrator ? [...tabs, LINUX_FIREWALL] : tabs;
+  const current = visibleTabs.find(({ key }) => key === tab);
   const missing = query.error instanceof ApiError && query.error.status === 404;
   if (missing || (device && !current)) return <NotFoundPage />;
   return (
     <Loaded of={query}>
-      {device && current && <DeviceScreen device={device} tab={current} tabs={tabs} />}
+      {device && current && <DeviceScreen device={device} tab={current} tabs={visibleTabs} />}
     </Loaded>
   );
 };

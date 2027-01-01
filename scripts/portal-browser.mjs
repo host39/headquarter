@@ -121,6 +121,85 @@ try {
   await partly.clock.runFor("03:00");
   await shows(partly, /Last updated 3 min ago/);
 
+  // Firewall data stays on the active device and is cleared by denial or disconnect.
+  const deviceApi = `/api/v1/devices/${device.id}`;
+  const devicePage = `${portal}/devices/${device.id}`;
+  const linux = { ...device, name: "workstation", platform: "linux" };
+  const status = { state: "available", status: { on: true, enforcing: true, statusRevision: "1" } };
+  const target = { kind: "container", id: "container-1" };
+  const policy = {
+    revisions: { rulesRevision: "2", statusRevision: "1", inventoryRevision: null },
+    policyVersion: 1,
+    savedPolicyVersion: 2,
+    rules: [
+      { target, savedMode: "block", effectiveMode: "allow", coverage: "active", pending: true },
+    ],
+    workloads: [
+      {
+        target,
+        displayName: "Backup Worker",
+        runtime: "docker",
+        instance: null,
+        ownerUid: null,
+        incarnation: null,
+        coverage: "active",
+        reason: null,
+      },
+    ],
+  };
+  const firewallAnswers = { [deviceApi]: { data: linux } };
+  const firewall = await open(firewallAnswers);
+  const calls = [];
+  let denied = false;
+  await firewall.route("**/firewall/*", (route) => {
+    const request = route.request();
+    assert.equal(request.method(), "POST");
+    const { pathname, search } = new URL(request.url());
+    const operation = pathname.split("/").at(-1);
+    calls.push(operation + search);
+    if (operation === "status") return route.fulfill({ json: { data: status } });
+    if (calls.length === 2) {
+      return route.fulfill({ json: { data: { state: "unavailable" } } });
+    }
+    return denied
+      ? route.fulfill({ status: 403, json: { error: "Denied", code: "FORBIDDEN" } })
+      : route.fulfill({ json: { data: { state: "available", policy } } });
+  });
+
+  await firewall.setViewportSize({ width: 1440, height: 900 });
+  await firewall.goto(devicePage);
+  await firewall.getByRole("link", { name: "Firewall" }).click();
+  await shows(firewall, "Backup Worker");
+  await shows(firewall, "Enforcing");
+  await shows(firewall, "Saved Block");
+  await shows(firewall, "Effective Allow");
+  await shows(firewall, "Pending");
+  assert.deepEqual(calls, ["status", "policy", "policy"]);
+
+  await firewall.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await firewall.evaluate(() => document.documentElement.scrollWidth), 390);
+  denied = true;
+  const refresh = firewall.getByRole("button", { name: "Refresh" });
+  await refresh.focus();
+  await refresh.press("Enter");
+  await shows(firewall, "You don’t have access to this firewall information.");
+  await firewall.getByText("Backup Worker").waitFor({ state: "detached" });
+  assert.deepEqual(calls.slice(-2), ["status?refresh=true", "policy?refresh=true"]);
+
+  denied = false;
+  await refresh.click();
+  await shows(firewall, "Backup Worker");
+  firewallAnswers[deviceApi] = { data: { ...linux, online: false } };
+  await firewall.clock.runFor(31_000);
+  await shows(firewall, /Device offline. Firewall rules and network activity/);
+  await firewall.getByText("Backup Worker").waitFor({ state: "detached" });
+
+  firewallAnswers[deviceApi] = { data: linux };
+  await firewall.clock.runFor(31_000);
+  await shows(firewall, "Backup Worker");
+  assert.deepEqual(calls.slice(-2), ["status", "policy"]);
+  console.log("Linux Firewall passed desktop and mobile layouts, refresh, denial, and reconnect.");
+
   console.log("The portal shows no good news without an answer.");
 } finally {
   await browser.close();
