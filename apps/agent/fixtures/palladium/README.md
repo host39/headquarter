@@ -6,4 +6,6 @@ Keep the same `ActivitySession` and filter when following an older cursor, and c
 
 The local policy snapshot tests follow the scoped session and rule and workload projections in Palladium `b43656a`. The snapshot checks policy, status and inventory revisions before returning the daemon's saved mode, effective mode and coverage. It requests `policy.read` alone. [Palladium policy read contract](https://github.com/atb00ker/palladium/blob/b43656ad5b0fc7bbb0f17c76271d6e2d55927e7a895a9c70c1a14000ef710b41/docs/firewall-local-api.md#workloads-and-changes)
 
+The typed `ActivityView` uses the scoped session operation from Palladium `b43656a` with the retained history and change feed from the linked Activity contract. It requests `activity.read` and adds `destinations.read` only for an explicitly selected destination projection. Its socket tests cover paging, folded records, deletion, cursor reset and redaction. Close the view when finished and retain the initial changes cursor while paging older history.
+
 The Linux agent keeps the adapter behind the `palladium` feature. The hub's live status request returns only the status projection. The Activity, workloads and rules examples exercise the local adapter.

@@ -12,6 +12,7 @@ use serde_json::Value;
 use socket2::{Domain, SockAddr, Socket, Type};
 use thiserror::Error;
 
+pub mod activity;
 pub mod policy;
 pub use policy::{PolicySnapshot, PolicySnapshotError, read_policy_snapshot};
 
@@ -98,7 +99,7 @@ impl<'a> ActivitySession<'a> {
         let expires = Instant::now() + SESSION_LIFETIME;
         let result = exchange(
             socket_path,
-            SessionOperation::OpenSession,
+            SessionOperation::Open,
             None,
             deadline,
             |result| session_token(result).is_some(),
@@ -144,7 +145,7 @@ impl<'a> ActivitySession<'a> {
 fn close_session(socket_path: &Path, token: &str, deadline: Instant) -> Result<(), ReadError> {
     exchange(
         socket_path,
-        SessionOperation::CloseSession,
+        SessionOperation::Close,
         Some(token),
         deadline,
         |result| {
@@ -154,6 +155,23 @@ fn close_session(socket_path: &Path, token: &str, deadline: Instant) -> Result<(
         },
     )
     .map(|_| ())
+}
+
+fn open_scoped_session(
+    socket_path: &Path,
+    grants: &[&str],
+    deadline: Instant,
+) -> Result<String, ReadError> {
+    let result = exchange(
+        socket_path,
+        SessionOperation::OpenScoped { grants },
+        None,
+        deadline,
+        |result| session_token(result).is_some(),
+    )?;
+    session_token(&result)
+        .map(str::to_owned)
+        .ok_or(ReadError::Incompatible)
 }
 
 fn session_token(result: &Value) -> Option<&str> {
@@ -167,10 +185,14 @@ fn session_token(result: &Value) -> Option<&str> {
 }
 
 #[derive(Serialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-enum SessionOperation {
-    OpenSession,
-    CloseSession,
+#[serde(tag = "op")]
+enum SessionOperation<'a> {
+    #[serde(rename = "open_session")]
+    Open,
+    #[serde(rename = "open_scoped_session")]
+    OpenScoped { grants: &'a [&'a str] },
+    #[serde(rename = "close_session")]
+    Close,
 }
 
 #[derive(Serialize)]
@@ -219,12 +241,7 @@ fn read_query(
             return Err(ReadError::InvalidRequest);
         }
         ReadQuery::Activity { before, filter, .. } => {
-            if filter
-                .and_then(|filter| filter.search)
-                .is_some_and(|search| search.len() > MAX_ACTIVITY_SEARCH_BYTES)
-            {
-                return Err(ReadError::InvalidRequest);
-            }
+            validate_activity_filter(*filter)?;
             *before
         }
         ReadQuery::ActivityChanges { cursor, .. } => Some(*cursor),
@@ -239,6 +256,16 @@ fn read_query(
     exchange(socket_path, &query, session, deadline, |result| {
         valid_result(&query, result)
     })
+}
+
+fn validate_activity_filter(filter: Option<ActivityFilter<'_>>) -> Result<(), ReadError> {
+    if filter
+        .and_then(|filter| filter.search)
+        .is_some_and(|search| search.len() > MAX_ACTIVITY_SEARCH_BYTES)
+    {
+        return Err(ReadError::InvalidRequest);
+    }
+    Ok(())
 }
 
 fn exchange(
