@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use headquarter_core::{Environment, LogLevel, MAX_LOG_DAYS};
 use headquarter_database::{DbConfig, Env, EnvError, EnvParser};
 
-use super::PalladiumConfig;
+use crate::config::PalladiumConfig;
 use crate::helpers::limits::Network;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
