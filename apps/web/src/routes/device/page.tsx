@@ -9,7 +9,7 @@ import { Card, Fact } from "@web/components/Card/Card";
 import { Approval } from "@web/components/Device/Approval";
 import { DeviceIcon } from "@web/components/Device/DeviceIcon";
 import { DeviceMenu } from "@web/components/Device/DeviceMenu";
-import { FirewallTab } from "@web/components/Device/FirewallTab";
+import { FirewallSummary, FirewallTab } from "@web/components/Device/FirewallTab";
 import {
   ContainersTab,
   HistoryTab,
@@ -274,6 +274,9 @@ const DeviceScreen: FC<DeviceScreenProps> = ({ device, tab, tabs }) => {
         <>
           {(administrator || device.ownerId === user.id) && <WaitingChanges device={device} />}
           <TabBar device={device} tabs={tabs} />
+          {administrator && device.platform === "linux" && tab.key === "" && (
+            <FirewallSummary device={device} />
+          )}
           <tab.Content device={device} report={report} />
         </>
       ) : (

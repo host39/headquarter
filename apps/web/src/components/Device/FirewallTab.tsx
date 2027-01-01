@@ -2,9 +2,11 @@ import type { DeviceDto, FirewallPolicyDto, FirewallStatusDto } from "@headquart
 import { ApiError } from "@web/api/client";
 import { fetchFirewallPolicy, fetchFirewallStatus } from "@web/api/firewall";
 import { useUser } from "@web/auth/session";
-import { Button } from "@web/components/Button/Button";
+import { Button, ButtonLink } from "@web/components/Button/Button";
 import { Card } from "@web/components/Card/Card";
 import { FirewallActivity } from "@web/components/Device/FirewallActivity";
+import { usePageVisibility } from "@web/hooks/usePageVisibility";
+import { devicePath } from "@web/routes/path";
 import { useEffect, useState } from "react";
 import { LuRefreshCw } from "react-icons/lu";
 
@@ -68,6 +70,25 @@ function Notice({ children }: { children: string }) {
     <p className="px-4 py-4 text-sm text-muted" role="status">
       {children}
     </p>
+  );
+}
+
+function StatusReading({
+  status,
+  readAt,
+}: {
+  status: Extract<FirewallStatusDto, { state: "available" }>["status"];
+  readAt: Date;
+}) {
+  return (
+    <div className="space-y-1 px-4 py-3 text-sm" role="status">
+      <p className="font-medium">
+        {status.enforcing ? "Enforcing" : status.on ? "On, enforcement inactive" : "Off"}
+      </p>
+      <p className="text-muted">
+        Checked at <time dateTime={readAt.toISOString()}>{readAt.toLocaleTimeString()}</time>
+      </p>
+    </div>
   );
 }
 
@@ -179,21 +200,7 @@ function LiveFirewall({ id }: { id: string }) {
         }
       >
         {status?.state === "available" && snapshot && policy?.state !== "offline" && (
-          <div className="space-y-1 px-4 py-3 text-sm">
-            <p className="font-medium">
-              {status.status.enforcing
-                ? "Enforcing"
-                : status.status.on
-                  ? "On, enforcement inactive"
-                  : "Off"}
-            </p>
-            <p className="text-muted">
-              Checked at{" "}
-              <time dateTime={snapshot.readAt.toISOString()}>
-                {snapshot.readAt.toLocaleTimeString()}
-              </time>
-            </p>
-          </div>
+          <StatusReading status={status.status} readAt={snapshot.readAt} />
         )}
         {banner && <Notice>{banner}</Notice>}
       </Card>
@@ -212,4 +219,91 @@ export function FirewallTab({ device }: { device: DeviceDto }) {
       <Notice>{MESSAGES.offline}</Notice>
     </Card>
   );
+}
+
+const SUMMARY_TTL_MS = 30_000;
+
+function LiveFirewallSummary({ id }: { id: string }) {
+  const [revision, setRevision] = useState(0);
+  const [reading, setReading] = useState<
+    (FirewallStatusDto & { readAt: Date }) | { state: "expired" }
+  >();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let expiry: number | undefined;
+    async function read() {
+      const status = await fetchFirewallStatus(id, revision > 0, signal).catch(readFailure);
+      if (signal.aborted) return;
+      setReading({ ...status, readAt: new Date() });
+      if (status.state === "available") {
+        expiry = window.setTimeout(() => setReading({ state: "expired" }), SUMMARY_TTL_MS);
+      }
+    }
+    void read();
+    return () => {
+      controller.abort();
+      window.clearTimeout(expiry);
+    };
+  }, [id, revision]);
+
+  return (
+    <Card
+      title="Firewall"
+      className="mb-4"
+      actions={
+        <>
+          <Button
+            small
+            disabled={!reading}
+            onClick={() => {
+              setReading(undefined);
+              setRevision((value) => value + 1);
+            }}
+          >
+            <LuRefreshCw aria-hidden />
+            Refresh
+          </Button>
+          <ButtonLink small to={devicePath(id, "firewall")}>
+            Open Firewall
+          </ButtonLink>
+        </>
+      }
+    >
+      {reading?.state === "available" ? (
+        <StatusReading status={reading.status} readAt={reading.readAt} />
+      ) : (
+        <Notice>
+          {!reading
+            ? "Reading live firewall status…"
+            : reading.state === "expired"
+              ? "Firewall status expired. Refresh to check the device."
+              : MESSAGES[reading.state]}
+        </Notice>
+      )}
+    </Card>
+  );
+}
+
+export function FirewallSummary({ device }: { device: DeviceDto }) {
+  const { id } = useUser();
+  const visible = usePageVisibility();
+  if (!visible) return null;
+  if (!device.online) {
+    return (
+      <Card
+        title="Firewall"
+        className="mb-4"
+        actions={
+          <ButtonLink small to={devicePath(device.id, "firewall")}>
+            Open Firewall
+          </ButtonLink>
+        }
+      >
+        <Notice>{MESSAGES.offline}</Notice>
+      </Card>
+    );
+  }
+  return <LiveFirewallSummary key={`${id}:${device.id}`} id={device.id} />;
 }
