@@ -180,6 +180,13 @@ impl ReadSupport {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadUnavailable {
+    NoLocalPoll,
+    UnsupportedAgent,
+    Unavailable,
+}
+
 pub struct ReadOffer {
     pub kind: ReadKind,
     pub read: FirewallRead,
@@ -649,70 +656,54 @@ impl FirewallReads {
         }
     }
 
-    pub fn start(self: &Arc<Self>, device: Uuid, stamp: DeviceStamp) -> Option<LiveRead> {
-        self.start_read(device, stamp, ReadKind::Status, None, None, None)
-            .ok()
-    }
-
-    pub fn start_session_status(
+    pub fn start_status(
         self: &Arc<Self>,
         device: Uuid,
         stamp: DeviceStamp,
-        caller: Uuid,
-        session: Uuid,
+        session: Option<(Uuid, Uuid)>,
         refresh: bool,
-    ) -> Option<LiveRead> {
-        let scope = Scope {
-            device,
-            caller,
-            session,
-        };
-        self.start_read(
-            device,
-            stamp,
-            ReadKind::Status,
-            None,
-            Some(FlightKey::Status(scope, refresh)),
-            None,
-        )
-        .ok()
-    }
-
-    pub fn start_policy(
-        self: &Arc<Self>,
-        device: Uuid,
-        stamp: DeviceStamp,
-        authority: FirewallReadAuthorization,
-    ) -> Option<LiveRead> {
-        self.start_read(device, stamp, ReadKind::Policy, None, None, Some(authority))
-            .ok()
-    }
-
-    pub fn start_cached_policy(
-        self: &Arc<Self>,
-        device: Uuid,
-        stamp: DeviceStamp,
-        caller: Uuid,
-        session: Uuid,
-        refresh: bool,
-        authority: FirewallReadAuthorization,
-    ) -> Option<LiveRead> {
-        self.start_read(
-            device,
-            stamp,
-            ReadKind::Policy,
-            None,
-            Some(FlightKey::Policy(
+    ) -> Result<LiveRead, ReadUnavailable> {
+        let flight = session.map(|(caller, session)| {
+            FlightKey::Status(
                 Scope {
                     device,
                     caller,
                     session,
                 },
                 refresh,
-            )),
+            )
+        });
+        self.start_read(device, stamp, ReadKind::Status, None, flight, None)
+            .map_err(ActivityReject::availability)
+    }
+
+    pub fn start_policy(
+        self: &Arc<Self>,
+        device: Uuid,
+        stamp: DeviceStamp,
+        session: Option<(Uuid, Uuid)>,
+        refresh: bool,
+        authority: FirewallReadAuthorization,
+    ) -> Result<LiveRead, ReadUnavailable> {
+        let flight = session.map(|(caller, session)| {
+            FlightKey::Policy(
+                Scope {
+                    device,
+                    caller,
+                    session,
+                },
+                refresh,
+            )
+        });
+        self.start_read(
+            device,
+            stamp,
+            ReadKind::Policy,
+            None,
+            flight,
             Some(authority),
         )
-        .ok()
+        .map_err(ActivityReject::availability)
     }
 
     pub fn has_activity_receipt(
@@ -768,35 +759,44 @@ impl FirewallReads {
         slots
             .pending
             .retain(|_, pending| !pending.is_status_or_policy() || now < pending.deadline);
-        if let Some(pending) = slots.pending.get_mut(&device) {
-            return flight_key
-                .and_then(|key| pending.join(self, key, stamp, authority, wall))
-                .ok_or(ActivityReject::Unavailable);
-        }
-        if slots.pending.len() >= MAX_PENDING {
-            return Err(ActivityReject::Unavailable);
-        }
         if let Some(request) = &activity_request
             && let Some(receipt) = request.receipt
             && !slots.has_receipt(request.scope(device), stamp, receipt, request.authority)
         {
             return Err(ActivityReject::Reset);
         }
-        let held = slots.held.get(&device).ok_or(ActivityReject::Unavailable)?;
+        if authority.is_some_and(|authority| {
+            !stamp.authorizes(authority) || !authority_current(authority, wall)
+        }) {
+            return Err(ReadUnavailable::Unavailable.into());
+        }
+        if let Some(pending) = slots.pending.get_mut(&device) {
+            return flight_key
+                .and_then(|key| pending.join(self, key, stamp, authority, wall))
+                .ok_or(ReadUnavailable::Unavailable.into());
+        }
+        if slots.pending.len() >= MAX_PENDING {
+            return Err(ReadUnavailable::Unavailable.into());
+        }
+        let held = slots
+            .held
+            .get(&device)
+            .ok_or(ReadUnavailable::NoLocalPoll)?;
         if held.stamp != stamp
-            || authority.is_some_and(|authority| {
-                !stamp.authorizes(authority)
-                    || !held.stamp.authorizes(authority)
-                    || !authority_current(authority, wall)
-            })
-            || !held.connection.live()
-            || !match kind {
-                ReadKind::Status => held.status != ReadSupport::None,
-                ReadKind::Policy => held.policy != ReadSupport::None,
-                ReadKind::Activity => held.activity != ReadSupport::None,
-            }
+            || authority.is_some_and(|authority| !held.stamp.authorizes(authority))
         {
-            return Err(ActivityReject::Unavailable);
+            return Err(ReadUnavailable::Unavailable.into());
+        }
+        if !held.connection.live() {
+            return Err(ReadUnavailable::NoLocalPoll.into());
+        }
+        let support = match kind {
+            ReadKind::Status => held.status,
+            ReadKind::Policy => held.policy,
+            ReadKind::Activity => held.activity,
+        };
+        if support == ReadSupport::None {
+            return Err(ReadUnavailable::UnsupportedAgent.into());
         }
         let connection = held.connection.clone();
         let repeat_activity = held.activity == ReadSupport::Conditional;
@@ -829,7 +829,7 @@ impl FirewallReads {
             )),
             _ => None,
         };
-        let nonce = random_secret().ok_or(ActivityReject::Unavailable)?;
+        let nonce = random_secret().ok_or(ReadUnavailable::Unavailable)?;
         let read = FirewallRead {
             nonce,
             budget_ms: FirewallRead::MAX_BUDGET_MS,
@@ -842,7 +842,7 @@ impl FirewallReads {
         let held = slots
             .held
             .remove(&device)
-            .ok_or(ActivityReject::Unavailable)?;
+            .ok_or(ReadUnavailable::Unavailable)?;
         let deadline = Instant::now() + MAX_WAIT;
         let deadline = activity
             .as_ref()
@@ -859,7 +859,7 @@ impl FirewallReads {
                 status_conditional: None,
                 policy_conditional: None,
             })
-            .map_err(|_| ActivityReject::Unavailable)?;
+            .map_err(|_| ReadUnavailable::Unavailable)?;
         slots.pending.insert(
             device,
             Pending {
@@ -1340,22 +1340,26 @@ mod tests {
             ReadSupport::None,
         );
         let _delegated = broker
-            .start_cached_policy(
+            .start_policy(
                 policy,
                 stamp,
-                Uuid::now_v7(),
-                Uuid::now_v7(),
+                Some((Uuid::now_v7(), Uuid::now_v7())),
                 false,
                 authority,
             )
             .unwrap();
         let _kept_hold = broker.hold(kept, connection.clone(), stamp);
         let _kept = broker
-            .start_session_status(kept, stamp, authority.owner, session, false)
+            .start_status(kept, stamp, Some((authority.owner, session)), false)
             .unwrap();
         let _lost_hold = broker.hold(logged_out, connection, stamp);
         let _lost = broker
-            .start_session_status(logged_out, stamp, authority.owner, Uuid::now_v7(), false)
+            .start_status(
+                logged_out,
+                stamp,
+                Some((authority.owner, Uuid::now_v7())),
+                false,
+            )
             .unwrap();
 
         broker.revoke_account(authority.owner, Some(session));
@@ -1363,6 +1367,31 @@ mod tests {
         assert!(!slots.pending.contains_key(&policy));
         assert!(slots.pending.contains_key(&kept));
         assert!(!slots.pending.contains_key(&logged_out));
+    }
+
+    #[test]
+    fn stale_held_grant_stamp_never_classifies_agent_support() {
+        let broker = Arc::new(FirewallReads::default());
+        let device = Uuid::now_v7();
+        let lifetime = Arc::new(());
+        let (stamp, authority) = DeviceStamp::test_authority();
+        let stale = DeviceStamp(stamp.0, stamp.1 - 1);
+        let _held = broker.hold_reads(
+            device,
+            ConnectionId::new(&lifetime),
+            stale,
+            ReadSupport::None,
+            ReadSupport::None,
+            ReadSupport::None,
+        );
+        assert!(matches!(
+            broker.start_policy(device, stamp, None, false, authority),
+            Err(ReadUnavailable::Unavailable)
+        ));
+        assert!(matches!(
+            broker.start_status(device, stamp, None, false),
+            Err(ReadUnavailable::UnsupportedAgent)
+        ));
     }
 
     #[tokio::test]
@@ -1387,7 +1416,9 @@ mod tests {
                 ReadSupport::Basic,
                 ReadSupport::None,
             );
-            let read = broker.start_policy(device, stamp, authority).unwrap();
+            let read = broker
+                .start_policy(device, stamp, None, false, authority)
+                .unwrap();
             let nonce = (&mut held.offer).await.unwrap().read.nonce;
             let browser = tokio::spawn(read.response(async || true));
             assert!(broker.approve_dispatch(device, &connection, nonce).await);
@@ -1443,15 +1474,15 @@ mod tests {
         let connection = ConnectionId::new(&lifetime);
         let (stamp, authority) = DeviceStamp::test_authority();
         let mut held = broker.hold(device, connection.clone(), stamp);
-        let start = || broker.start_session_status(device, stamp, caller, session, false);
+        let start = || broker.start_status(device, stamp, Some((caller, session)), false);
         let leader = start().unwrap();
         let follower = start().unwrap();
         assert_eq!(follower.deadline, leader.deadline);
-        assert!(broker.start(device, stamp).is_none());
+        assert!(broker.start_status(device, stamp, None, false).is_err());
         assert!(
             broker
-                .start_cached_policy(device, stamp, caller, session, false, authority)
-                .is_none()
+                .start_policy(device, stamp, Some((caller, session)), false, authority)
+                .is_err()
         );
 
         let nonce = (&mut held.offer).await.unwrap().read.nonce;
@@ -1478,7 +1509,7 @@ mod tests {
             .response(async || panic!("only the leader approves"))
             .await
             .unwrap();
-        assert!(start().is_none());
+        assert!(start().is_err());
         broker.sign_out_session(session);
         assert!(leader.into_fresh_result().is_none());
         assert!(follower.into_fresh_result().is_none());
@@ -1494,7 +1525,7 @@ mod tests {
         let changed = DeviceStamp(Some((KeyHash([1; 32]), 1, None)), 1);
         for (advertised, updated) in [(false, stamp), (true, changed)] {
             let mut held = broker.hold(device, connection.clone(), stamp);
-            let read = broker.start(device, stamp).unwrap();
+            let read = broker.start_status(device, stamp, None, false).unwrap();
             let nonce = (&mut held.offer).await.unwrap().read.nonce;
             let task = tokio::spawn(read.response(async || true));
             assert!(broker.approve_dispatch(device, &connection, nonce).await);
@@ -1540,35 +1571,58 @@ mod tests {
             ReadSupport::Basic,
             ReadSupport::None,
         );
-        let start = || broker.start_cached_policy(device, stamp, caller, session, false, authority);
+        let start =
+            || broker.start_policy(device, stamp, Some((caller, session)), false, authority);
 
         let leader = start().unwrap();
         let follower = start().unwrap();
-        assert!(broker.start_policy(device, stamp, authority).is_none());
-        assert!(broker.start(device, stamp).is_none());
         assert!(
             broker
-                .start_cached_policy(device, stamp, caller, session, true, authority)
-                .is_none()
+                .start_policy(device, stamp, None, false, authority)
+                .is_err()
+        );
+        assert!(broker.start_status(device, stamp, None, false).is_err());
+        assert!(
+            broker
+                .start_policy(device, stamp, Some((caller, session)), true, authority)
+                .is_err()
         );
         assert!(
             broker
-                .start_cached_policy(device, stamp, caller, Uuid::now_v7(), false, authority)
-                .is_none()
+                .start_policy(
+                    device,
+                    stamp,
+                    Some((caller, Uuid::now_v7())),
+                    false,
+                    authority
+                )
+                .is_err()
         );
         assert!(
             broker
-                .start_cached_policy(device, stamp, Uuid::now_v7(), session, false, authority)
-                .is_none()
+                .start_policy(
+                    device,
+                    stamp,
+                    Some((Uuid::now_v7(), session)),
+                    false,
+                    authority
+                )
+                .is_err()
         );
         let other_stamp = DeviceStamp(stamp.0, stamp.1 + 1);
         assert!(
             broker
-                .start_cached_policy(device, other_stamp, caller, session, false, authority)
-                .is_none()
+                .start_policy(
+                    device,
+                    other_stamp,
+                    Some((caller, session)),
+                    false,
+                    authority
+                )
+                .is_err()
         );
         let followers: Vec<_> = (2..MAX_FLIGHT_READERS).map(|_| start().unwrap()).collect();
-        assert!(start().is_none());
+        assert!(start().is_err());
         drop(followers);
 
         let nonce = (&mut held.offer).await.unwrap().read.nonce;
@@ -1594,7 +1648,7 @@ mod tests {
         };
         assert!(broker.complete_policy(device, &connection, stamp, reply.clone()));
         assert!(!broker.complete_policy(device, &connection, stamp, reply));
-        assert!(start().is_none());
+        assert!(start().is_err());
         let leader = leader.await.unwrap().unwrap();
         let follower = follower.await.unwrap().unwrap();
         assert_eq!(
@@ -1616,7 +1670,8 @@ mod tests {
         let (original, replacement) = (Arc::new(()), Arc::new(()));
         let connection = ConnectionId::new(&original);
         let (stamp, authority) = DeviceStamp::test_authority();
-        let start = || broker.start_cached_policy(device, stamp, caller, session, false, authority);
+        let start =
+            || broker.start_policy(device, stamp, Some((caller, session)), false, authority);
         let hold = || {
             broker.hold_reads(
                 device,
@@ -1675,7 +1730,8 @@ mod tests {
         let lifetime = Arc::new(());
         let connection = ConnectionId::new(&lifetime);
         let (stamp, authority) = DeviceStamp::test_authority();
-        let start = || broker.start_cached_policy(device, stamp, caller, session, false, authority);
+        let start =
+            || broker.start_policy(device, stamp, Some((caller, session)), false, authority);
         let mut held = broker.hold_reads(
             device,
             connection.clone(),
@@ -1722,12 +1778,20 @@ mod tests {
         let device = Uuid::now_v7();
         let (one, two) = (Arc::new(()), Arc::new(()));
         let (one_id, two_id) = (ConnectionId::new(&one), ConnectionId::new(&two));
-        assert!(broker.start(device, DeviceStamp::default()).is_none());
+        assert!(
+            broker
+                .start_status(device, DeviceStamp::default(), None, false)
+                .is_err()
+        );
         let mut held = broker.hold(device, one_id.clone(), DeviceStamp::default());
         let read = broker
-            .start(device, DeviceStamp::default())
+            .start_status(device, DeviceStamp::default(), None, false)
             .expect("held poll");
-        assert!(broker.start(device, DeviceStamp::default()).is_none());
+        assert!(
+            broker
+                .start_status(device, DeviceStamp::default(), None, false)
+                .is_err()
+        );
         let nonce = (&mut held.offer).await.expect("one offer").read.nonce;
         let result = FirewallStatusResult::Available(
             FirewallStatus::new(true, false, "epoch:status:1:false".into()).unwrap(),
@@ -1783,7 +1847,9 @@ mod tests {
         let id = ConnectionId::new(&connection);
         let device = Uuid::now_v7();
         let mut held = broker.hold(device, id.clone(), DeviceStamp::default());
-        let read = broker.start(device, DeviceStamp::default()).unwrap();
+        let read = broker
+            .start_status(device, DeviceStamp::default(), None, false)
+            .unwrap();
         let nonce = (&mut held.offer).await.unwrap().read.nonce;
         let result_task = tokio::spawn(read.response(async || true));
         assert!(broker.approve_dispatch(device, &id, nonce).await);
@@ -1813,12 +1879,16 @@ mod tests {
         let (one, two) = (Arc::new(()), Arc::new(()));
         let (one_id, two_id) = (ConnectionId::new(&one), ConnectionId::new(&two));
         drop(broker.hold(device, one_id.clone(), DeviceStamp::default()));
-        assert!(broker.start(device, DeviceStamp::default()).is_none());
+        assert!(
+            broker
+                .start_status(device, DeviceStamp::default(), None, false)
+                .is_err()
+        );
         let old = broker.hold(device, one_id.clone(), DeviceStamp::default());
         let mut current = broker.hold(device, two_id.clone(), DeviceStamp::default());
         drop(old);
         let read = broker
-            .start(device, DeviceStamp::default())
+            .start_status(device, DeviceStamp::default(), None, false)
             .expect("new hold survived");
         let nonce = (&mut current.offer).await.expect("offer").read.nonce;
         drop(current);
@@ -1830,7 +1900,11 @@ mod tests {
         };
         assert!(!broker.complete(device, &two_id, DeviceStamp::default(), reply));
         assert!(read.response(async || true).await.is_none());
-        assert!(broker.start(device, DeviceStamp::default()).is_none());
+        assert!(
+            broker
+                .start_status(device, DeviceStamp::default(), None, false)
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -1841,7 +1915,7 @@ mod tests {
         let connection = ConnectionId::new(&lifetime);
         let stamp = DeviceStamp::default();
         let mut held = broker.hold(device, connection.clone(), stamp);
-        let read = broker.start(device, stamp).unwrap();
+        let read = broker.start_status(device, stamp, None, false).unwrap();
         let nonce = (&mut held.offer).await.unwrap().read.nonce;
         let result = tokio::spawn(read.response(async || false));
         assert!(!broker.approve_dispatch(device, &connection, nonce).await);
@@ -1860,7 +1934,9 @@ mod tests {
         let (original, replacement) = (Arc::new(()), Arc::new(()));
         let id = ConnectionId::new(&original);
         let mut held = broker.hold(device, id.clone(), DeviceStamp::default());
-        let read = broker.start(device, DeviceStamp::default()).unwrap();
+        let read = broker
+            .start_status(device, DeviceStamp::default(), None, false)
+            .unwrap();
         let nonce = (&mut held.offer).await.unwrap().read.nonce;
         let result_task = tokio::spawn(read.response(async || true));
         assert!(broker.approve_dispatch(device, &id, nonce).await);

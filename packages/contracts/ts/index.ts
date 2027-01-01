@@ -298,6 +298,8 @@ export const firewallStatusSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("denied") }),
   z.object({ state: z.literal("incompatible") }),
   z.object({ state: z.literal("unavailable") }),
+  z.object({ state: z.literal("offline") }),
+  z.object({ state: z.literal("unsupportedAgent") }),
 ]) satisfies z.ZodType<FirewallStatusDto>;
 
 const firewallTargetSchema = z.object({
@@ -356,6 +358,8 @@ export const firewallPolicySchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("incompatible") }),
   z.object({ state: z.literal("oversized") }),
   z.object({ state: z.literal("unavailable") }),
+  z.object({ state: z.literal("offline") }),
+  z.object({ state: z.literal("unsupportedAgent") }),
 ]) satisfies z.ZodType<FirewallPolicyDto>;
 
 export const firewallGrantRevisionSchema = z.string().regex(/^[0-9]+$/);
@@ -364,6 +368,7 @@ export const firewallReadScopeSchema = z.strictObject({
   policy: z.boolean(),
   activity: z.boolean(),
   destinations: z.boolean(),
+  management: z.boolean().default(false),
 }) satisfies z.ZodType<FirewallReadScopeDto>;
 
 export const firewallReadGrantSchema = z.object({

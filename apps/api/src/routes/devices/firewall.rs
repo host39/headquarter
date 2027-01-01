@@ -21,7 +21,9 @@ use headquarter_protocol::firewall_policy::{
 };
 
 use crate::config::AppState;
-use crate::helpers::firewall_reads::{ActivityReject, ActivityRequest, DeviceStamp};
+use crate::helpers::firewall_reads::{
+    ActivityReject, ActivityRequest, DeviceStamp, ReadUnavailable,
+};
 use crate::routes::devices::parse;
 
 #[derive(serde::Deserialize, utoipa::IntoParams)]
@@ -75,34 +77,48 @@ pub(super) async fn policy(
             ));
         }
         let device = state.devices.get(&caller, id).await?;
-        Ok(granted_device(&device, authority))
+        Ok((
+            granted_device(&device, authority),
+            state.telemetry.online(&device),
+        ))
     };
-    let status = if let Some((stamp, authority)) = authorize().await?
-        && let Some(read) = match (binding, caller.id()) {
-            (Some((_, session)), Some(account)) => state.polls.firewall.start_cached_policy(
-                id,
-                stamp,
-                account,
-                session,
-                query.refresh,
-                authority,
-            ),
-            _ => state.polls.firewall.start_policy(id, stamp, authority),
-        } {
-        let delivery = read
-            .response(async || matches!(authorize().await, Ok(Some(current)) if current == (stamp, authority)))
-            .await;
-        if authorize().await? == Some((stamp, authority)) {
-            delivery
-                .and_then(|delivery| delivery.into_policy_result(authority))
-                .unwrap_or(FirewallPolicyResult::Unavailable)
-        } else {
-            FirewallPolicyResult::Unavailable
+    let (granted, online) = authorize().await?;
+    let data = if let Some((stamp, authority)) = granted {
+        let session =
+            binding.and_then(|(_, session)| caller.id().map(|account| (account, session)));
+        match state
+            .polls
+            .firewall
+            .start_policy(id, stamp, session, query.refresh, authority)
+        {
+            Ok(read) => {
+                let delivery = read
+                    .response(async || matches!(authorize().await, Ok((Some(current), _)) if current == (stamp, authority)))
+                    .await;
+                if authorize().await?.0 == Some((stamp, authority)) {
+                    delivery
+                        .and_then(|delivery| delivery.into_policy_result(authority))
+                        .map_or(FirewallPolicyDto::Unavailable, firewall_policy_dto)
+                } else {
+                    FirewallPolicyDto::Unavailable
+                }
+            }
+            Err(ReadUnavailable::UnsupportedAgent) => FirewallPolicyDto::UnsupportedAgent,
+            Err(ReadUnavailable::NoLocalPoll) if !online => FirewallPolicyDto::Offline,
+            Err(_) => FirewallPolicyDto::Unavailable,
         }
     } else {
-        FirewallPolicyResult::Unavailable
+        FirewallPolicyDto::Unavailable
     };
-    let data = match status {
+    Ok((
+        [(CACHE_CONTROL, "no-store")],
+        Json(DetailsResponse { data }),
+    )
+        .into_response())
+}
+
+fn firewall_policy_dto(result: FirewallPolicyResult) -> FirewallPolicyDto {
+    match result {
         FirewallPolicyResult::Available(value) => FirewallPolicyDto::Available(snapshot(value)),
         FirewallPolicyResult::Changed => FirewallPolicyDto::Changed,
         FirewallPolicyResult::Stopped => FirewallPolicyDto::Stopped,
@@ -112,12 +128,7 @@ pub(super) async fn policy(
         FirewallPolicyResult::Unavailable | FirewallPolicyResult::Unchanged => {
             FirewallPolicyDto::Unavailable
         }
-    };
-    Ok((
-        [(CACHE_CONTROL, "no-store")],
-        Json(DetailsResponse { data }),
-    )
-        .into_response())
+    }
 }
 
 fn granted_device(
@@ -243,7 +254,27 @@ struct ActivityResponse {
     receipt: Option<headquarter_protocol::Secret>,
     /// A page, incremental changes, closure, or a status such as cursor_reset or unavailable.
     #[schema(value_type = Object)]
-    result: headquarter_protocol::firewall_activity::FirewallActivityResult,
+    result: ActivityResult,
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum ActivityResult {
+    Live(FirewallActivityResult),
+    Availability(ActivityAvailability),
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum ActivityAvailability {
+    Offline,
+    UnsupportedAgent,
+}
+
+impl From<FirewallActivityResult> for ActivityResult {
+    fn from(result: FirewallActivityResult) -> Self {
+        Self::Live(result)
+    }
 }
 
 #[utoipa::path(
@@ -286,7 +317,10 @@ pub(super) async fn activity(
             .authorize_firewall_read(&caller, id, FirewallReadKind::Activity)
             .await?;
         let device = state.devices.get(&caller, id).await?;
-        Ok(granted_device(&device, authority))
+        Ok((
+            granted_device(&device, authority),
+            state.telemetry.online(&device),
+        ))
     };
     if matches!(input.query, ActivityQuery::Start { .. }) == input.receipt.is_some() {
         return Err(DomainError::validation(
@@ -294,8 +328,14 @@ pub(super) async fn activity(
         )
         .into());
     }
-    let Some((stamp, authority)) = authorize().await? else {
-        return Ok(activity_response(None, FirewallActivityResult::Unavailable));
+    let (granted, online) = authorize().await?;
+    let Some((stamp, authority)) = granted else {
+        let result = if input.receipt.is_some() {
+            FirewallActivityResult::CursorReset
+        } else {
+            FirewallActivityResult::Unavailable
+        };
+        return Ok(activity_response(None, result));
     };
     if matches!(
         &input.query,
@@ -340,14 +380,23 @@ pub(super) async fn activity(
                 FirewallActivityResult::Unavailable,
             ));
         }
-        Err(ActivityReject::Unavailable) => {
-            return Ok(activity_response(None, FirewallActivityResult::Unavailable));
+        Err(ActivityReject::Read(error)) => {
+            let result = match error {
+                ReadUnavailable::UnsupportedAgent => {
+                    ActivityResult::Availability(ActivityAvailability::UnsupportedAgent)
+                }
+                ReadUnavailable::NoLocalPoll if !online => {
+                    ActivityResult::Availability(ActivityAvailability::Offline)
+                }
+                _ => FirewallActivityResult::Unavailable.into(),
+            };
+            return Ok(activity_response(None, result));
         }
     };
     let delivery = read
-        .response(async || matches!(authorize().await, Ok(Some(current)) if current == (stamp, authority)))
+        .response(async || matches!(authorize().await, Ok((Some(current), _)) if current == (stamp, authority)))
         .await;
-    let unchanged = authorize().await? == Some((stamp, authority));
+    let unchanged = authorize().await?.0 == Some((stamp, authority));
     if unchanged
         && let Some(delivery) =
             delivery.and_then(|delivery| delivery.into_activity_result(authority))
@@ -378,12 +427,15 @@ fn destinations_denied() -> DomainError {
 
 fn activity_response(
     receipt: Option<headquarter_protocol::Secret>,
-    result: FirewallActivityResult,
+    result: impl Into<ActivityResult>,
 ) -> Response {
     (
         [(CACHE_CONTROL, "no-store")],
         Json(DetailsResponse {
-            data: ActivityResponse { receipt, result },
+            data: ActivityResponse {
+                receipt,
+                result: result.into(),
+            },
         }),
     )
         .into_response()

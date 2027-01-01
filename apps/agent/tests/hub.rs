@@ -373,8 +373,12 @@ fn reads_local_firewall_status_on_the_held_poll_connection() {
     let mut read = None;
     eventually("a live firewall poll", || {
         let device = hub.device(enrolled.device);
-        read = DeviceStamp::eligible(&device)
-            .and_then(|stamp| hub.polls.firewall.start(enrolled.device, stamp));
+        read = DeviceStamp::eligible(&device).and_then(|stamp| {
+            hub.polls
+                .firewall
+                .start_status(enrolled.device, stamp, None, false)
+                .ok()
+        });
         read.is_some()
     });
     let delivered = hub.block_on(read.expect("started read").response(async || true));
@@ -466,7 +470,12 @@ fn reads_local_firewall_policy_with_its_own_opt_in() {
         let Some(stamp) = DeviceStamp::eligible(&device) else {
             return false;
         };
-        assert!(hub.polls.firewall.start(enrolled.device, stamp).is_none());
+        assert!(
+            hub.polls
+                .firewall
+                .start_status(enrolled.device, stamp, None, false)
+                .is_err()
+        );
         let authority = hub
             .block_on(hub.devices.authorize_firewall_read(
                 &hub.admin,
@@ -477,7 +486,8 @@ fn reads_local_firewall_policy_with_its_own_opt_in() {
         read = hub
             .polls
             .firewall
-            .start_policy(enrolled.device, stamp, authority)
+            .start_policy(enrolled.device, stamp, None, false, authority)
+            .ok()
             .map(|read| (read, authority));
         read.is_some()
     });
@@ -557,7 +567,8 @@ fn keeps_same_named_firewall_workloads_on_their_own_device_connections() {
             read = hub
                 .polls
                 .firewall
-                .start_cached_policy(device, stamp, caller, session, false, authority)
+                .start_policy(device, stamp, Some((caller, session)), false, authority)
+                .ok()
                 .map(|read| (read, authority));
             read.is_some()
         });

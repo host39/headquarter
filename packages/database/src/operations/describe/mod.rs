@@ -25,7 +25,7 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
     },
     TableDoc {
         name: "firewall_read_grants",
-        summary: "Per-device read consent and expiry for named firewall administrators",
+        summary: "Per-device firewall consent and expiry for named administrators",
         omitted_columns: &[],
     },
     TableDoc {

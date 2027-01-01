@@ -1494,6 +1494,7 @@ mod tests {
                 policy: true,
                 activity: true,
                 destinations: true,
+                management: false,
             },
             expires_at: None,
         };
@@ -1615,8 +1616,9 @@ mod tests {
             grantee,
             scope: FirewallReadScope {
                 policy: false,
-                activity: true,
-                destinations: true,
+                activity: false,
+                destinations: false,
+                management: true,
             },
             expires_at: None,
         };
@@ -1637,6 +1639,7 @@ mod tests {
             .firewall_read_grants(&owner, device.id)
             .await?;
         assert!(remaining.revision > second);
+        assert_eq!(remaining.entries[0].scope, grant(other).scope);
         assert_eq!(
             remaining
                 .entries

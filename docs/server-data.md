@@ -48,19 +48,55 @@ Everything is readable for the hub. The hub's own private key is a file (`DEVICE
 
 An administrator can request the firewall switch, current enforcement state and status revision from a connected Linux agent that opts in. A device owner who is also an administrator can read its opted-in policy and Activity. An active device owner can also grant either read to a named administrator. Delegated reads require an interactive sign-in. Policy includes saved and effective rule modes, coverage and workload names, with destination details omitted. The hub checks the current session, device and authorization revision before dispatch and again before delivery. Palladium independently authorizes the agent's operating-system user for each read.
 
-An interactive owner can list grants at `GET /api/v1/devices/{deviceId}/firewall/grants`. Use `PUT .../firewall/grants/{accountId}` to set the policy, Activity and destination scopes and an optional RFC 3339 expiry. Send the list’s decimal `revision` string with the edit. The response returns the new revision. Use `DELETE .../firewall/grants/{accountId}?revision={revision}` to revoke. An out-of-date revision returns `FIREWALL_GRANTS_CHANGED` and requires a fresh list. Editing grants discards affected policy and Activity state. Grant changes are audited as authorization metadata.
+An interactive owner can list grants at `GET /api/v1/devices/{deviceId}/firewall/grants`. Use `PUT .../firewall/grants/{accountId}` to set the policy, Activity, destination and management scopes and an optional RFC 3339 expiry. Management consent defaults to off and confers no read access. Live management operations are tracked in [#209](https://github.com/host39/headquarter/issues/209). Send the list’s decimal `revision` string with the edit. The response returns the new revision. Use `DELETE .../firewall/grants/{accountId}?revision={revision}` to revoke. An out-of-date revision returns `FIREWALL_GRANTS_CHANGED` and requires a fresh list. Editing grants discards affected policy and Activity state. Grant changes are audited as authorization metadata.
 
 The read uses a held long poll and returns on the same mutual TLS connection. The hub keeps the outstanding request in process memory until it completes, expires or is canceled. If the held poll is on another hub process, the request is unavailable. The read bypasses telemetry, command records, logs and backups. The response uses `Cache-Control: no-store`.
 
 For interactive sessions, the hub may keep bounded Policy and Status snapshots in process memory. Reuse requires the same enrolled live connection and a fresh Palladium proof of the daemon, applicable read permission, grant generation, cache settings and category revisions. Policy also checks the rules and inventory revisions. A Status hit checks the local `status.read` permission, the advertised status operation and the unchanged status revision. Cache hits preserve the original expiry. Use `?refresh=true` on either read endpoint to request a full read without offering an existing stamp. The hub drops entries after logout, device disconnect or invalidation. Both categories share an 8 MiB hub budget and respect smaller Palladium budgets and each category’s TTL or disablement.
 
-Concurrent requests for the same device from one authorized interactive session can share a live Status or Policy read when they use the same refresh option. The hub checks access again before delivering each response. Activity reads advance a live cursor on the device.
+Concurrent requests for the same device from one authorized interactive session can share a live Status or Policy read when they use the same refresh option. A second administrator's request is independent and can return `unavailable` while the device is busy. The hub checks access again before delivering each response. Activity reads advance a live cursor on the device.
 
 For an open Activity view whose first page contained the complete result, send its latest receipt with `repeat_first` to request that page again. Palladium must confirm the same scoped cursor, journal generation, sequence and cache policy, with an empty change batch after retention expiry is applied. A successful repeat keeps the original expiry and returns a fresh receipt. A local cache miss before dispatch returns `unavailable` with the current receipt, which the client can use to continue or close the view. A probe that finds a changed cursor returns `cursor_reset` so the client can start a fresh view. Activity shares the same volatile cache budget and uses its own TTL within the view’s lifetime.
 
 An authorized administrator can open a retained Activity view through `POST /api/v1/devices/{deviceId}/firewall/activity` while the opted-in Linux agent is connected. `start` sends the filter, limit and projection in the request body. Choose `redacted` to leave destination addresses and names out. `with_destinations` requires the agent's separate Palladium `destinations.read` grant. A delegated reader also needs the owner’s destination consent. On each successful page or change batch the response supplies the next one-use receipt. Send it in the request body with `older_page`, `incremental` or `close`. Read older pages before requesting changes.
 
-The Activity view is bound to the browser sign-in, device, grant revision and exact enrolled connection. Its receipts expire within 45 seconds. The hub discards affected receipts and pending reads on sign-out, session revocation, device lifecycle changes or disconnect. Revoking other sessions preserves the current session’s view. Password changes and account access resets through the API discard views and policy state for the affected reader and for views they authorized as a device owner. When a request is unavailable before dispatch, retry with the same receipt. A new connection, a changed grant, a stale receipt or an ambiguous delivery requires a fresh view. The agent keeps Palladium cursors in memory and closes its short-lived session when the view ends. The hub retains only receipt and position metadata between requests. Activity records stay on the device until requested, then pass through the live connection with `Cache-Control: no-store`; the hub does not log or persist the records.
+The Activity view is bound to the browser sign-in, device, grant revision and exact enrolled connection. Its receipts expire within 45 seconds. The hub discards affected receipts and pending reads on sign-out, session revocation, device lifecycle changes or disconnect. Revoking other sessions preserves the current session’s view. Password changes and account access resets through the API discard views and policy state for the affected reader and for views they authorized as a device owner. If `unavailable` includes the same receipt, retry with it. A new connection, a changed grant, a stale receipt or an ambiguous delivery requires a fresh view. The agent keeps Palladium cursors in memory and closes its short-lived session when the view ends. The hub holds receipt and position metadata in memory and may cache a complete first page under the conditions above. Activity responses carry `Cache-Control: no-store`. The hub discards the cached page when the view ends and keeps Activity payloads out of persistent stores and logs.
+
+### Agent requirements
+
+The x86-64 and ARM64 Linux packages build the `palladium` feature. A custom build needs the same feature and must enroll as a Linux device. The device must be active on a held poll. Configure absolute Unix socket paths individually for the reads you need.
+
+| Read | Agent configuration key | Palladium local API requirement |
+| --- | --- | --- |
+| Status | `palladium_socket` | `status.read`. Conditional caching also needs v2 capabilities. |
+| Policy | `palladium_policy_socket` | v2 scoped session with `policy.read`, plus rules and workload projections. |
+| Activity | `palladium_activity_socket` | v2 scoped session with `activity.read`. Changes and first-page replay also require advertised `activity_changes`. |
+
+For Policy and Activity, use a Palladium build with the scoped read session API, as in the pinned [Palladium socket fixtures](../apps/agent/fixtures/palladium/README.md). Local access goes through the agent’s operating-system identity and works with Palladium HTTP disabled. The hub dispatches each operation only when the agent advertises that capability.
+
+The agent protocol tests include [Status](../packages/protocol/tests/status_cache.rs), [Policy](../packages/protocol/tests/policy_cache.rs) and [Activity](../packages/protocol/tests/firewall_activity.rs) JSON fixtures. The agent sends its reply on the same enrolled connection with the nonce from the hub’s offer.
+
+An expired device heartbeat without a live local poll returns `offline`. A matching live poll that advertises no support for the requested read returns `unsupportedAgent` for Status and Policy or `unsupported_agent` for Activity. A busy agent or a recent heartbeat without a local poll returns `unavailable`. The local daemon can separately return `stopped`, `denied` or `incompatible`. An invalidated Activity receipt returns `cursor_reset`.
+
+### Hub request examples
+
+`POST /api/v1/devices/{deviceId}/firewall/status?refresh=true` and `POST /api/v1/devices/{deviceId}/firewall/policy?refresh=true` request full reads. The response wraps the state and, when available, the `status` or `policy` payload in `data`. An available Status response looks like this.
+
+```json
+{"data":{"state":"available","status":{"on":true,"enforcing":true,"statusRevision":"fixture:status:1"}}}
+```
+
+Send this JSON to `POST /api/v1/devices/{deviceId}/firewall/activity` to open a redacted view. The response has `data.result.state` set to `page`, page data in `data.result.activity`, and the next receipt in `data.receipt`.
+
+```json
+{"query":{"op":"start","filter":{"kind":"blocked"},"projection":"redacted","limit":25}}
+```
+
+For a continuation, replace the example receipt below with the latest receipt returned by the hub.
+
+```json
+{"receipt":"AAAAAAAAAAAAAAAAAAAAAA","query":{"op":"incremental","limit":25}}
+```
 
 ## Where End-to-End Encryption Does Not Apply
 
