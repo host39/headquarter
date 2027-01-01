@@ -6,7 +6,8 @@ use axum::http::header::CACHE_CONTROL;
 use axum::response::{IntoResponse, Response};
 use headquarter_contracts::{
     DetailsResponse, ErrorResponse, FirewallPolicyCoverageDto, FirewallPolicyCoverageReasonDto,
-    FirewallPolicyDto, FirewallPolicyModeDto, FirewallPolicyRevisionsDto, FirewallPolicyRuleDto,
+    FirewallPolicyDto, FirewallPolicyModeDto, FirewallPolicyNetworksDto,
+    FirewallPolicyRevisionsDto, FirewallPolicyRuleDestinationsDto, FirewallPolicyRuleDto,
     FirewallPolicyRuntimeDto, FirewallPolicySnapshotDto, FirewallPolicyTargetDto,
     FirewallPolicyTargetKindDto, FirewallPolicyWorkloadDto,
 };
@@ -34,11 +35,21 @@ pub(super) struct ReadRefresh {
     pub(super) refresh: bool,
 }
 
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(super) struct ReadPolicy {
+    #[serde(default)]
+    refresh: bool,
+    /// Include destination fields with an interactive session and Policy destination consent.
+    #[serde(default, rename = "withDestinations")]
+    with_destinations: bool,
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/devices/{deviceId}/firewall/policy",
     tag = "devices",
-    params(("deviceId" = String, Path, description = "Device id"), ReadRefresh),
+    params(("deviceId" = String, Path, description = "Device id"), ReadPolicy),
     responses(
         (status = OK, description = "One live policy snapshot or unavailability", body = DetailsResponse<FirewallPolicyDto>),
         (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
@@ -51,7 +62,7 @@ pub(super) async fn policy(
     Identity(caller): Identity,
     session: Session,
     PathParams(device_id): PathParams<String>,
-    QueryParams(query): QueryParams<ReadRefresh>,
+    QueryParams(query): QueryParams<ReadPolicy>,
 ) -> Result<Response, HttpError> {
     let id = parse(&device_id)?;
     let binding = session
@@ -71,6 +82,11 @@ pub(super) async fn policy(
             .devices
             .authorize_firewall_read(&caller, id, FirewallReadKind::Policy)
             .await?;
+        if query.with_destinations && (binding.is_none() || !authority.destinations) {
+            return Err(DomainError::forbidden(
+                "Policy destinations require an interactive session and Policy destination access.",
+            ));
+        }
         if binding.is_none() && caller.id() != Some(authority.owner) {
             return Err(DomainError::forbidden(
                 "Delegated firewall policy reads require an interactive session.",
@@ -86,11 +102,14 @@ pub(super) async fn policy(
     let data = if let Some((stamp, authority)) = granted {
         let session =
             binding.and_then(|(_, session)| caller.id().map(|account| (account, session)));
-        match state
-            .polls
-            .firewall
-            .start_policy(id, stamp, session, query.refresh, authority)
-        {
+        match state.polls.firewall.start_policy(
+            id,
+            stamp,
+            session,
+            query.refresh,
+            authority,
+            query.with_destinations,
+        ) {
             Ok(read) => {
                 let delivery = read
                     .response(async || matches!(authorize().await, Ok((Some(current), _)) if current == (stamp, authority)))
@@ -209,6 +228,7 @@ fn snapshot(value: PolicySnapshot) -> FirewallPolicySnapshotDto {
         },
         policy_version: value.policy_version,
         saved_policy_version: value.saved_policy_version,
+        with_destinations: value.with_destinations,
         rules: value
             .rules
             .into_iter()
@@ -218,6 +238,19 @@ fn snapshot(value: PolicySnapshot) -> FirewallPolicySnapshotDto {
                 effective_mode: row.effective_mode.map(mode),
                 coverage: coverage(row.coverage),
                 pending: row.pending,
+                destinations: row
+                    .destinations
+                    .map(|fields| FirewallPolicyRuleDestinationsDto {
+                        saved_sites: fields.saved_sites,
+                        effective_sites: fields.effective_sites,
+                        saved_networks: fields.saved_networks.map(|networks| {
+                            FirewallPolicyNetworksDto {
+                                wifi: networks.wifi,
+                                mobile: networks.mobile,
+                            }
+                        }),
+                        saved_skip_exit: fields.saved_skip_exit,
+                    }),
             })
             .collect(),
         workloads: value

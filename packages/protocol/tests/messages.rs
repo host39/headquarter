@@ -152,6 +152,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
             firewall_policy: false,
             #[cfg(feature = "firewall-policy-cache")]
             firewall_policy_conditional: false,
+            #[cfg(feature = "firewall-policy-cache")]
+            firewall_policy_destinations: false,
             #[cfg(feature = "firewall-activity")]
             firewall_activity: false,
             #[cfg(feature = "firewall-activity")]
@@ -171,6 +173,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         firewall_policy: false,
         #[cfg(feature = "firewall-policy-cache")]
         firewall_policy_conditional: false,
+        #[cfg(feature = "firewall-policy-cache")]
+        firewall_policy_destinations: false,
         #[cfg(feature = "firewall-activity")]
         firewall_activity: false,
         #[cfg(feature = "firewall-activity")]
@@ -186,6 +190,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         firewall_policy: true,
         #[cfg(feature = "firewall-policy-cache")]
         firewall_policy_conditional: false,
+        #[cfg(feature = "firewall-policy-cache")]
+        firewall_policy_destinations: false,
         #[cfg(feature = "firewall-activity")]
         firewall_activity: false,
         #[cfg(feature = "firewall-activity")]
@@ -276,6 +282,8 @@ fn activity_poll_extensions_require_explicit_opt_in() {
         firewall_policy: false,
         #[cfg(feature = "firewall-policy-cache")]
         firewall_policy_conditional: false,
+        #[cfg(feature = "firewall-policy-cache")]
+        firewall_policy_destinations: false,
         firewall_activity: true,
         #[cfg(feature = "firewall-activity")]
         firewall_activity_repeat: false,

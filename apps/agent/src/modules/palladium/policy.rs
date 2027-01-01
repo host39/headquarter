@@ -1,10 +1,12 @@
-//! One short, locally scoped policy snapshot. Destination details are outside this contract.
+//! One short policy snapshot under the exact grants of the requested projection.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use headquarter_protocol::firewall_policy::{
-    PolicyCacheSettings, PolicyCacheStamp, PolicyConditional,
+    PolicyCacheSettings, PolicyCacheStamp, PolicyConditional, PolicyNetworks,
+    PolicyRuleDestinations,
 };
 pub use headquarter_protocol::firewall_policy::{
     PolicyCoverage, PolicyCoverageReason, PolicyMode, PolicyRevisions, PolicyRule, PolicyRuntime,
@@ -19,6 +21,15 @@ use crate::modules::palladium::{
 };
 
 const POLICY_READ: &str = "policy.read";
+const DESTINATIONS_READ: &str = "destinations.read";
+
+fn grants(with_destinations: bool) -> &'static [&'static str] {
+    if with_destinations {
+        &[POLICY_READ, DESTINATIONS_READ]
+    } else {
+        &[POLICY_READ]
+    }
+}
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PolicySnapshotError {
@@ -40,6 +51,66 @@ struct Rules {
 struct Workloads {
     revisions: PolicyRevisions,
     workloads: Vec<PolicyWorkload>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmedExport {
+    version: u8,
+    policy: ExportPolicy,
+    containers: Vec<ExportContainer>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportPolicy {
+    #[serde(default = "legacy_policy_version")]
+    version: u8,
+    apps: Vec<ExportApp>,
+}
+
+fn legacy_policy_version() -> u8 {
+    // Palladium omits the policy version for the legacy semantics inside a v2 backup.
+    1
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportApp {
+    app: String,
+    mode: PolicyMode,
+    #[serde(default)]
+    sites: Vec<String>,
+    networks: Option<PolicyNetworks>,
+    #[serde(default)]
+    skip_exit: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportContainer {
+    id: String,
+    rule: ExportContainerRule,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportContainerRule {
+    mode: PolicyMode,
+    #[serde(default)]
+    sites: Vec<String>,
+}
+
+struct SavedRule {
+    mode: PolicyMode,
+    sites: Vec<String>,
+    networks: Option<PolicyNetworks>,
+    skip_exit: Option<bool>,
+}
+
+struct RuleSites {
+    saved: Option<Vec<String>>,
+    effective: Option<Vec<String>>,
 }
 
 #[derive(PartialEq, Eq, Deserialize)]
@@ -81,7 +152,7 @@ pub fn read_policy_snapshot(
     path: &Path,
     deadline: Instant,
 ) -> Result<PolicySnapshot, PolicySnapshotError> {
-    with_policy_session(path, deadline, snapshot)
+    with_policy_session(path, false, deadline, snapshot)
 }
 
 pub(crate) fn read_conditional_policy(
@@ -89,11 +160,14 @@ pub(crate) fn read_conditional_policy(
     condition: &PolicyConditional,
     deadline: Instant,
 ) -> Result<ConditionalSnapshot, PolicySnapshotError> {
-    with_policy_session(path, deadline, |read| conditional_snapshot(read, condition))
+    with_policy_session(path, condition.with_destinations, deadline, |read| {
+        conditional_snapshot(read, condition)
+    })
 }
 
 fn with_policy_session<T>(
     path: &Path,
+    with_destinations: bool,
     deadline: Instant,
     run: impl FnOnce(&mut ScopedRead<'_>) -> Result<T, PolicySnapshotError>,
 ) -> Result<T, PolicySnapshotError> {
@@ -102,7 +176,7 @@ fn with_policy_session<T>(
     let close_budget =
         (deadline.saturating_duration_since(now) / 4).min(Duration::from_millis(250));
     let read_deadline = deadline - close_budget;
-    let token = open_scoped_session(path, &[POLICY_READ], read_deadline)?;
+    let token = open_scoped_session(path, grants(with_destinations), read_deadline)?;
     let result = run(&mut |query| read_query(path, query, Some(&token), read_deadline));
     let closed = close_session(path, &token, deadline);
     let value = result?;
@@ -115,22 +189,23 @@ fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, ReadError> 
 }
 
 fn snapshot(read: &mut ScopedRead<'_>) -> Result<PolicySnapshot, PolicySnapshotError> {
-    let before = capabilities(read(ReadQuery::Capabilities)?)?;
-    read_snapshot(read, &before.scope).map(|(snapshot, _)| snapshot)
+    let before = capabilities(read(ReadQuery::Capabilities)?, false)?;
+    read_snapshot(read, &before.scope, false).map(|(snapshot, _)| snapshot)
 }
 
 fn conditional_snapshot(
     mut read: impl FnMut(ReadQuery<'static>) -> Result<Value, ReadError>,
     condition: &PolicyConditional,
 ) -> Result<ConditionalSnapshot, PolicySnapshotError> {
-    let before = capabilities(read(ReadQuery::Capabilities)?)?;
+    let with_destinations = condition.with_destinations;
+    let before = capabilities(read(ReadQuery::Capabilities)?, with_destinations)?;
     let stamp = match before.stamp() {
         Some(stamp) if condition.known.as_ref() == Some(&stamp) => {
             return Ok(ConditionalSnapshot::Unchanged(stamp));
         }
         stamp => stamp,
     };
-    let (snapshot, after) = read_snapshot(read, &before.scope)?;
+    let (snapshot, after) = read_snapshot(read, &before.scope, with_destinations)?;
     let proof = stamp.filter(|stamp| after.stamp().as_ref() == Some(stamp));
     Ok(ConditionalSnapshot::Full(snapshot, proof))
 }
@@ -138,17 +213,9 @@ fn conditional_snapshot(
 fn read_snapshot(
     mut read: impl FnMut(ReadQuery<'static>) -> Result<Value, ReadError>,
     before: &Capabilities,
+    with_destinations: bool,
 ) -> Result<(PolicySnapshot, CapabilityReply), PolicySnapshotError> {
-    let mut rules = read(ReadQuery::Rules)?;
-    for row in rules["rules"]
-        .as_array_mut()
-        .ok_or(ReadError::Incompatible)?
-    {
-        let row = row.as_object_mut().ok_or(ReadError::Incompatible)?;
-        row.remove("sites");
-        row.remove("effective_sites");
-    }
-    let rules: Rules = decode(nest_revisions(rules))?;
+    let (mut rules, observed_sites) = read_rules(read(ReadQuery::Rules)?, with_destinations)?;
     let mut workload_reply = read(ReadQuery::Workloads)?;
     let workload_rows = workload_reply["workloads"]
         .as_array_mut()
@@ -165,14 +232,21 @@ fn read_snapshot(
         }
     }
     let workloads: Workloads = decode(nest_revisions(workload_reply))?;
-    let after = capabilities(read(ReadQuery::Capabilities)?)?;
+    let export: Option<ConfirmedExport> = with_destinations
+        .then(|| decode(read(ReadQuery::PolicyExport)?))
+        .transpose()?;
+    let after = capabilities(read(ReadQuery::Capabilities)?, with_destinations)?;
     if *before != after.scope
         || before.revisions != rules.revisions
         || before.revisions != workloads.revisions
     {
         return Err(PolicySnapshotError::Changed);
     }
+    if let Some(export) = export {
+        attach_destinations(&mut rules, observed_sites, export)?;
+    }
     let snapshot = PolicySnapshot {
+        with_destinations,
         revisions: before.revisions.clone(),
         policy_version: rules.policy_version,
         saved_policy_version: rules.saved_policy_version,
@@ -190,6 +264,120 @@ fn read_snapshot(
     Ok((snapshot, after))
 }
 
+fn read_rules(
+    mut value: Value,
+    with_destinations: bool,
+) -> Result<(Rules, Vec<RuleSites>), ReadError> {
+    let mut observed_sites = Vec::new();
+    for row in value["rules"]
+        .as_array_mut()
+        .ok_or(ReadError::Incompatible)?
+    {
+        let row = row.as_object_mut().ok_or(ReadError::Incompatible)?;
+        let saved = row.remove("sites");
+        let effective = row.remove("effective_sites");
+        // This is Headquarter's wire field. Only a verified export can populate it.
+        row.remove("destinations");
+        if with_destinations {
+            observed_sites.push(RuleSites {
+                saved: saved.map(decode).transpose()?,
+                effective: effective.map(decode).transpose()?,
+            });
+        }
+    }
+    Ok((decode(nest_revisions(value))?, observed_sites))
+}
+
+fn attach_destinations(
+    rules: &mut Rules,
+    observed_sites: Vec<RuleSites>,
+    export: ConfirmedExport,
+) -> Result<(), PolicySnapshotError> {
+    if export.version != 2 {
+        return Err(ReadError::Incompatible.into());
+    }
+    let saved_count = rules
+        .rules
+        .iter()
+        .filter(|row| row.saved_mode.is_some())
+        .count();
+    if export.policy.version != rules.saved_policy_version
+        || export.policy.apps.len() + export.containers.len() != saved_count
+    {
+        return Err(PolicySnapshotError::Changed);
+    }
+    let mut saved = export.saved_rules()?;
+    for (row, observed) in rules.rules.iter_mut().zip(observed_sites) {
+        let exported = saved.remove(&row.target);
+        if exported.as_ref().map(|rule| rule.mode) != row.saved_mode {
+            return Err(PolicySnapshotError::Changed);
+        }
+        let application = row.target.kind == PolicyTargetKind::Application;
+        let saved_sites = exported.as_ref().map(|rule| rule.sites.as_slice());
+        if (application
+            && (observed.saved.as_deref() != saved_sites
+                || observed.effective.is_some() != row.effective_mode.is_some()))
+            || (!application && (observed.saved.is_some() || observed.effective.is_some()))
+        {
+            return Err(PolicySnapshotError::Changed);
+        }
+        let (saved_sites, saved_networks, saved_skip_exit) = exported
+            .map_or((None, None, None), |rule| {
+                (Some(rule.sites), rule.networks, rule.skip_exit)
+            });
+        row.destinations = Some(PolicyRuleDestinations {
+            saved_sites,
+            effective_sites: observed.effective,
+            saved_networks,
+            saved_skip_exit,
+        });
+    }
+    if !saved.is_empty() {
+        return Err(PolicySnapshotError::Changed);
+    }
+    Ok(())
+}
+
+impl ConfirmedExport {
+    fn saved_rules(self) -> Result<BTreeMap<PolicyTarget, SavedRule>, ReadError> {
+        let apps = self.policy.apps.into_iter().map(|app| {
+            (
+                PolicyTarget {
+                    kind: PolicyTargetKind::Application,
+                    id: app.app,
+                },
+                SavedRule {
+                    mode: app.mode,
+                    sites: app.sites,
+                    networks: app.networks,
+                    skip_exit: Some(app.skip_exit),
+                },
+            )
+        });
+        let containers = self.containers.into_iter().map(|container| {
+            (
+                PolicyTarget {
+                    kind: PolicyTargetKind::Container,
+                    id: container.id,
+                },
+                SavedRule {
+                    mode: container.rule.mode,
+                    sites: container.rule.sites,
+                    networks: None,
+                    skip_exit: None,
+                },
+            )
+        });
+        let mut saved = BTreeMap::new();
+        for (target, rule) in apps.chain(containers) {
+            if saved.insert(target, rule).is_some() {
+                return Err(ReadError::Incompatible);
+            }
+        }
+        Ok(saved)
+    }
+}
+
 fn nest_revisions(mut value: Value) -> Value {
     if let Some(map) = value.as_object_mut() {
         let revisions: serde_json::Map<_, _> =
@@ -202,14 +390,19 @@ fn nest_revisions(mut value: Value) -> Value {
     value
 }
 
-fn capabilities(mut value: Value) -> Result<CapabilityReply, ReadError> {
+fn capabilities(mut value: Value, with_destinations: bool) -> Result<CapabilityReply, ReadError> {
     let cache = value
         .as_object_mut()
         .and_then(|object| object.remove("cache"))
         .and_then(|cache| decode(cache).ok());
     let scope: Capabilities = decode(value)?;
     let revisions = &scope.revisions;
-    if scope.permissions != [POLICY_READ]
+    let required = grants(with_destinations);
+    if scope.permissions.len() != required.len()
+        || !required
+            .iter()
+            .all(|grant| scope.permissions.iter().any(|actual| actual == grant))
+        || (with_destinations && !scope.operations.iter().any(|op| op == "export"))
         || !["rules", "workloads"]
             .iter()
             .all(|op| scope.operations.iter().any(|item| item == op))
@@ -370,6 +563,197 @@ mod tests {
         assert_eq!(snapshot.rules[1].effective_mode, None);
     }
 
+    #[test]
+    fn redacted_policy_never_relays_daemon_supplied_destinations() {
+        let mut replies = example(true);
+        let row = &mut replies[1]["rules"][0];
+        row["sites"] = json!(["private-daemon.test"]);
+        row["effective_sites"] = json!({"unexpected":"private-daemon.test"});
+        row["destinations"] =
+            json!({"saved_sites":["private-daemon.test"], "saved_skip_exit":true});
+        let snapshot = project(replies).unwrap();
+        assert!(!snapshot.with_destinations);
+        assert!(snapshot.rules.iter().all(|row| row.destinations.is_none()));
+        assert!(
+            !serde_json::to_string(&snapshot)
+                .unwrap()
+                .contains("private-daemon")
+        );
+    }
+
+    fn full_example() -> [Value; 5] {
+        let [mut capabilities, mut rules, workloads, _] = cache_enabled();
+        capabilities["permissions"] = json!(["destinations.read", "policy.read"]);
+        capabilities["operations"] = json!(["capabilities", "rules", "workloads", "export"]);
+        rules["rules"][0]["effective_sites"] = json!(["staged.test"]);
+        rules["rules"].as_array_mut().unwrap().extend([
+            json!({"target":{"kind":"application","id":"example-container"},"saved_mode":"allow",
+                "effective_mode":null,"coverage":"inactive","pending":false,"sites":[]}),
+            json!({"target":{"kind":"application","id":"limited-app"},"saved_mode":"limit",
+                "effective_mode":"limit","coverage":"active","pending":false,
+                "sites":["saved.test"],"effective_sites":["saved.test"]}),
+            json!({"target":{"kind":"container","id":"staged-container"},"saved_mode":null,
+                "effective_mode":null,"coverage":"offline","pending":true}),
+        ]);
+        let export = json!({
+            "version":2,
+            "policy":{"apps":[
+                {"app":"example-container","mode":"allow"},
+                {"app":"limited-app","mode":"limit","sites":["saved.test"],
+                    "networks":{"wifi":true,"mobile":false},"skip_exit":true}
+            ]},
+            "containers":[{"id":"example-container","rule":{"mode":"allow","sites":[]}}]
+        });
+        [capabilities.clone(), rules, workloads, export, capabilities]
+    }
+
+    fn full_query(known: Option<PolicyCacheStamp>) -> PolicyConditional {
+        PolicyConditional {
+            known,
+            with_destinations: true,
+        }
+    }
+
+    fn scoped_reply(op: &str, result: Value) -> (Value, Vec<u8>) {
+        wire(
+            json!({"version":2,"op":op,"session":"policy-full-fixture"}),
+            json!({"ok":true,"result":result}),
+        )
+    }
+
+    fn full_exchanges(reads: Vec<(Value, Vec<u8>)>) -> Vec<(Value, Vec<u8>)> {
+        let mut exchanges = vec![wire(
+            json!({"version":2,"op":"open_scoped_session","grants":["policy.read","destinations.read"]}),
+            json!({"ok":true,"result":{"session":"policy-full-fixture"}}),
+        )];
+        exchanges.extend(reads);
+        exchanges.push(scoped_reply("close_session", json!({"closed":true})));
+        exchanges
+    }
+
+    #[test]
+    fn full_policy_joins_the_confirmed_export_and_preserves_absent_or_empty_sites() {
+        let replies = full_example();
+        let stamp = capabilities(replies[0].clone(), true)
+            .unwrap()
+            .stamp()
+            .unwrap();
+        let reads = [
+            "capabilities",
+            "rules",
+            "workloads",
+            "export",
+            "capabilities",
+        ]
+        .into_iter()
+        .zip(replies)
+        .map(|(op, result)| scoped_reply(op, result))
+        .collect();
+        with_exchanges(full_exchanges(reads), |path| {
+            let result =
+                read_conditional_policy(path, &full_query(None), Instant::now() + MAX_WAIT)
+                    .unwrap();
+            let ConditionalSnapshot::Full(snapshot, proof) = result else {
+                panic!("expected full current Policy");
+            };
+            assert_eq!(proof, Some(stamp));
+            assert!(snapshot.with_destinations);
+            let projected = serde_json::to_value(snapshot).unwrap();
+            let rows = projected["rules"].as_array().unwrap();
+            assert_eq!(
+                rows[0]["destinations"],
+                json!({"effective_sites":["staged.test"]})
+            );
+            assert_eq!(rows[1]["destinations"], json!({"saved_sites":[]}));
+            assert_eq!(
+                rows[2]["destinations"],
+                json!({"saved_sites":[],"saved_skip_exit":false})
+            );
+            assert_eq!(
+                rows[3]["destinations"],
+                json!({"saved_sites":["saved.test"],"effective_sites":["saved.test"],
+                    "saved_networks":{"wifi":true,"mobile":false},"saved_skip_exit":true})
+            );
+            assert_eq!(rows[4]["destinations"], json!({}));
+        });
+    }
+
+    #[test]
+    fn full_policy_requires_a_matching_export_inside_the_revision_bracket() {
+        let mismatches: [fn(&mut [Value; 5]); 6] = [
+            |replies| replies[3]["policy"]["version"] = json!(2),
+            |replies| replies[3]["policy"]["apps"][0]["mode"] = json!("block"),
+            |replies| replies[3]["policy"]["apps"][1]["sites"] = json!(["changed.test"]),
+            |replies| replies[3]["containers"][0]["id"] = json!("other"),
+            |replies| {
+                replies[1]["rules"][2]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("sites");
+            },
+            |replies| replies[4]["revisions"]["rules_revision"] = json!("device:rules:2"),
+        ];
+        for mutate in mismatches {
+            let mut replies = full_example();
+            mutate(&mut replies);
+            let mut replies = replies.into_iter();
+            let err = conditional_snapshot(
+                |_| Ok(replies.next().expect("full Policy reply")),
+                &full_query(None),
+            )
+            .err();
+            assert_eq!(err, Some(PolicySnapshotError::Changed));
+        }
+    }
+
+    #[test]
+    fn full_policy_cache_requires_the_same_scope_and_does_not_read_export_on_a_hit() {
+        let [capability, ..] = full_example();
+        let stamp = capabilities(capability.clone(), true)
+            .unwrap()
+            .stamp()
+            .unwrap();
+        let condition = full_query(Some(stamp.clone()));
+        let same = full_exchanges(vec![scoped_reply("capabilities", capability.clone())]);
+        with_exchanges(same, |path| {
+            let result =
+                read_conditional_policy(path, &condition, Instant::now() + MAX_WAIT).unwrap();
+            assert!(matches!(result, ConditionalSnapshot::Unchanged(proof) if proof == stamp));
+        });
+        let mut narrowed = capability.clone();
+        narrowed["permissions"] = json!(["policy.read"]);
+        let mut broader = capability.clone();
+        broader["permissions"] = json!(["policy.read", "destinations.read", "policy.manage"]);
+        let mut no_export = capability;
+        no_export["operations"] = json!(["rules", "workloads"]);
+        for denied in [narrowed, broader, no_export] {
+            let exchanges = full_exchanges(vec![scoped_reply("capabilities", denied)]);
+            with_exchanges(exchanges, |path| {
+                let result = read_conditional_policy(path, &condition, Instant::now() + MAX_WAIT);
+                assert_eq!(result.err(), Some(ReadError::PermissionDenied.into()));
+            });
+        }
+    }
+
+    #[test]
+    fn a_denied_export_closes_the_full_scope_without_downgrading() {
+        let [capabilities, rules, workloads, _, _] = full_example();
+        let reads = vec![
+            scoped_reply("capabilities", capabilities),
+            scoped_reply("rules", rules),
+            scoped_reply("workloads", workloads),
+            wire(
+                json!({"version":2,"op":"export","session":"policy-full-fixture"}),
+                json!({"ok":false,"error":{"code":"permission_denied"}}),
+            ),
+        ];
+        with_exchanges(full_exchanges(reads), |path| {
+            let result =
+                read_conditional_policy(path, &full_query(None), Instant::now() + MAX_WAIT);
+            assert_eq!(result.err(), Some(ReadError::PermissionDenied.into()));
+        });
+    }
+
     fn cache_enabled() -> [Value; 4] {
         let mut replies = example(true);
         let settings = json!({
@@ -388,7 +772,10 @@ mod tests {
         let mut replies = replies.into_iter();
         conditional_snapshot(
             |_| Ok(replies.next().expect("read fixture")),
-            &PolicyConditional { known },
+            &PolicyConditional {
+                known,
+                with_destinations: false,
+            },
         )
     }
 
@@ -412,9 +799,13 @@ mod tests {
     #[test]
     fn matching_policy_stamp_requires_a_fresh_scoped_capability_read_and_close() {
         let [capability, ..] = cache_enabled();
-        let expected = capabilities(capability.clone()).unwrap().stamp().unwrap();
+        let expected = capabilities(capability.clone(), false)
+            .unwrap()
+            .stamp()
+            .unwrap();
         let condition = PolicyConditional {
             known: Some(expected.clone()),
+            with_destinations: false,
         };
         let exchanges =
             conditional_exchanges(&capability, json!({"ok":true,"result":{"closed":true}}));
@@ -440,7 +831,10 @@ mod tests {
     #[test]
     fn policy_stamp_mismatches_and_forced_reads_fetch_coherent_full_data() {
         let replies = cache_enabled();
-        let fresh = capabilities(replies[0].clone()).unwrap().stamp().unwrap();
+        let fresh = capabilities(replies[0].clone(), false)
+            .unwrap()
+            .stamp()
+            .unwrap();
         let mutations: [fn(&mut PolicyCacheStamp); 8] = [
             |stamp| stamp.device.push_str(":other"),
             |stamp| stamp.grant_generation.push_str(":new"),
@@ -468,7 +862,7 @@ mod tests {
 
     #[test]
     fn a_disabled_unstable_or_unsafe_cache_cannot_attest_to_policy_reuse() {
-        let fresh = capabilities(cache_enabled()[0].clone())
+        let fresh = capabilities(cache_enabled()[0].clone(), false)
             .unwrap()
             .stamp()
             .unwrap();

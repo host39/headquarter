@@ -89,7 +89,10 @@ fn conditional_offer_and_proof_extend_the_existing_policy_bytes_only_when_reques
         json!({"nonce":NONCE,"budget_ms":2000})
     );
     assert!(wire.get("firewall_policy_conditional").is_none());
-    let query = PolicyConditional { known: None };
+    let query = PolicyConditional {
+        known: None,
+        with_destinations: false,
+    };
     let offered = serde_json::to_value(LivePollAnswer {
         firewall_policy_conditional: Some(query),
         ..basic
@@ -112,11 +115,15 @@ fn unchanged_proof_must_match_the_known_cache_and_protocol_version() {
     let stamp = stamp();
     let mut known = PolicyConditional {
         known: Some(stamp.clone()),
+        with_destinations: false,
     };
     let mut reuse = reply(FirewallPolicyResult::Unchanged, Some(stamp.clone()));
     assert!(reuse.validate_cache_proof(Some(&known)));
     assert!(!reuse.validate_cache_proof(None));
-    assert!(!reuse.validate_cache_proof(Some(&PolicyConditional { known: None })));
+    assert!(!reuse.validate_cache_proof(Some(&PolicyConditional {
+        known: None,
+        with_destinations: false
+    })));
     assert!(!reply(FirewallPolicyResult::Unchanged, None).validate_cache_proof(Some(&known)));
     known.known.as_mut().unwrap().cache.max_memory_mb -= 1;
     assert!(!reuse.validate_cache_proof(Some(&known)));
@@ -126,13 +133,40 @@ fn unchanged_proof_must_match_the_known_cache_and_protocol_version() {
 }
 
 #[test]
+fn destination_reply_requires_the_requested_projection_and_coherent_sites() {
+    let mut snapshot = json!({
+        "revisions":stamp().revisions, "policy_version":2, "saved_policy_version":2,
+        "with_destinations":true, "workloads":[],
+        "rules":[{"target":{"kind":"application","id":"/opt/web"},"saved_mode":"limit",
+            "effective_mode":"allow","coverage":"active","pending":true,
+            "destinations":{"saved_sites":["saved.test"],"effective_sites":[],"saved_skip_exit":false}}]
+    });
+    let full: PolicySnapshot = serde_json::from_value(snapshot.clone()).unwrap();
+    assert!(full.validate().is_ok());
+    let result = reply(FirewallPolicyResult::Available(full), None);
+    assert!(!result.validate_cache_proof(None));
+    assert!(result.validate_cache_proof(Some(&PolicyConditional {
+        known: None,
+        with_destinations: true,
+    })));
+
+    snapshot["rules"][0]["destinations"]["effective_sites"] = json!(["unexpected.test"]);
+    let invalid: PolicySnapshot = serde_json::from_value(snapshot).unwrap();
+    assert!(invalid.validate().is_err());
+}
+
+#[test]
 fn a_full_reply_can_carry_only_a_coherent_usable_proof() {
     let stamp = stamp();
-    let condition = PolicyConditional { known: None };
+    let condition = PolicyConditional {
+        known: None,
+        with_destinations: false,
+    };
     let snapshot = PolicySnapshot {
         revisions: stamp.revisions.clone(),
         policy_version: 2,
         saved_policy_version: 2,
+        with_destinations: false,
         rules: vec![],
         workloads: vec![],
     };

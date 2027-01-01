@@ -238,6 +238,7 @@ async fn poll(
         firewall_status_conditional,
         firewall_policy,
         firewall_policy_conditional,
+        firewall_policy_destinations,
         firewall_activity,
         firewall_activity_repeat,
     }): JsonBody<LivePoll>,
@@ -260,7 +261,11 @@ async fn poll(
         .polls
         .firewall
         .observe_activity(device.id, &peer.connection, activity, stamp);
-    let policy = ReadSupport::from_poll(firewall_policy, firewall_policy_conditional);
+    let policy = if firewall_policy && firewall_policy_conditional && firewall_policy_destinations {
+        ReadSupport::FullPolicy
+    } else {
+        ReadSupport::from_poll(firewall_policy, firewall_policy_conditional)
+    };
     state
         .polls
         .firewall
@@ -1068,6 +1073,7 @@ mod tests {
             mut agent: Agent,
             token: &str,
             refresh: bool,
+            with_destinations: bool,
         ) -> (
             Agent,
             Value,
@@ -1080,7 +1086,7 @@ mod tests {
                     .post(
                         paths::POLL,
                         &json!({"settings":settings,
-                            "firewall_policy":policy,"firewall_policy_conditional":policy,
+                            "firewall_policy":policy,"firewall_policy_conditional":policy,"firewall_policy_destinations":policy,
                             "firewall_status":!policy,"firewall_status_conditional":!policy,"sent":2}),
                     )
                     .await;
@@ -1094,7 +1100,14 @@ mod tests {
             .await
             .unwrap();
             let mut request = self.browser_request(token);
-            if refresh {
+            if policy {
+                *request.uri_mut() = format!(
+                    "{}?refresh={refresh}&withDestinations={with_destinations}",
+                    request.uri()
+                )
+                .parse()
+                .unwrap();
+            } else if refresh {
                 *request.uri_mut() = format!("{}?refresh=true", request.uri()).parse().unwrap();
             }
             let result = tokio::spawn(crate::helpers::testing::send(self.app.clone(), request));
@@ -1576,6 +1589,7 @@ mod tests {
                             policy: true,
                             activity,
                             destinations,
+                            policy_destinations: false,
                             management: false,
                         },
                         expires_at: None,
@@ -1741,7 +1755,7 @@ mod tests {
             );
         };
         let (mut agent, initial, result) = test
-            .conditional_request(agent, &test.admin.token, false)
+            .conditional_request(agent, &test.admin.token, false, false)
             .await;
         assert_eq!(initial["firewall_policy_conditional"], json!({}));
         let mut full = test.reply(initial["firewall_policy"]["nonce"].clone());
@@ -1754,7 +1768,7 @@ mod tests {
         assert!(initial.body["data"].get("proof").is_none());
 
         let (mut agent, hit, result) = test
-            .conditional_request(agent, &test.admin.token, false)
+            .conditional_request(agent, &test.admin.token, false, false)
             .await;
         assert_eq!(hit["firewall_policy_conditional"]["known"], proof["stamp"]);
         respond(
@@ -1766,11 +1780,62 @@ mod tests {
         assert_eq!(result.await.unwrap().body, initial.body);
 
         let (mut agent, forced, result) = test
-            .conditional_request(agent, &test.admin.token, true)
+            .conditional_request(agent, &test.admin.token, true, false)
             .await;
         assert_eq!(forced["firewall_policy_conditional"], json!({}));
         full["nonce"] = forced["firewall_policy"]["nonce"].clone();
         respond(&mut agent, full.clone()).await;
+        assert_eq!(result.await.unwrap().body, initial.body);
+
+        let (mut agent, sensitive, result) = test
+            .conditional_request(agent, &test.admin.token, false, true)
+            .await;
+        assert_eq!(
+            sensitive["firewall_policy_conditional"],
+            json!({"with_destinations":true})
+        );
+        let mut destinations = full.clone();
+        destinations["nonce"] = sensitive["firewall_policy"]["nonce"].clone();
+        destinations["result"]["snapshot"]["with_destinations"] = json!(true);
+        destinations["result"]["snapshot"]["rules"][0]["destinations"] = json!({"saved_sites":[]});
+        respond(&mut agent, destinations).await;
+        let sensitive = result.await.unwrap().body;
+        assert_eq!(sensitive["data"]["policy"]["withDestinations"], true);
+        assert_eq!(
+            sensitive["data"]["policy"]["rules"][0]["destinations"]["savedSites"],
+            json!([])
+        );
+
+        let (mut agent, hit, result) = test
+            .conditional_request(agent, &test.admin.token, false, true)
+            .await;
+        assert_eq!(
+            hit["firewall_policy_conditional"]["with_destinations"],
+            true
+        );
+        assert_eq!(hit["firewall_policy_conditional"]["known"], proof["stamp"]);
+        respond(
+            &mut agent,
+            json!({"nonce":hit["firewall_policy"]["nonce"], "sent":5,
+            "result":{"state":"unchanged"},"proof":proof}),
+        )
+        .await;
+        assert_eq!(result.await.unwrap().body, sensitive);
+
+        let (mut agent, redacted, result) = test
+            .conditional_request(agent, &test.admin.token, false, false)
+            .await;
+        assert!(
+            redacted["firewall_policy_conditional"]
+                .get("with_destinations")
+                .is_none()
+        );
+        respond(
+            &mut agent,
+            json!({"nonce":redacted["firewall_policy"]["nonce"], "sent":6,
+            "result":{"state":"unchanged"},"proof":proof}),
+        )
+        .await;
         assert_eq!(result.await.unwrap().body, initial.body);
         drop(agent);
 
@@ -1778,7 +1843,7 @@ mod tests {
             .await
             .unwrap();
         let (mut agent, reconnected, result) = test
-            .conditional_request(other, &test.admin.token, false)
+            .conditional_request(other, &test.admin.token, false, false)
             .await;
         assert_eq!(reconnected["firewall_policy_conditional"], json!({}));
         full["nonce"] = reconnected["firewall_policy"]["nonce"].clone();
@@ -1796,7 +1861,8 @@ mod tests {
             "cache":{"enabled":true,"generation":"cache:1","status_ttl_seconds":30,
                 "rules_ttl_seconds":0,"activity_ttl_seconds":0,"max_memory_mb":1}
         });
-        let (mut agent, initial, result) = test.conditional_request(agent, token, false).await;
+        let (mut agent, initial, result) =
+            test.conditional_request(agent, token, false, false).await;
         assert_eq!(initial["firewall_status_conditional"], json!({}));
         let mut full = test.reply(initial["firewall_status"]["nonce"].clone());
         full["cache_proof"] = proof.clone();
@@ -1809,7 +1875,7 @@ mod tests {
         assert_eq!(initial.headers[CACHE_CONTROL], "no-store");
         assert!(initial.body["data"].get("cache_proof").is_none());
 
-        let (mut agent, hit, result) = test.conditional_request(agent, token, false).await;
+        let (mut agent, hit, result) = test.conditional_request(agent, token, false, false).await;
         assert_eq!(hit["firewall_status_conditional"]["known"], proof);
         let unchanged = json!({
             "nonce":hit["firewall_status"]["nonce"],"sent":3,
@@ -1821,8 +1887,9 @@ mod tests {
         );
         assert_eq!(result.await.unwrap().body, initial.body);
 
-        let (mut agent, different, result) =
-            test.conditional_request(agent, &other.token, false).await;
+        let (mut agent, different, result) = test
+            .conditional_request(agent, &other.token, false, false)
+            .await;
         assert_eq!(different["firewall_status_conditional"], json!({}));
         full["nonce"] = different["firewall_status"]["nonce"].clone();
         assert_eq!(
@@ -1831,7 +1898,7 @@ mod tests {
         );
         assert_eq!(result.await.unwrap().body, initial.body);
 
-        let (mut agent, forced, result) = test.conditional_request(agent, token, true).await;
+        let (mut agent, forced, result) = test.conditional_request(agent, token, true, false).await;
         assert_eq!(forced["firewall_status_conditional"], json!({}));
         let plain = test.reply(forced["firewall_status"]["nonce"].clone());
         assert_eq!(
@@ -1840,7 +1907,8 @@ mod tests {
         );
         assert_eq!(result.await.unwrap().body, initial.body);
 
-        let (mut agent, disabled, result) = test.conditional_request(agent, token, false).await;
+        let (mut agent, disabled, result) =
+            test.conditional_request(agent, token, false, false).await;
         assert_eq!(disabled["firewall_status_conditional"], json!({}));
         let plain = test.reply(disabled["firewall_status"]["nonce"].clone());
         assert_eq!(

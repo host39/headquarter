@@ -402,16 +402,26 @@ fn policy_daemon(
     target_id: &str,
     saved_mode: headquarter_protocol::firewall_policy::PolicyMode,
     effective_mode: Option<headquarter_protocol::firewall_policy::PolicyMode>,
+    with_destinations: bool,
 ) -> thread::JoinHandle<()> {
     use serde_json::json;
 
-    let capabilities = json!({
+    let mut capabilities = json!({
         "version":2,"device":format!("daemon:{target_id}"),"grant_generation":"grant:1",
         "permissions":["policy.read"],"operations":["capabilities","rules","workloads"],
         "revisions":{"rules_revision":"rules:1","status_revision":"status:1"},
         "cache":{"enabled":false,"status_ttl_seconds":0,"rules_ttl_seconds":0,
             "activity_ttl_seconds":0,"max_memory_mb":0,"generation":"cache:1"}
     });
+    let mut grants = json!(["policy.read"]);
+    if with_destinations {
+        grants = json!(["policy.read", "destinations.read"]);
+        capabilities["permissions"] = grants.clone();
+        capabilities["operations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("export"));
+    }
     let request = |op| json!({"version":2,"op":op,"session":"policy-test"});
     let target = json!({"kind":"application","id":target_id});
     let coverage = if effective_mode.is_some() {
@@ -419,30 +429,38 @@ fn policy_daemon(
     } else {
         "inactive"
     };
-    fake_firewall(
-        socket,
-        vec![
-            (
-                json!({"version":2,"op":"open_scoped_session","grants":["policy.read"]}),
-                json!({"session":"policy-test"}),
-            ),
-            (request("capabilities"), capabilities.clone()),
-            (
-                request("rules"),
-                json!({"rules_revision":"rules:1","status_revision":"status:1",
+    let mut replies = vec![
+        (
+            json!({"version":2,"op":"open_scoped_session","grants":grants}),
+            json!({"session":"policy-test"}),
+        ),
+        (request("capabilities"), capabilities.clone()),
+        (
+            request("rules"),
+            json!({"rules_revision":"rules:1","status_revision":"status:1",
             "policy_version":1,"saved_policy_version":1,"inventory_revision":null,
             "rules":[{"target":target,"saved_mode":saved_mode,"effective_mode":effective_mode,
                 "coverage":coverage,"pending":false,"sites":["local-only.test"]}]}),
-            ),
-            (
-                request("workloads"),
-                json!({"rules_revision":"rules:1","status_revision":"status:1",
+        ),
+        (
+            request("workloads"),
+            json!({"rules_revision":"rules:1","status_revision":"status:1",
             "workloads":[{"target":target,"display_name":"Mail worker"}]}),
-            ),
-            (request("capabilities"), capabilities),
-            (request("close_session"), json!({"closed":true})),
-        ],
-    )
+        ),
+    ];
+    if with_destinations {
+        replies[2].1["rules"][0]["effective_sites"] = json!(["local-only.test"]);
+        replies.push((
+            request("export"),
+            json!({"version":2,"containers":[],
+            "policy":{"apps":[{"app":target_id,"mode":saved_mode,"sites":["local-only.test"]}]}}),
+        ));
+    }
+    replies.extend([
+        (request("capabilities"), capabilities),
+        (request("close_session"), json!({"closed":true})),
+    ]);
+    fake_firewall(socket, replies)
 }
 
 #[cfg(all(feature = "palladium", target_os = "linux"))]
@@ -456,7 +474,7 @@ fn reads_local_firewall_policy_with_its_own_opt_in() {
     fs::create_dir_all(&directory).expect("directory");
     let hub = Hub::start(&directory);
     let socket = directory.join("firewall.sock");
-    let daemon = policy_daemon(&socket, "mail-worker", PolicyMode::Block, None);
+    let daemon = policy_daemon(&socket, "mail-worker", PolicyMode::Block, None, false);
     let config = write_config(json!({
         "hub":hub.address.to_string(),"state":directory.join("state"),"palladium_policy_socket":socket
     }));
@@ -486,7 +504,7 @@ fn reads_local_firewall_policy_with_its_own_opt_in() {
         read = hub
             .polls
             .firewall
-            .start_policy(enrolled.device, stamp, None, false, authority)
+            .start_policy(enrolled.device, stamp, None, false, authority, false)
             .ok()
             .map(|read| (read, authority));
         read.is_some()
@@ -525,14 +543,20 @@ fn keeps_same_named_firewall_workloads_on_their_own_device_connections() {
         "fixture-policy-mail-worker-first",
         "fixture-policy-mail-worker-second",
     ];
-    let modes = [PolicyMode::Block, PolicyMode::Allow];
+    let modes = [PolicyMode::Limit, PolicyMode::Allow];
     let hosts = ["first", "second"].map(|host| directory.join(host));
     let start_host = |index: usize| {
         let host = &hosts[index];
         let spool = host.join("spool");
         fs::create_dir_all(&spool).expect("private test spool");
         let socket = host.join("firewall.sock");
-        let daemon = policy_daemon(&socket, targets[index], modes[index], Some(modes[index]));
+        let daemon = policy_daemon(
+            &socket,
+            targets[index],
+            modes[index],
+            Some(modes[index]),
+            index == 0,
+        );
         let config = write_config(json!({
             "hub":hub.address.to_string(),"state":host.join("state"),"spool":spool,
             "palladium_policy_socket":socket
@@ -567,7 +591,14 @@ fn keeps_same_named_firewall_workloads_on_their_own_device_connections() {
             read = hub
                 .polls
                 .firewall
-                .start_policy(device, stamp, Some((caller, session)), false, authority)
+                .start_policy(
+                    device,
+                    stamp,
+                    Some((caller, session)),
+                    false,
+                    authority,
+                    device == first,
+                )
                 .ok()
                 .map(|read| (read, authority));
             read.is_some()
@@ -610,10 +641,21 @@ fn keeps_same_named_firewall_workloads_on_their_own_device_connections() {
         assert_eq!(rule.target, workload.target);
         assert_eq!(rule.saved_mode, Some(modes[index]));
         assert_eq!(rule.effective_mode, Some(modes[index]));
+        assert_eq!(snapshot.with_destinations, index == 0);
+        if index == 0 {
+            let destinations = rule.destinations.as_ref().expect("confirmed destinations");
+            assert_eq!(
+                destinations.saved_sites.as_deref().unwrap(),
+                ["local-only.test"]
+            );
+            assert_eq!(destinations.effective_sites, destinations.saved_sites);
+        } else {
+            assert!(rule.destinations.is_none());
+        }
     }
     for host in hosts {
         for path in [host.join("state"), host.join("spool")] {
-            assert_no_policy_markers(&path, &targets);
+            assert_no_policy_markers(&path, &[targets[0], targets[1], "local-only.test"]);
         }
     }
     drop(hub);

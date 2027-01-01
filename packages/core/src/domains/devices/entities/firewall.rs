@@ -15,6 +15,8 @@ pub struct FirewallReadScope {
     pub activity: bool,
     /// Owner consent for Activity destinations. The local firewall must independently authorize it.
     pub destinations: bool,
+    /// Owner consent for Policy destinations. The local firewall must independently authorize it.
+    pub policy_destinations: bool,
     /// Independent owner consent for management. Read authorization uses only the read scopes.
     pub management: bool,
 }
@@ -55,6 +57,7 @@ pub struct FirewallReadAuthorization {
     pub owner: Uuid,
     pub device_revision: i32,
     pub revision: i64,
+    /// Owner consent for destinations in the authorized read kind.
     pub destinations: bool,
     pub expires_at: Option<Timestamp>,
 }

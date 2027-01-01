@@ -5,17 +5,19 @@ ALTER TABLE devices
     CHECK (firewall_grant_revision >= 0);
 
 CREATE TABLE firewall_read_grants (
-  issued_at          timestamptz NOT NULL,
-  expires_at         timestamptz,
-  device_id          uuid        NOT NULL REFERENCES devices (id) ON DELETE CASCADE,
-  grantee_id         uuid        NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
-  policy_read        boolean     NOT NULL,
-  activity_read      boolean     NOT NULL,
-  destinations       boolean     NOT NULL,
-  management_consent boolean     NOT NULL DEFAULT false,
+  issued_at           timestamptz NOT NULL,
+  expires_at          timestamptz,
+  device_id           uuid        NOT NULL REFERENCES devices (id) ON DELETE CASCADE,
+  grantee_id          uuid        NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  policy_read         boolean     NOT NULL,
+  activity_read       boolean     NOT NULL,
+  destinations        boolean     NOT NULL,
+  policy_destinations boolean     NOT NULL DEFAULT false,
+  management_consent  boolean     NOT NULL DEFAULT false,
   PRIMARY KEY (device_id, grantee_id),
   CHECK (policy_read OR activity_read OR management_consent),
   CHECK (NOT destinations OR activity_read),
+  CHECK (NOT policy_destinations OR policy_read),
   CHECK (expires_at IS NULL OR expires_at > issued_at)
 );
 

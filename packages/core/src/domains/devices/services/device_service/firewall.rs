@@ -60,6 +60,12 @@ impl DeviceService {
                     .with_field("destinations"),
             );
         }
+        if scope.policy_destinations && !scope.policy {
+            return Err(DomainError::validation(
+                "Policy destination consent requires Policy access.",
+            )
+            .with_field("policyDestinations"));
+        }
         if expires_at.is_some_and(|expiry| expiry <= issued_at) {
             return Err(
                 DomainError::validation("The expiration must be in the future.")
@@ -101,6 +107,7 @@ impl DeviceService {
                 "policy": scope.policy,
                 "activity": scope.activity,
                 "destinations": scope.destinations,
+                "policyDestinations": scope.policy_destinations,
                 "management": scope.management,
                 "expiresAt": expires_at.map(rfc3339),
             }),
@@ -172,7 +179,7 @@ impl DeviceService {
             .ok_or_else(read_denied)?;
         let revision = state.grants.revision;
         let (destinations, expires_at) = if owner == reader {
-            (kind == FirewallReadKind::Activity, None)
+            (true, None)
         } else {
             let now = self.clock.now();
             let grant = state
@@ -188,10 +195,11 @@ impl DeviceService {
                         && reader_account.admits(grant.issued_at)
                 })
                 .ok_or_else(read_denied)?;
-            (
-                kind == FirewallReadKind::Activity && grant.scope.destinations,
-                grant.expires_at,
-            )
+            let destinations = match kind {
+                FirewallReadKind::Policy => grant.scope.policy_destinations,
+                FirewallReadKind::Activity => grant.scope.destinations,
+            };
+            (destinations, grant.expires_at)
         };
         Ok(FirewallReadAuthorization {
             owner,
@@ -322,6 +330,7 @@ mod tests {
                     policy,
                     activity,
                     destinations,
+                    policy_destinations: false,
                     management: false,
                 },
                 expires_at: None,
@@ -401,6 +410,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn policy_destination_consent_is_revisioned_and_independent_of_activity() {
+        let setup = Setup::new();
+        let mut input = setup.input(false, true, false);
+        input.scope.policy_destinations = true;
+        assert!(setup.set(0, input).await.is_err());
+
+        let expiry = setup.clock.now() + SignedDuration::from_secs(60);
+        input.scope.policy = true;
+        input.expires_at = Some(expiry);
+        let revision = setup.set(0, input).await.unwrap();
+        let policy = setup.access(FirewallReadKind::Policy).await.unwrap();
+        assert!(policy.destinations);
+        assert_eq!(policy.revision, revision);
+        assert_eq!(policy.expires_at, Some(expiry));
+        assert!(
+            !setup
+                .access(FirewallReadKind::Activity)
+                .await
+                .unwrap()
+                .destinations
+        );
+        setup.clock.advance(SignedDuration::from_secs(60));
+        assert!(setup.access(FirewallReadKind::Policy).await.is_err());
+    }
+
+    #[tokio::test]
     async fn management_only_consent_neither_reads_nor_exposes_destinations() {
         let setup = Setup::new();
         let initial = setup.set(0, setup.input(true, true, true)).await.unwrap();
@@ -456,7 +491,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_administrator_owner_has_implicit_reads_and_activity_destination_consent() {
+    async fn an_administrator_owner_has_implicit_reads_and_destination_consent() {
         let setup = Setup::new();
         let id = setup.owner.id().unwrap();
         setup.accounts.set(id, Some(Level::Administrator));
@@ -476,7 +511,7 @@ mod tests {
             .unwrap();
         assert_eq!(policy.revision, activity.revision);
         assert_eq!(policy.revision, 0);
-        assert!(!policy.destinations);
+        assert!(policy.destinations);
         assert!(activity.destinations);
     }
 
