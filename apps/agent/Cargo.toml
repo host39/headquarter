@@ -51,7 +51,7 @@ apps = []
 # loopback port (a read-only socket proxy preferably). Reports nothing on OpenWrt.
 containers = []
 # Opt-in local Palladium reads over configured sockets (#208).
-palladium = ["headquarter-protocol/firewall-activity"]
+palladium = ["headquarter-protocol/firewall-activity", "headquarter-protocol/firewall-policy-cache"]
 # Collectors of failed and restarted systemd services (`systemctl`) and of what disks say about
 # themselves, and `smart`, the root command that asks the disks (`smartctl`). Report nothing on
 # OpenWrt.

@@ -43,7 +43,7 @@ use tokio_rustls::TlsAcceptor;
 use tower::Service;
 
 use crate::helpers::certificate::pin;
-use crate::helpers::firewall_reads::ConnectionId;
+use crate::helpers::firewall_reads::{ConnectionId, FirewallReads};
 use crate::helpers::limits::{Buckets, Network, source};
 
 /// How often an address gets one more handshake.
@@ -223,6 +223,7 @@ pub async fn serve(
     networks: Arc<[Network]>,
     limits: DeviceLimits,
     router: Router,
+    firewall: Arc<FirewallReads>,
 ) {
     let acceptor = TlsAcceptor::from(config);
     let handshakes = Buckets::new(limits.handshakes, HANDSHAKE_EVERY);
@@ -246,9 +247,11 @@ pub async fn serve(
         }
         let (acceptor, router) = (acceptor.clone(), router.clone());
         let (place, close) = places.enter();
+        let firewall = firewall.clone();
         tokio::spawn(async move {
             let mut key = None;
             let lifetime = Arc::new(());
+            let id = ConnectionId::new(&lifetime);
             // A block, so that the connection lets go of `key` before the place is left.
             {
                 let served = connection(
@@ -257,7 +260,7 @@ pub async fn serve(
                     acceptor,
                     router,
                     place.clone(),
-                    ConnectionId::new(&lifetime),
+                    id.clone(),
                     &mut key,
                 );
                 let served = pin!(served);
@@ -266,6 +269,7 @@ pub async fn serve(
                 }
             }
             drop(lifetime);
+            firewall.leave_policy_connection(&id);
             place.places.leave(place.id, key);
         });
     }

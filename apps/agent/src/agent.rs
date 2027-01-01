@@ -663,6 +663,7 @@ impl Agent {
                 poll: message,
                 firewall_status,
                 firewall_policy,
+                firewall_policy_conditional: firewall_policy,
                 firewall_activity,
             };
             let reply: LivePollAnswer =
@@ -682,7 +683,9 @@ impl Agent {
             .into_iter()
             .filter(|present| *present)
             .count()
-                == 1;
+                == 1
+                && (reply.firewall_policy_conditional.is_none()
+                    || (firewall_policy && reply.firewall_policy.is_some()));
             (
                 reply.answer,
                 reply
@@ -690,7 +693,8 @@ impl Agent {
                     .filter(|_| firewall_status && one_offer),
                 reply
                     .firewall_policy
-                    .filter(|_| firewall_policy && one_offer),
+                    .filter(|_| firewall_policy && one_offer)
+                    .map(|read| (read, reply.firewall_policy_conditional)),
                 reply
                     .firewall_activity
                     .filter(|_| firewall_activity && one_offer),
@@ -721,8 +725,8 @@ impl Agent {
             if let Some(offer) = status_offer {
                 self.send_firewall_status(offer);
             }
-            if let Some(offer) = policy_offer {
-                self.send_firewall_policy(offer);
+            if let Some((offer, condition)) = policy_offer {
+                self.send_firewall_policy(offer, condition.as_ref());
             }
             if let Some(offer) = activity_offer {
                 self.send_firewall_activity(offer);
@@ -796,11 +800,17 @@ impl Agent {
     }
 
     #[cfg(all(target_os = "linux", feature = "palladium"))]
-    fn send_firewall_policy(&mut self, offer: headquarter_protocol::FirewallRead) {
+    fn send_firewall_policy(
+        &mut self,
+        offer: headquarter_protocol::FirewallRead,
+        condition: Option<&headquarter_protocol::firewall_policy::PolicyConditional>,
+    ) {
         use headquarter_protocol::firewall_policy::{
             FirewallPolicyReply, FirewallPolicyResult as ResultCode, MAX_POLICY_REPLY_BYTES,
+            PolicyCacheProof,
         };
 
+        use crate::modules::palladium::policy::{ConditionalSnapshot, read_conditional_policy};
         use crate::modules::palladium::{PolicySnapshotError, ReadError, read_policy_snapshot};
 
         if offer.validate().is_err() {
@@ -813,23 +823,47 @@ impl Agent {
             return;
         };
         let deadline = Instant::now() + Duration::from_millis(u64::from(offer.budget_ms));
-        let result = match read_policy_snapshot(path, deadline) {
-            Ok(snapshot) => ResultCode::Available(snapshot),
-            Err(PolicySnapshotError::Changed) => ResultCode::Changed,
-            Err(PolicySnapshotError::Read(ReadError::ServiceStopped)) => ResultCode::Stopped,
-            Err(PolicySnapshotError::Read(ReadError::PermissionDenied)) => ResultCode::Denied,
-            Err(PolicySnapshotError::Read(ReadError::Incompatible)) => ResultCode::Incompatible,
-            Err(PolicySnapshotError::Read(ReadError::Oversized)) => ResultCode::Oversized,
-            Err(_) => ResultCode::Unavailable,
+        let response = match condition {
+            Some(condition) => read_conditional_policy(path, condition, deadline),
+            None => read_policy_snapshot(path, deadline)
+                .map(|snapshot| ConditionalSnapshot::Full(snapshot, None)),
+        };
+        let (result, stamp) = match response {
+            Ok(ConditionalSnapshot::Full(snapshot, stamp)) => {
+                (ResultCode::Available(snapshot), stamp)
+            }
+            Ok(ConditionalSnapshot::Unchanged(stamp)) => (ResultCode::Unchanged, Some(stamp)),
+            Err(error) => {
+                let result = match error {
+                    PolicySnapshotError::Changed => ResultCode::Changed,
+                    PolicySnapshotError::Read(ReadError::ServiceStopped) => ResultCode::Stopped,
+                    PolicySnapshotError::Read(ReadError::PermissionDenied) => ResultCode::Denied,
+                    PolicySnapshotError::Read(ReadError::Incompatible) => ResultCode::Incompatible,
+                    PolicySnapshotError::Read(ReadError::Oversized) => ResultCode::Oversized,
+                    _ => ResultCode::Unavailable,
+                };
+                (result, None)
+            }
         };
         let mut reply = FirewallPolicyReply {
             nonce: offer.nonce,
             result,
             sent: now(),
+            proof: stamp.map(|stamp| PolicyCacheProof {
+                version: PolicyCacheProof::VERSION,
+                stamp,
+            }),
         };
         let mut body = serde_json::to_vec(&reply).expect("typed policy reply");
+        if body.len() > MAX_POLICY_REPLY_BYTES
+            && matches!(reply.result, ResultCode::Available(_))
+            && reply.proof.take().is_some()
+        {
+            body = serde_json::to_vec(&reply).expect("typed policy reply without proof");
+        }
         if body.len() > MAX_POLICY_REPLY_BYTES {
             reply.result = ResultCode::Oversized;
+            reply.proof = None;
             body = serde_json::to_vec(&reply).expect("typed policy reply");
         }
         if Instant::now() >= deadline {

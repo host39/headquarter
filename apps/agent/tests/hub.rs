@@ -115,6 +115,7 @@ impl Hub {
         let tls = Arc::new(listener::tls(provider(), self.keys.clone()).expect("tls"));
         let networks: Arc<[Network]> = Arc::from(Network::list("127.0.0.0/8").expect("networks"));
         let address = self.address;
+        let firewall = self.polls.firewall.clone();
         self.address = runtime.block_on(async move {
             let socket = TcpListener::bind(address).await.expect("bind");
             let address = socket.local_addr().expect("address");
@@ -124,6 +125,7 @@ impl Hub {
                 networks,
                 Default::default(),
                 app,
+                firewall,
             ));
             address
         });

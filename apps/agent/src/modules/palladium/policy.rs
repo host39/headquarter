@@ -3,6 +3,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use headquarter_protocol::firewall_policy::{
+    PolicyCacheSettings, PolicyCacheStamp, PolicyConditional,
+};
 pub use headquarter_protocol::firewall_policy::{
     PolicyCoverage, PolicyCoverageReason, PolicyMode, PolicyRevisions, PolicyRule, PolicyRuntime,
     PolicySnapshot, PolicyTarget, PolicyTargetKind, PolicyWorkload,
@@ -48,33 +51,94 @@ struct Capabilities {
     revisions: PolicyRevisions,
 }
 
+struct CapabilityReply {
+    scope: Capabilities,
+    cache: Option<PolicyCacheSettings>,
+}
+
+impl CapabilityReply {
+    fn stamp(&self) -> Option<PolicyCacheStamp> {
+        let stamp = PolicyCacheStamp {
+            device: self.scope.device.clone(),
+            grant_generation: self.scope.grant_generation.clone(),
+            cache: self.cache.clone()?,
+            revisions: self.scope.revisions.clone(),
+        };
+        stamp.can_reuse().then_some(stamp)
+    }
+}
+
+pub(crate) enum ConditionalSnapshot {
+    Full(PolicySnapshot, Option<PolicyCacheStamp>),
+    Unchanged(PolicyCacheStamp),
+}
+
+type ScopedRead<'a> = dyn FnMut(ReadQuery<'static>) -> Result<Value, ReadError> + 'a;
+
 /// Reads rules and workloads in a session restricted to `policy.read`. A single deadline
 /// bounds the entire exchange. No broader session or unscoped read is attempted on failure.
 pub fn read_policy_snapshot(
     path: &Path,
     deadline: Instant,
 ) -> Result<PolicySnapshot, PolicySnapshotError> {
+    with_policy_session(path, deadline, snapshot)
+}
+
+pub(crate) fn read_conditional_policy(
+    path: &Path,
+    condition: &PolicyConditional,
+    deadline: Instant,
+) -> Result<ConditionalSnapshot, PolicySnapshotError> {
+    with_policy_session(path, deadline, |read| conditional_snapshot(read, condition))
+}
+
+fn with_policy_session<T>(
+    path: &Path,
+    deadline: Instant,
+    run: impl FnOnce(&mut ScopedRead<'_>) -> Result<T, PolicySnapshotError>,
+) -> Result<T, PolicySnapshotError> {
     let now = Instant::now();
     let deadline = deadline.min(now + MAX_WAIT);
     let close_budget =
         (deadline.saturating_duration_since(now) / 4).min(Duration::from_millis(250));
     let read_deadline = deadline - close_budget;
     let token = open_scoped_session(path, &[POLICY_READ], read_deadline)?;
-    let result = snapshot(|query| read_query(path, query, Some(&token), read_deadline));
+    let result = run(&mut |query| read_query(path, query, Some(&token), read_deadline));
     let closed = close_session(path, &token, deadline);
-    let snapshot = result?;
+    let value = result?;
     closed?;
-    Ok(snapshot)
+    Ok(value)
 }
 
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, ReadError> {
     serde_json::from_value(value).map_err(|_| ReadError::Incompatible)
 }
 
-fn snapshot(
-    mut read: impl FnMut(ReadQuery<'static>) -> Result<Value, ReadError>,
-) -> Result<PolicySnapshot, PolicySnapshotError> {
+fn snapshot(read: &mut ScopedRead<'_>) -> Result<PolicySnapshot, PolicySnapshotError> {
     let before = capabilities(read(ReadQuery::Capabilities)?)?;
+    read_snapshot(read, &before.scope).map(|(snapshot, _)| snapshot)
+}
+
+fn conditional_snapshot(
+    mut read: impl FnMut(ReadQuery<'static>) -> Result<Value, ReadError>,
+    condition: &PolicyConditional,
+) -> Result<ConditionalSnapshot, PolicySnapshotError> {
+    let before = capabilities(read(ReadQuery::Capabilities)?)?;
+    let stamp = match before.stamp() {
+        Some(stamp) if condition.known.as_ref() == Some(&stamp) => {
+            return Ok(ConditionalSnapshot::Unchanged(stamp));
+        }
+        stamp => stamp,
+    };
+    let (snapshot, after) = read_snapshot(read, &before.scope)?;
+    let proof = stamp.filter(|stamp| after.stamp().as_ref() == Some(stamp));
+    Ok(ConditionalSnapshot::Full(snapshot, proof))
+}
+
+fn read_snapshot(
+    mut read: impl FnMut(ReadQuery<'static>) -> Result<Value, ReadError>,
+    before: &Capabilities,
+) -> Result<(PolicySnapshot, CapabilityReply), PolicySnapshotError> {
     let mut rules = read(ReadQuery::Rules)?;
     for row in rules["rules"]
         .as_array_mut()
@@ -102,14 +166,14 @@ fn snapshot(
     }
     let workloads: Workloads = decode(nest_revisions(workload_reply))?;
     let after = capabilities(read(ReadQuery::Capabilities)?)?;
-    if before != after
+    if *before != after.scope
         || before.revisions != rules.revisions
         || before.revisions != workloads.revisions
     {
         return Err(PolicySnapshotError::Changed);
     }
     let snapshot = PolicySnapshot {
-        revisions: before.revisions,
+        revisions: before.revisions.clone(),
         policy_version: rules.policy_version,
         saved_policy_version: rules.saved_policy_version,
         rules: rules.rules,
@@ -123,7 +187,7 @@ fn snapshot(
             ReadError::Incompatible
         }
     })?;
-    Ok(snapshot)
+    Ok((snapshot, after))
 }
 
 fn nest_revisions(mut value: Value) -> Value {
@@ -138,19 +202,23 @@ fn nest_revisions(mut value: Value) -> Value {
     value
 }
 
-fn capabilities(value: Value) -> Result<Capabilities, ReadError> {
-    let capability: Capabilities = decode(value)?;
-    let revisions = &capability.revisions;
-    if capability.permissions != [POLICY_READ]
+fn capabilities(mut value: Value) -> Result<CapabilityReply, ReadError> {
+    let cache = value
+        .as_object_mut()
+        .and_then(|object| object.remove("cache"))
+        .and_then(|cache| decode(cache).ok());
+    let scope: Capabilities = decode(value)?;
+    let revisions = &scope.revisions;
+    if scope.permissions != [POLICY_READ]
         || !["rules", "workloads"]
             .iter()
-            .all(|op| capability.operations.iter().any(|item| item == op))
+            .all(|op| scope.operations.iter().any(|item| item == op))
     {
         return Err(ReadError::PermissionDenied);
     }
     if ![
-        &capability.device,
-        &capability.grant_generation,
+        &scope.device,
+        &scope.grant_generation,
         &revisions.rules_revision,
         &revisions.status_revision,
     ]
@@ -160,7 +228,7 @@ fn capabilities(value: Value) -> Result<Capabilities, ReadError> {
     {
         return Err(ReadError::Incompatible);
     }
-    Ok(capability)
+    Ok(CapabilityReply { scope, cache })
 }
 
 #[cfg(test)]
@@ -242,7 +310,7 @@ mod tests {
 
     fn project(replies: [Value; 4]) -> Result<PolicySnapshot, PolicySnapshotError> {
         let mut replies = replies.into_iter();
-        snapshot(|_| Ok(replies.next().expect("read fixture")))
+        snapshot(&mut |_| Ok(replies.next().expect("read fixture")))
     }
 
     #[test]
@@ -300,5 +368,127 @@ mod tests {
         assert_eq!(snapshot.rules[1].saved_mode, Some(PolicyMode::Allow));
         assert_eq!(snapshot.rules[1].coverage, PolicyCoverage::Offline);
         assert_eq!(snapshot.rules[1].effective_mode, None);
+    }
+
+    fn cache_enabled() -> [Value; 4] {
+        let mut replies = example(true);
+        let settings = json!({
+            "enabled":true, "generation":"device:cache:1", "status_ttl_seconds":300,
+            "rules_ttl_seconds":900, "activity_ttl_seconds":600, "max_memory_mb":64,
+        });
+        replies[0]["cache"] = settings.clone();
+        replies[3]["cache"] = settings;
+        replies
+    }
+
+    fn conditional_project(
+        replies: [Value; 4],
+        known: Option<PolicyCacheStamp>,
+    ) -> Result<ConditionalSnapshot, PolicySnapshotError> {
+        let mut replies = replies.into_iter();
+        conditional_snapshot(
+            |_| Ok(replies.next().expect("read fixture")),
+            &PolicyConditional { known },
+        )
+    }
+
+    fn conditional_exchanges(capability: &Value, close: Value) -> Vec<(Value, Vec<u8>)> {
+        vec![
+            wire(
+                json!({"version":2,"op":"open_scoped_session","grants":["policy.read"]}),
+                json!({"ok":true,"result":{"session":"policy-cache-fixture"}}),
+            ),
+            wire(
+                json!({"version":2,"op":"capabilities","session":"policy-cache-fixture"}),
+                json!({"ok":true,"result":capability}),
+            ),
+            wire(
+                json!({"version":2,"op":"close_session","session":"policy-cache-fixture"}),
+                close,
+            ),
+        ]
+    }
+
+    #[test]
+    fn matching_policy_stamp_requires_a_fresh_scoped_capability_read_and_close() {
+        let [capability, ..] = cache_enabled();
+        let expected = capabilities(capability.clone()).unwrap().stamp().unwrap();
+        let condition = PolicyConditional {
+            known: Some(expected.clone()),
+        };
+        let exchanges =
+            conditional_exchanges(&capability, json!({"ok":true,"result":{"closed":true}}));
+        with_exchanges(exchanges, |path| {
+            let result =
+                read_conditional_policy(path, &condition, Instant::now() + MAX_WAIT).unwrap();
+            let ConditionalSnapshot::Unchanged(stamp) = result else {
+                panic!("expected matching cache proof");
+            };
+            assert_eq!(stamp, expected);
+        });
+
+        let exchanges = conditional_exchanges(
+            &capability,
+            json!({"ok":false,"error":{"code":"permission_denied"}}),
+        );
+        with_exchanges(exchanges, |path| {
+            let result = read_conditional_policy(path, &condition, Instant::now() + MAX_WAIT);
+            assert_eq!(result.err(), Some(ReadError::PermissionDenied.into()));
+        });
+    }
+
+    #[test]
+    fn policy_stamp_mismatches_and_forced_reads_fetch_coherent_full_data() {
+        let replies = cache_enabled();
+        let fresh = capabilities(replies[0].clone()).unwrap().stamp().unwrap();
+        let mutations: [fn(&mut PolicyCacheStamp); 8] = [
+            |stamp| stamp.device.push_str(":other"),
+            |stamp| stamp.grant_generation.push_str(":new"),
+            |stamp| stamp.cache.generation.push_str(":new"),
+            |stamp| stamp.cache.status_ttl_seconds += 1,
+            |stamp| stamp.cache.max_memory_mb += 1,
+            |stamp| stamp.revisions.rules_revision.push_str(":new"),
+            |stamp| stamp.revisions.status_revision.push_str(":new"),
+            |stamp| stamp.revisions.inventory_revision = None,
+        ];
+        let known_stamps = mutations.into_iter().map(|mutate| {
+            let mut outdated = fresh.clone();
+            mutate(&mut outdated);
+            Some(outdated)
+        });
+        for known in std::iter::once(None).chain(known_stamps) {
+            let result = conditional_project(replies.clone(), known).unwrap();
+            let ConditionalSnapshot::Full(snapshot, stamp) = result else {
+                panic!("expected fresh policy snapshot");
+            };
+            assert_eq!(snapshot.revisions, fresh.revisions);
+            assert_eq!(stamp.as_ref(), Some(&fresh));
+        }
+    }
+
+    #[test]
+    fn a_disabled_unstable_or_unsafe_cache_cannot_attest_to_policy_reuse() {
+        let fresh = capabilities(cache_enabled()[0].clone())
+            .unwrap()
+            .stamp()
+            .unwrap();
+        let invalid: [fn(&mut [Value; 4]); 4] = [
+            |replies| replies[0]["cache"]["enabled"] = json!(false),
+            |replies| replies[0]["cache"]["rules_ttl_seconds"] = json!(0),
+            |replies| replies[0]["cache"]["max_memory_mb"] = json!(u64::MAX),
+            |replies| replies[3]["cache"]["generation"] = json!("device:cache:2"),
+        ];
+        for invalidate in invalid {
+            let mut replies = cache_enabled();
+            invalidate(&mut replies);
+            let mut outdated = fresh.clone();
+            outdated.cache.generation.push_str(":old");
+            let result = conditional_project(replies, Some(outdated)).unwrap();
+            assert!(matches!(result, ConditionalSnapshot::Full(_, None)));
+        }
+        let mut replies = cache_enabled();
+        replies[0]["permissions"] = json!(["policy.read", "destinations.read"]);
+        let result = conditional_project(replies, Some(fresh));
+        assert_eq!(result.err(), Some(ReadError::PermissionDenied.into()));
     }
 }

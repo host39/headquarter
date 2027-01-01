@@ -148,6 +148,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
             poll,
             firewall_status: false,
             firewall_policy: false,
+            #[cfg(feature = "firewall-policy-cache")]
+            firewall_policy_conditional: false,
             #[cfg(feature = "firewall-activity")]
             firewall_activity: false,
         }
@@ -161,6 +163,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         poll,
         firewall_status: true,
         firewall_policy: false,
+        #[cfg(feature = "firewall-policy-cache")]
+        firewall_policy_conditional: false,
         #[cfg(feature = "firewall-activity")]
         firewall_activity: false,
     });
@@ -170,6 +174,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         poll,
         firewall_status: false,
         firewall_policy: true,
+        #[cfg(feature = "firewall-policy-cache")]
+        firewall_policy_conditional: false,
         #[cfg(feature = "firewall-activity")]
         firewall_activity: false,
     });
@@ -208,6 +214,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         answer: answer.clone(),
         firewall_status: Some(offer),
         firewall_policy: None,
+        #[cfg(feature = "firewall-policy-cache")]
+        firewall_policy_conditional: None,
         #[cfg(feature = "firewall-activity")]
         firewall_activity: None,
     });
@@ -223,6 +231,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         answer: answer.clone(),
         firewall_status: None,
         firewall_policy: Some(offer),
+        #[cfg(feature = "firewall-policy-cache")]
+        firewall_policy_conditional: None,
         #[cfg(feature = "firewall-activity")]
         firewall_activity: None,
     });
@@ -246,6 +256,8 @@ fn activity_poll_extensions_require_explicit_opt_in() {
         poll,
         firewall_status: false,
         firewall_policy: false,
+        #[cfg(feature = "firewall-policy-cache")]
+        firewall_policy_conditional: false,
         firewall_activity: true,
     });
     assert_eq!(activity_only["firewall_activity"], true);
@@ -277,6 +289,8 @@ fn activity_poll_extensions_require_explicit_opt_in() {
         answer: answer.clone(),
         firewall_status: None,
         firewall_policy: None,
+        #[cfg(feature = "firewall-policy-cache")]
+        firewall_policy_conditional: None,
         firewall_activity: Some(activity_offer),
     });
     assert_eq!(activity["firewall_activity"]["query"]["op"], "start");

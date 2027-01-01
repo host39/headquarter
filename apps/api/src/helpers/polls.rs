@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-use crate::helpers::firewall_reads::{ConnectionId, DeviceStamp, FirewallReads, HeldRead};
+use crate::helpers::firewall_reads::{
+    ConnectionId, DeviceStamp, FirewallReads, HeldRead, PolicySupport,
+};
 
 #[derive(Default)]
 pub struct Polls {
@@ -62,7 +64,7 @@ impl Polls {
         connection: ConnectionId,
         stamp: DeviceStamp,
         status: bool,
-        policy: bool,
+        policy: PolicySupport,
         activity: bool,
     ) -> Option<HeldRead> {
         let slots = self.lock();
@@ -84,6 +86,7 @@ impl Polls {
 
     /// Wakes the held poll of `device`.
     pub fn wake(&self, device: Uuid) {
+        self.firewall.invalidate_policy(Some(device));
         if let Some(slot) = self.lock().get(&device) {
             slot.notify.notify_waiters();
         }
@@ -91,6 +94,7 @@ impl Polls {
 
     /// Wakes every held poll, after a change that concerns all devices.
     pub fn wake_all(&self) {
+        self.firewall.invalidate_policy(None);
         for slot in self.lock().values() {
             slot.notify.notify_waiters();
         }
