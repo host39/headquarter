@@ -10,6 +10,14 @@ Documentation=https://github.com/host39/headquarter/blob/main/apps/agent/README.
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/headquarter-agent update-apply
+# The Agent downloads releases and checks in separately. The updater only talks to local services.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
 # The agent reads the outcome from here.
 StateDirectory=headquarter-agent-update
 StateDirectoryMode=0755
