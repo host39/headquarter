@@ -308,6 +308,14 @@ const firewallTargetSchema = z.object({
 });
 const firewallModeSchema = z.enum(["allow", "block", "limit", "except"]);
 const firewallCoverageSchema = z.enum(["active", "inactive", "unsupported", "offline"]);
+const firewallCoverageReasonSchema = z.enum([
+  "firstPacketUnverified",
+  "containerStopped",
+  "runtimeOffline",
+  "missingContainer",
+  "repairBinding",
+  "unbound",
+]);
 
 export const firewallPolicySchema = z.discriminatedUnion("state", [
   z.object({
@@ -328,6 +336,7 @@ export const firewallPolicySchema = z.discriminatedUnion("state", [
           effectiveMode: firewallModeSchema.nullable(),
           coverage: firewallCoverageSchema,
           pending: z.boolean(),
+          reason: firewallCoverageReasonSchema.optional(),
           destinations: z
             .object({
               savedSites: z.array(z.string()).nullable(),
@@ -338,6 +347,16 @@ export const firewallPolicySchema = z.discriminatedUnion("state", [
             .optional(),
         })
       ),
+      imageRules: z
+        .array(
+          z.object({
+            repository: z.string(),
+            savedMode: firewallModeSchema.nullable(),
+            pending: z.boolean(),
+            savedSites: z.array(z.string()).optional(),
+          })
+        )
+        .optional(),
       workloads: z.array(
         z.object({
           target: firewallTargetSchema,
@@ -347,16 +366,7 @@ export const firewallPolicySchema = z.discriminatedUnion("state", [
           ownerUid: z.number().int().nonnegative().nullable(),
           incarnation: z.string().nullable(),
           coverage: firewallCoverageSchema.nullable(),
-          reason: z
-            .enum([
-              "firstPacketUnverified",
-              "containerStopped",
-              "runtimeOffline",
-              "missingContainer",
-              "repairBinding",
-              "unbound",
-            ])
-            .nullable(),
+          reason: firewallCoverageReasonSchema.nullable(),
         })
       ),
     }),

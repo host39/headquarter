@@ -372,6 +372,7 @@ mod tests {
         ActivityHistoryPage {
             generation: "activity:1".to_owned(),
             entries: Vec::new(),
+            recovered: false,
             has_older: false,
             can_read_changes: true,
         }
@@ -402,7 +403,10 @@ mod tests {
             view.opened = now;
             view.expires = now + Duration::from_secs(2);
             let proof = proof(ttl);
-            let page = page();
+            let page = ActivityHistoryPage {
+                recovered: true,
+                ..page()
+            };
             slots.cache.remember_activity(
                 &view,
                 proof.clone(),
@@ -414,7 +418,8 @@ mod tests {
                 slots
                     .cache
                     .repeat_activity(&view, proof.clone(), deadline - Duration::from_millis(1))
-                    .is_some()
+                    .unwrap()
+                    .recovered
             );
             assert!(
                 slots
@@ -571,6 +576,7 @@ mod tests {
                 result: FirewallActivityResult::Page(ActivityHistoryPage {
                     generation: "fixture:activity:1".into(),
                     entries: Vec::new(),
+                    recovered: false,
                     has_older: false,
                     can_read_changes: true,
                 }),

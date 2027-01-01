@@ -74,6 +74,9 @@ pub struct FirewallPolicySnapshotDto {
     pub with_destinations: bool,
     pub rules: Vec<FirewallPolicyRuleDto>,
     pub workloads: Vec<FirewallPolicyWorkloadDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<_>"))]
+    pub image_rules: Vec<FirewallPolicyImageRuleDto>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -152,6 +155,9 @@ pub struct FirewallPolicyRuleDto {
     pub pending: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
+    pub reason: Option<FirewallPolicyCoverageReasonDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub destinations: Option<FirewallPolicyRuleDestinationsDto>,
 }
 
@@ -171,6 +177,18 @@ pub struct FirewallPolicyRuleDestinationsDto {
 pub struct FirewallPolicyNetworksDto {
     pub wifi: bool,
     pub mobile: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallPolicyImageRuleDto {
+    pub repository: String,
+    pub saved_mode: Option<FirewallPolicyModeDto>,
+    pub pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub saved_sites: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]

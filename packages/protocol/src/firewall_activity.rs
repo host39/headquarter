@@ -240,6 +240,9 @@ pub enum FirewallActivityResult {
 pub struct ActivityHistoryPage {
     pub generation: String,
     pub entries: Vec<ActivityRecord>,
+    /// Storage recovery may have removed some earlier records.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recovered: bool,
     pub has_older: bool,
     /// Only the initial page advertises the independent incremental continuation.
     pub can_read_changes: bool,

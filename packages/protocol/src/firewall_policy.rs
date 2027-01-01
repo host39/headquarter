@@ -22,6 +22,8 @@ pub struct PolicySnapshot {
     pub with_destinations: bool,
     pub rules: Vec<PolicyRule>,
     pub workloads: Vec<PolicyWorkload>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_rules: Vec<PolicyImageRule>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -75,6 +77,8 @@ pub struct PolicyRule {
     pub coverage: PolicyCoverage,
     pub pending: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<PolicyCoverageReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub destinations: Option<PolicyRuleDestinations>,
 }
 
@@ -104,6 +108,25 @@ impl std::fmt::Debug for PolicyRuleDestinations {
 pub struct PolicyNetworks {
     pub wifi: bool,
     pub mobile: bool,
+}
+
+/// Saved repository-wide rules from Palladium. These rules have no live enforcement coverage.
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyImageRule {
+    pub repository: String,
+    pub saved_mode: Option<PolicyMode>,
+    pub pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_sites: Option<Vec<String>>,
+}
+
+impl std::fmt::Debug for PolicyImageRule {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PolicyImageRule")
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -146,7 +169,7 @@ pub enum InvalidPolicySnapshot {
 
 impl PolicySnapshot {
     pub fn validate(&self) -> Result<(), InvalidPolicySnapshot> {
-        if self.rules.len() > MAX_ROWS || self.workloads.len() > MAX_ROWS {
+        if self.rules.len() + self.image_rules.len() > MAX_ROWS || self.workloads.len() > MAX_ROWS {
             return Err(InvalidPolicySnapshot::Oversized);
         }
         let revisions = &self.revisions;
@@ -160,6 +183,7 @@ impl PolicySnapshot {
             })
             .map(|row| &row.target)
             .collect();
+        let mut repositories = BTreeSet::new();
         if ![&revisions.rules_revision, &revisions.status_revision]
             .into_iter()
             .chain(revisions.inventory_revision.as_ref())
@@ -169,6 +193,15 @@ impl PolicySnapshot {
                 .all(|version| matches!(version, 1 | 2))
             || !distinct_targets(self.rules.iter().map(|row| &row.target))
             || !distinct_targets(self.workloads.iter().map(|row| &row.target))
+            || !self.image_rules.iter().all(|row| {
+                bounded(&row.repository, 512)
+                    && repositories.insert(&row.repository)
+                    && if self.with_destinations {
+                        valid_sites(row.saved_mode, row.saved_sites.as_deref())
+                    } else {
+                        row.saved_sites.is_none()
+                    }
+            })
             || !self.rules.iter().all(|row| {
                 row.destinations.is_some() == self.with_destinations
                     && valid_rule(row, &live_bindings)
@@ -355,6 +388,9 @@ fn valid_sites(mode: Option<PolicyMode>, sites: Option<&[String]>) -> bool {
 }
 
 fn valid_rule(rule: &PolicyRule, live_bindings: &BTreeSet<&PolicyTarget>) -> bool {
+    if rule.reason.is_some() && rule.target.kind != PolicyTargetKind::Container {
+        return false;
+    }
     if let Some(fields) = &rule.destinations
         && (!valid_sites(rule.saved_mode, fields.saved_sites.as_deref())
             || !valid_sites(rule.effective_mode, fields.effective_sites.as_deref())

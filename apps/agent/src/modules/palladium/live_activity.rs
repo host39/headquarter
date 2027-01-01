@@ -342,6 +342,7 @@ fn history_page(
     let payload = ActivityHistoryPage {
         generation: page.generation,
         entries: page.entries,
+        recovered: page.recovered,
         has_older: page.older_cursor.is_some(),
         can_read_changes: page.changes_cursor.is_some(),
     };
@@ -643,8 +644,10 @@ mod tests {
             token,
             page("5", Some("local-older"), Some("local-changes")),
         ));
+        let mut recovered_page = page("4", None, None);
+        recovered_page["recovered"] = json!(true);
         exchanges.extend([
-            success(token, json!({"op":"activity","before":"local-older","limit":1}), page("4", None, None)),
+            success(token, json!({"op":"activity","before":"local-older","limit":1}), recovered_page),
             success(token, json!({"op":"activity_changes","cursor":"local-changes","limit":2}), json!({
                 "generation":GENERATION,"upserts":[],"deleted":["4"],"changes_cursor":"local-next","has_more":true
             })),
@@ -659,11 +662,13 @@ mod tests {
             let initial = run(&mut active, path, start(1));
             assert_eq!(initial["activity"]["has_older"], true);
             assert_eq!(initial["activity"]["can_read_changes"], true);
+            assert!(initial["activity"].get("recovered").is_none());
             let older = || offer(1, 51, ActivityQuery::OlderPage { limit: 1 });
             assert_eq!(run(&mut another, path, older())["state"], "cursor_reset");
             let older_page = run(&mut active, path, older());
             assert_eq!(older_page["activity"]["entries"][0]["id"], "4");
             assert_eq!(older_page["activity"]["can_read_changes"], false);
+            assert_eq!(older_page["activity"]["recovered"], true);
             let update = run(
                 &mut active,
                 path,

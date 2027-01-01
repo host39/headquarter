@@ -6,10 +6,10 @@ use axum::http::header::CACHE_CONTROL;
 use axum::response::{IntoResponse, Response};
 use headquarter_contracts::{
     DetailsResponse, ErrorResponse, FirewallPolicyCoverageDto, FirewallPolicyCoverageReasonDto,
-    FirewallPolicyDto, FirewallPolicyModeDto, FirewallPolicyNetworksDto,
-    FirewallPolicyRevisionsDto, FirewallPolicyRuleDestinationsDto, FirewallPolicyRuleDto,
-    FirewallPolicyRuntimeDto, FirewallPolicySnapshotDto, FirewallPolicyTargetDto,
-    FirewallPolicyTargetKindDto, FirewallPolicyWorkloadDto,
+    FirewallPolicyDto, FirewallPolicyImageRuleDto, FirewallPolicyModeDto,
+    FirewallPolicyNetworksDto, FirewallPolicyRevisionsDto, FirewallPolicyRuleDestinationsDto,
+    FirewallPolicyRuleDto, FirewallPolicyRuntimeDto, FirewallPolicySnapshotDto,
+    FirewallPolicyTargetDto, FirewallPolicyTargetKindDto, FirewallPolicyWorkloadDto,
 };
 use headquarter_core::{Device, DomainError, FirewallReadAuthorization, FirewallReadKind, Level};
 use headquarter_middleware::{HttpError, Identity, JsonBody, PathParams, QueryParams, Session};
@@ -238,6 +238,7 @@ fn snapshot(value: PolicySnapshot) -> FirewallPolicySnapshotDto {
                 effective_mode: row.effective_mode.map(mode),
                 coverage: coverage(row.coverage),
                 pending: row.pending,
+                reason: row.reason.map(reason),
                 destinations: row
                     .destinations
                     .map(|fields| FirewallPolicyRuleDestinationsDto {
@@ -251,6 +252,16 @@ fn snapshot(value: PolicySnapshot) -> FirewallPolicySnapshotDto {
                         }),
                         saved_skip_exit: fields.saved_skip_exit,
                     }),
+            })
+            .collect(),
+        image_rules: value
+            .image_rules
+            .into_iter()
+            .map(|row| FirewallPolicyImageRuleDto {
+                repository: row.repository,
+                saved_mode: row.saved_mode.map(mode),
+                pending: row.pending,
+                saved_sites: row.saved_sites,
             })
             .collect(),
         workloads: value

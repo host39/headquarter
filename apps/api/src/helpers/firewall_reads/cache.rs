@@ -753,6 +753,7 @@ mod tests {
             with_destinations: false,
             rules: Vec::new(),
             workloads: Vec::new(),
+            image_rules: Vec::new(),
         }
     }
 
