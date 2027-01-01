@@ -61,6 +61,9 @@
 401 404 404 404 404  POST /api/v1/alerts/{alertId}/acknowledge
 401 403 403 403 200  GET /api/v1/app-configuration
 401 403 403 403 200  GET /api/v1/app-configuration/containers
+401 200 200 200 200  GET /api/v1/app-pin-preference
+401 400 400 400 400  PUT /api/v1/app-pin-preference
+401 400 400 400 400  POST /api/v1/app-pin-preference/confirm
 200 200 200 200 200  GET /api/v1/apps
 404 404 404 404 404  GET /api/v1/apps/{appKey}
 404 404 404 404 404  GET /api/v1/apps/{appKey}/icon

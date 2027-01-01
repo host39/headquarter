@@ -13,7 +13,9 @@ import { GlanceCard } from "@web/components/Home/GlanceCard";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { useOpen } from "@web/components/Shell/ShellContext";
 import { Loaded } from "@web/components/Suspense/Loaded";
-import { useApps, useDevices, useReports, useReportsFailed } from "@web/hooks/data";
+import { useAppPins, usePinnedApps } from "@web/features/app-pins/context";
+import { PinNotice } from "@web/features/app-pins/PinNotice";
+import { useDevices, useReports, useReportsFailed } from "@web/hooks/data";
 import { useWeekOfChanges } from "@web/hooks/useActivity";
 import { type Change, tell } from "@web/lib/activity";
 import { type Attention, attentionOf } from "@web/lib/attention";
@@ -50,7 +52,9 @@ const tally = (counts: [number, string][], none: string) =>
     .join(", ") || none;
 
 const PinnedApps: FC = () => {
-  const apps = useApps();
+  const apps = usePinnedApps();
+  const { view } = useAppPins();
+  const showEmpty = view.kind === "legacy" || view.kind === "ready";
   const pinned = (apps.data ?? []).filter((app) => app.pinned);
   return (
     <Card
@@ -61,7 +65,10 @@ const PinnedApps: FC = () => {
         </ButtonLink>
       }
     >
-      <Loaded of={apps} empty={pinned.length === 0 && "Pin Apps On The Apps Screen"}>
+      <div className="empty:hidden p-3">
+        <PinNotice />
+      </div>
+      <Loaded of={apps} empty={showEmpty && pinned.length === 0 && "Pin Apps On The Apps Screen"}>
         <ul className="grid grid-cols-2 gap-2 p-3">
           {pinned.slice(0, PINNED).map((app) => (
             <li key={app.key} className="min-w-0">

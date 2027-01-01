@@ -40,6 +40,7 @@ use crate::routes::apps::serializer::{app, configuration, detected};
 use crate::routes::logs::{line, status, time};
 use crate::routes::telemetry::serializer::to_level;
 
+mod pin_preferences;
 pub mod serializer;
 pub mod stream;
 
@@ -65,7 +66,9 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .routes(routes!(get_configuration))
         .routes(routes!(list_detected))
         .layer(guard(auth, Level::Administrator));
-    open.merge(signed_in).merge(administrators)
+    open.merge(signed_in)
+        .merge(administrators)
+        .merge(pin_preferences::router(auth))
 }
 
 #[utoipa::path(

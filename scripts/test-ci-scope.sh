@@ -54,6 +54,10 @@ expect push "$(git rev-parse HEAD^)" 'false true false false false'
 touch pnpm-lock.yaml
 commit
 expect push "$(git rev-parse HEAD^)" 'true true false true false'
+mkdir -p scripts
+touch scripts/vault-wasm.sh
+commit
+expect push "$(git rev-parse HEAD^)" 'true true false true false'
 mkdir -p apps/agent/src
 touch apps/agent/src/main.rs
 commit

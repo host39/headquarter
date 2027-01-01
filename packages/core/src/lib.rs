@@ -19,7 +19,7 @@ pub use crate::domains::alerts::{
 pub use crate::domains::apps::{
     App, AppFile, AppLogs, AppRepository, AppService, AppView, Configuration, Container,
     ContainerService, Detected, FileError, Health, HealthStatus, Icon, Link, LinkStatus, Links,
-    MAX_APPS, Probe, Report,
+    MAX_APPS, PinEnvelope, PinPreference, Probe, Report,
 };
 pub use crate::domains::commands::{
     Command, CommandRepository, CommandService, CommandState, DECLINED, PERMISSION_REMOVED,

@@ -8,7 +8,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::domains::apps::entities::{App, AppFile, FileError, Health, Icon, Probe, parse, tags};
-use crate::domains::apps::repositories::AppRepository;
+use crate::domains::apps::repositories::{AppRepository, PinEnvelope, PinPreference};
 use crate::domains::devices::{Audit, AuditAction};
 use crate::domains::logs::{AppRetention, AppTags};
 use crate::ports::clock::Clock;
@@ -184,6 +184,34 @@ impl AppService {
         visible(&*self.read()?, caller, key)?;
         self.repository.unpin(account, key).await?;
         self.get(caller, key).await
+    }
+
+    pub async fn pin_preference(&self, account: Uuid) -> DomainResult<PinPreference> {
+        self.repository.pin_preference(account).await
+    }
+
+    pub async fn save_pin_envelope(
+        &self,
+        account: Uuid,
+        expected: i64,
+        encrypted: bool,
+        envelope: &PinEnvelope,
+    ) -> DomainResult<Option<i64>> {
+        self.repository
+            .save_pin_envelope(account, expected, encrypted, envelope)
+            .await
+    }
+
+    pub async fn finish_pin_migration(
+        &self,
+        account: Uuid,
+        expected: i64,
+        kid: &str,
+        epoch: i64,
+    ) -> DomainResult<bool> {
+        self.repository
+            .finish_pin_migration(account, expected, kid, epoch)
+            .await
     }
 
     /// App Configuration: administrators only.

@@ -12,7 +12,7 @@ import {
   fetchTelemetry,
 } from "@web/api/devices";
 import { fetchPeople } from "@web/auth/account";
-import { isAdministrator, useUser } from "@web/auth/session";
+import { isAdministrator, useToken, useUser } from "@web/auth/session";
 import { useCallback } from "react";
 
 /** How often what devices report is asked for again. */
@@ -64,7 +64,13 @@ export function useReportsFailed(devices: DeviceDto[]): boolean {
 }
 
 export function useApps() {
-  return useQuery({ queryKey: ["apps"], queryFn: fetchApps, refetchInterval: REFRESH_MS });
+  const session = useToken();
+  return useQuery({
+    queryKey: ["apps", session],
+    queryFn: ({ signal }) => fetchApps({ session: session ?? undefined, signal }),
+    enabled: session !== null,
+    refetchInterval: REFRESH_MS,
+  });
 }
 
 export function useReleases() {

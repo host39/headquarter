@@ -6,6 +6,7 @@ import { useSession, useToken, useUser } from "@web/auth/session";
 import { Button } from "@web/components/Button/Button";
 import { CenteredPage } from "@web/components/Layout/CenteredPage";
 import { AppLoading } from "@web/components/Suspense/AppLoading";
+import { AppPinsProvider } from "@web/features/app-pins/context";
 import NotFoundPage from "@web/routes/not-found/page";
 import path from "@web/routes/path";
 import { type FC, type ReactNode, useEffect } from "react";
@@ -54,7 +55,12 @@ export const RequireSession: FC<RequireSessionProps> = ({ guest }) => {
       </CenteredPage>
     );
   }
-  return <Outlet />;
+  if (!token) return null;
+  return (
+    <AppPinsProvider key={`${session.user.id}:${token}`} token={token} account={session.user.id}>
+      <Outlet />
+    </AppPinsProvider>
+  );
 };
 
 /** The screens behind it are for this role and the ones above it. */
