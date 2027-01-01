@@ -3,6 +3,7 @@ import { describe } from "@web/api/client";
 import { type Challenge, fetchSetup, register, signIn } from "@web/auth/account";
 import { SecondStep } from "@web/auth/SecondStep";
 import { useToken } from "@web/auth/session";
+import { signInPasskey, supportsPasskeys } from "@web/auth/webauthn";
 import { Button, ButtonLink } from "@web/components/Button/Button";
 import { Field } from "@web/components/Form/Controls";
 import { Problem } from "@web/components/Form/Problem";
@@ -163,6 +164,7 @@ const SignInPage: FC = () => {
       )}
       {!joining && (
         <div className="mt-4 flex flex-wrap gap-2">
+          {setup.data.methods.includes("passkey") && supportsPasskeys() && <PasskeySignIn />}
           {setup.data.passwordRecovery && (
             <ButtonLink to={path.recoverPassword}>Forgot Password?</ButtonLink>
           )}
@@ -181,6 +183,23 @@ const SignInPage: FC = () => {
         </button>
       )}
     </AuthCard>
+  );
+};
+
+const PasskeySignIn: FC = () => {
+  const { busy, problem, run } = useAsync();
+  return (
+    <div className="flex w-full flex-col items-start gap-2">
+      <Button disabled={busy} onClick={() => void run(signInPasskey)}>
+        Sign In With A Passkey
+      </Button>
+      <Problem text={problem} />
+      {problem && (
+        <p className="text-sm text-muted">
+          If you lost your passkey, sign in with your password or another configured method.
+        </p>
+      )}
+    </div>
   );
 };
 

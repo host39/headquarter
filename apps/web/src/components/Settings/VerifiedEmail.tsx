@@ -5,6 +5,7 @@ import { changeEmail, confirmEmail, removeEmail } from "@web/auth/email";
 import { stepUp } from "@web/auth/mfa";
 import { useToken, useUser } from "@web/auth/session";
 import { getToken } from "@web/auth/token";
+import { securityKeyStepUp, supportsPasskeys } from "@web/auth/webauthn";
 import { Button } from "@web/components/Button/Button";
 import { Card, Fact } from "@web/components/Card/Card";
 import { Dialog } from "@web/components/Dialog/Dialog";
@@ -109,11 +110,11 @@ const EmailDialog: FC<{
       throw new Error("Your sign-in changed. Open Account Settings again.");
   };
 
-  const apply = async (sendAgain: boolean) => {
+  const apply = async (sendAgain: boolean, useKey: boolean) => {
     requireCurrentSession();
     if (needsFactor) {
       setFactor("");
-      await stepUp(factor);
+      await (useKey ? securityKeyStepUp() : stepUp(factor));
       setNeedsFactor(false);
       requireCurrentSession();
     }
@@ -138,7 +139,8 @@ const EmailDialog: FC<{
     onClose();
   };
 
-  const submit = (sendAgain = false) => void run(() => apply(sendAgain).catch(handleReauth));
+  const submit = (sendAgain = false, useKey = false) =>
+    void run(() => apply(sendAgain, useKey).catch(handleReauth));
 
   return (
     <Dialog
@@ -186,12 +188,11 @@ const EmailDialog: FC<{
               />
             )}
             {needsFactor && (
-              <Field
-                label="Authenticator Or Recovery Code"
+              <EmailSecondFactor
                 value={factor}
-                autoComplete="one-time-code"
-                required
-                onChange={(event) => setFactor(event.currentTarget.value)}
+                onChange={setFactor}
+                onUseKey={() => submit(sent, true)}
+                busy={busy}
               />
             )}
             {reauth && (
@@ -212,6 +213,31 @@ const EmailDialog: FC<{
         <Problem text={problem} />
       </div>
     </Dialog>
+  );
+};
+
+const EmailSecondFactor: FC<{
+  value: string;
+  onChange: (value: string) => void;
+  busy: boolean;
+  onUseKey: () => void;
+}> = ({ value, onChange, busy, onUseKey }) => {
+  const { mfa } = useUser();
+  return (
+    <>
+      <Field
+        label="Authenticator Or Recovery Code"
+        value={value}
+        autoComplete="one-time-code"
+        required
+        onChange={(event) => onChange(event.currentTarget.value)}
+      />
+      {mfa?.factors.includes("webauthn") && supportsPasskeys() && (
+        <Button disabled={busy} onClick={onUseKey}>
+          Verify With A Security Key
+        </Button>
+      )}
+    </>
   );
 };
 

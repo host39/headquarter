@@ -1,6 +1,7 @@
 import type { AccessTokenChoice, TotpSetupResponse } from "@rsauth/contracts";
+import { Button } from "@web/components/Button/Button";
 import { QrCode } from "@web/components/Device/QrCode";
-import { Select } from "@web/components/Form/Controls";
+import { Field, Select } from "@web/components/Form/Controls";
 import type { FC } from "react";
 
 export const AuthenticatorSetup: FC<{ setup: TotpSetupResponse }> = ({ setup }) => (
@@ -13,6 +14,63 @@ export const AuthenticatorSetup: FC<{ setup: TotpSetupResponse }> = ({ setup }) 
         <code className="select-all break-all text-sm">{setup.secret}</code>
       </div>
     </div>
+  </>
+);
+
+export const FactorCode: FC<{ value: string; onChange: (value: string) => void }> = ({
+  value,
+  onChange,
+}) => (
+  <Field
+    label="Authenticator Or Recovery Code"
+    autoComplete="one-time-code"
+    autoCapitalize="none"
+    spellCheck={false}
+    required
+    value={value}
+    onChange={(event) => onChange(event.currentTarget.value)}
+  />
+);
+
+export const FactorButtons: FC<{
+  busy: boolean;
+  blocked: boolean;
+  showKey: boolean;
+  showSubmit: boolean;
+  submitLabel: string;
+  variant: "primary" | "danger";
+  onKey: () => void;
+  onClose: () => void;
+  cancelLabel?: string;
+}> = ({
+  busy,
+  blocked,
+  showKey,
+  showSubmit,
+  submitLabel,
+  variant,
+  onKey,
+  onClose,
+  cancelLabel = "Cancel",
+}) => (
+  <>
+    <Button disabled={busy} onClick={onClose}>
+      {cancelLabel}
+    </Button>
+    {showKey && (
+      <Button
+        variant={showSubmit ? "secondary" : "primary"}
+        disabled={busy || blocked}
+        onClick={onKey}
+      >
+        Use Passkey Or Security Key
+      </Button>
+    )}
+    {showSubmit && (
+      <Button type="submit" variant={variant} disabled={busy || blocked}>
+        {submitLabel}
+      </Button>
+    )}
   </>
 );
 

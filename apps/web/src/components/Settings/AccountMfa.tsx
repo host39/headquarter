@@ -1,4 +1,4 @@
-import type { AccessTokenChoice, TotpSetupResponse } from "@rsauth/contracts";
+import type { AccessTokenChoice, MfaSummaryResponse, TotpSetupResponse } from "@rsauth/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, describe } from "@web/api/client";
 import { confirmPassword, fetchSetup } from "@web/auth/account";
@@ -7,17 +7,26 @@ import {
   clearRecoveryCodes,
   confirmTotp,
   generateRecoveryCodes,
+  type MfaProof,
   removeTotp,
+  requireMfaSession,
   stepUp,
 } from "@web/auth/mfa";
+import { fetchPasskeys } from "@web/auth/passkey-settings";
 import { useToken, useUser } from "@web/auth/session";
-import { getToken } from "@web/auth/token";
+import { securityKeyProof, securityKeyStepUp, supportsPasskeys } from "@web/auth/webauthn";
 import { Button } from "@web/components/Button/Button";
 import { Card, Fact } from "@web/components/Card/Card";
 import { Dialog } from "@web/components/Dialog/Dialog";
 import { Field } from "@web/components/Form/Controls";
 import { Problem } from "@web/components/Form/Problem";
-import { AuthenticatorSetup, FactorImpact } from "@web/components/Settings/MfaFields";
+import { AccountPasskeys } from "@web/components/Settings/AccountPasskeys";
+import {
+  AuthenticatorSetup,
+  FactorButtons,
+  FactorCode,
+  FactorImpact,
+} from "@web/components/Settings/MfaFields";
 import { notify } from "@web/components/Shell/Notices";
 import { useAsync } from "@web/hooks/useAsync";
 import { download, fileName } from "@web/lib/download";
@@ -37,31 +46,52 @@ const CHANGE_NOTES = {
 };
 
 type Change = keyof typeof ACTIONS;
-type DialogProps = {
+type ProofOptions = {
+  canUseCode: boolean;
+  canUseKey: boolean;
+};
+
+type DialogProps = ProofOptions & {
   session: string;
   chooseTokens: boolean;
   onClose: () => void;
 };
 
+type MfaAction = Change | "enroll" | "firstCodes" | "stepUp";
+
 export const AccountMfa: FC = () => {
-  const { mfa } = useUser();
+  const { mfa, username } = useUser();
   const session = useToken();
 
   if (!mfa || !session) return null;
-  return <MfaCard key={session} session={session} />;
+  return <MfaCard key={session} session={session} username={username} mfa={mfa} />;
 };
 
-const MfaCard: FC<{ session: string }> = ({ session }) => {
-  const { mfa, username } = useUser();
+const MfaCard: FC<{ session: string; username: string; mfa: MfaSummaryResponse }> = ({
+  session,
+  username,
+  mfa,
+}) => {
   const settings = useQuery({ queryKey: ["setup"], queryFn: fetchSetup });
-  const [action, setAction] = useState<Change | "enroll" | "firstCodes" | "stepUp">();
-  if (!mfa) return null;
+  const signIn = settings.data?.methods.includes("passkey") ?? false;
+  const keys = useQuery({
+    queryKey: ["passkeys", session, signIn],
+    queryFn: ({ signal }) => fetchPasskeys(session, signIn, signal),
+    enabled: settings.isSuccess,
+    retry: false,
+  });
+  const refresh = useMfaRefresh();
+  const [action, setAction] = useState<MfaAction>();
 
   const authenticator = mfa.factors.includes("totp");
   const chooseTokens = settings.data?.accessTokenChoice;
   const close = () => setAction(undefined);
-  const canRemove = !mfa.required;
-  const canProve = authenticator || mfa.recoveryCodes > 0;
+  const canUseCode = authenticator || mfa.recoveryCodes > 0;
+  const hasRegisteredKeys = keys.isSuccess && Boolean(keys.data?.length);
+  const canUseKey = hasRegisteredKeys && supportsPasskeys();
+  const canRemove = authenticator && canRemoveTotp(mfa, hasRegisteredKeys);
+  const proofOptions = { canUseCode, canUseKey };
+  const canProve = canUseCode || canUseKey;
 
   return (
     <>
@@ -78,49 +108,48 @@ const MfaCard: FC<{ session: string }> = ({ session }) => {
               <Button onClick={() => void settings.refetch()}>Try Again</Button>
             </>
           )}
-          {!authenticator && (
-            <Button small disabled={chooseTokens === undefined} onClick={() => setAction("enroll")}>
-              Set Up Authenticator
-            </Button>
-          )}
-          {canProve && (
-            <Button small onClick={() => setAction("generate")}>
-              {ACTIONS.generate}
-            </Button>
-          )}
-          {canProve && (
-            <Button small onClick={() => setAction("stepUp")}>
-              Confirm Two-Factor Sign-In
-            </Button>
-          )}
-          {mfa.recoveryCodes > 0 && (
-            <Button small onClick={() => setAction("clear")}>
-              {ACTIONS.clear}
-            </Button>
-          )}
-          {authenticator && canRemove && (
-            <Button small disabled={chooseTokens === undefined} onClick={() => setAction("remove")}>
-              {ACTIONS.remove}
-            </Button>
-          )}
+          <MfaChoices
+            authenticator={authenticator}
+            canChangeFactors={chooseTokens !== undefined}
+            canProve={canProve}
+            hasRecoveryCodes={mfa.recoveryCodes > 0}
+            canRemove={canRemove}
+            onAction={setAction}
+          />
         </div>
       </Card>
+      {chooseTokens !== undefined && (
+        <AccountPasskeys
+          session={session}
+          username={username}
+          signIn={signIn}
+          chooseTokens={chooseTokens}
+          canUseCode={canUseCode}
+          keys={keys}
+          onSaved={() => {
+            refresh();
+            void keys.refetch();
+          }}
+        />
+      )}
       {action === "enroll" && chooseTokens !== undefined && (
         <EnrollDialog
           username={username}
           session={session}
           chooseTokens={chooseTokens}
+          {...proofOptions}
           onClose={close}
           onEnrolled={() => setAction("firstCodes")}
         />
       )}
-      {action === "stepUp" && <StepUpDialog session={session} onClose={close} />}
+      {action === "stepUp" && <StepUpDialog session={session} {...proofOptions} onClose={close} />}
       {action && action !== "enroll" && action !== "stepUp" && (
         <ChangeDialog
           action={action === "firstCodes" ? "generate" : action}
           justEnrolled={action === "firstCodes"}
           session={session}
           chooseTokens={chooseTokens ?? false}
+          {...proofOptions}
           onClose={close}
         />
       )}
@@ -128,20 +157,65 @@ const MfaCard: FC<{ session: string }> = ({ session }) => {
   );
 };
 
-function requireSession(session: string): void {
-  if (getToken() !== session) throw new Error("Your sign-in changed. Open Account Settings again.");
+function canRemoveTotp(mfa: MfaSummaryResponse, hasRegisteredKeys: boolean) {
+  return (
+    hasRegisteredKeys ||
+    (!mfa.required && (!mfa.factors.includes("webauthn") || mfa.recoveryCodes > 0))
+  );
 }
 
-const StepUpDialog: FC<{ session: string; onClose: () => void }> = ({ session, onClose }) => {
+const MfaChoices: FC<{
+  authenticator: boolean;
+  canChangeFactors: boolean;
+  canProve: boolean;
+  hasRecoveryCodes: boolean;
+  canRemove: boolean;
+  onAction: (action: MfaAction) => void;
+}> = ({ authenticator, canChangeFactors, canProve, hasRecoveryCodes, canRemove, onAction }) => (
+  <>
+    {!authenticator && (
+      <Button small disabled={!canChangeFactors} onClick={() => onAction("enroll")}>
+        Set Up Authenticator
+      </Button>
+    )}
+    {canProve && (
+      <Button small onClick={() => onAction("generate")}>
+        {ACTIONS.generate}
+      </Button>
+    )}
+    {canProve && (
+      <Button small onClick={() => onAction("stepUp")}>
+        Confirm Two-Factor Sign-In
+      </Button>
+    )}
+    {hasRecoveryCodes && (
+      <Button small onClick={() => onAction("clear")}>
+        {ACTIONS.clear}
+      </Button>
+    )}
+    {canRemove && (
+      <Button small disabled={!canChangeFactors} onClick={() => onAction("remove")}>
+        {ACTIONS.remove}
+      </Button>
+    )}
+  </>
+);
+
+const StepUpDialog: FC<ProofOptions & { session: string; onClose: () => void }> = ({
+  session,
+  canUseCode,
+  canUseKey,
+  onClose,
+}) => {
   const [code, setCode] = useState("");
   const { busy, problem, run } = useAsync();
   const refresh = useMfaRefresh();
-  const confirm = () =>
+  const confirm = (useKey: boolean) =>
     void run(async () => {
-      requireSession(session);
+      requireMfaSession(session);
       setCode("");
-      await stepUp(code);
-      requireSession(session);
+      await (useKey ? securityKeyStepUp() : stepUp(code));
+      requireMfaSession(session);
       refresh();
       notify("Two-Factor Sign-In Confirmed");
       onClose();
@@ -152,22 +226,25 @@ const StepUpDialog: FC<{ session: string; onClose: () => void }> = ({ session, o
       onClose={() => {
         if (!busy) onClose();
       }}
-      onSubmit={confirm}
+      onSubmit={() => confirm(false)}
       footer={
-        <Button type="submit" variant="primary" disabled={busy}>
-          Confirm Code
-        </Button>
+        <>
+          {canUseKey && (
+            <Button disabled={busy} onClick={() => confirm(true)}>
+              Use Passkey Or Security Key
+            </Button>
+          )}
+          {canUseCode && (
+            <Button type="submit" variant="primary" disabled={busy}>
+              Confirm Code
+            </Button>
+          )}
+        </>
       }
     >
       <div className="flex flex-col gap-4">
-        <p>Use a fresh code before retrying a sensitive account action.</p>
-        <Field
-          label="Authenticator Or Recovery Code"
-          value={code}
-          required
-          autoComplete="one-time-code"
-          onChange={(event) => setCode(event.currentTarget.value)}
-        />
+        <p>Confirm your identity before retrying a sensitive account action.</p>
+        {canUseCode && <FactorCode value={code} onChange={setCode} />}
         <Problem text={problem} />
       </div>
     </Dialog>
@@ -187,6 +264,8 @@ const EnrollDialog: FC<DialogProps & { username: string; onEnrolled: () => void 
   username,
   session,
   chooseTokens,
+  canUseCode,
+  canUseKey,
   onClose,
   onEnrolled,
 }) => {
@@ -194,79 +273,107 @@ const EnrollDialog: FC<DialogProps & { username: string; onEnrolled: () => void 
   const refresh = useMfaRefresh();
   const [password, setPassword] = useState("");
   const [setup, setSetup] = useState<TotpSetupResponse>();
-  const [needsPassword, setNeedsPassword] = useState(true);
+  const [stage, setStage] = useState<"password" | "stepUp" | "setup">("password");
+  const [proof, setProof] = useState("");
   const [code, setCode] = useState("");
   const [choice, setChoice] = useState<AccessTokenChoice | "">("");
   const close = () => {
     if (!busy) onClose();
   };
 
-  const verifyPassword = async () => {
-    setPassword("");
-    await confirmPassword(username, password);
-    requireSession(session);
+  const openSetup = async () => {
+    requireMfaSession(session);
     if (!setup) {
       const pending = await beginTotp();
-      requireSession(session);
+      requireMfaSession(session);
       setSetup(pending);
     }
-    setNeedsPassword(false);
-  };
-
-  const resumeSetup = (error: unknown) => {
-    if (!(error instanceof ApiError)) throw error;
-    if (error.code === "REAUTH_REQUIRED" || error.code === "ENTITY_NOT_FOUND") {
-      setCode("");
-      setNeedsPassword(true);
-    }
-    if (error.code === "REAUTH_REQUIRED") return;
-    if (error.code !== "ENTITY_NOT_FOUND") throw error;
-    setSetup(undefined);
-    throw new Error("This setup expired. Confirm your password to start again.");
+    setStage("setup");
   };
 
   const enableFactor = async () => {
     if (chooseTokens && !choice) return;
-    try {
-      await confirmTotp(code.trim(), (chooseTokens && choice) || undefined);
-    } catch (error) {
-      return resumeSetup(error);
-    }
-    requireSession(session);
+    await confirmTotp(code.trim(), (chooseTokens && choice) || undefined);
+    requireMfaSession(session);
     refresh();
     notify("Authenticator Set Up");
     onEnrolled();
   };
 
-  const submit = () =>
+  const handleSetupError = (error: unknown) => {
+    if (!(error instanceof ApiError)) throw error;
+    if (error.code === "STEP_UP_REQUIRED" && stage !== "stepUp") {
+      setCode("");
+      setStage("stepUp");
+      return;
+    }
+    if (error.code === "REAUTH_REQUIRED") {
+      setCode("");
+      setStage("password");
+      return;
+    }
+    if (error.code !== "ENTITY_NOT_FOUND") throw error;
+    setSetup(undefined);
+    setCode("");
+    setStage("password");
+    throw new Error("This setup expired. Confirm your password to start again.");
+  };
+
+  const save = stage === "setup" ? enableFactor : openSetup;
+
+  const submit = (useKey: boolean) =>
     void run(async () => {
-      requireSession(session);
-      await (needsPassword ? verifyPassword() : enableFactor());
+      requireMfaSession(session);
+      if (stage === "password") {
+        setPassword("");
+        await confirmPassword(username, password);
+      }
+      if (stage === "stepUp") {
+        setProof("");
+        await (useKey ? securityKeyStepUp() : stepUp(proof));
+      }
+      try {
+        requireMfaSession(session);
+        await save();
+      } catch (error) {
+        handleSetupError(error);
+      }
     });
 
   return (
     <Dialog
-      key={needsPassword ? "password" : "setup"}
+      key={stage}
       title="Set Up Authenticator"
       onClose={close}
-      onSubmit={submit}
+      onSubmit={() => submit(false)}
       footer={
         <>
           <Button disabled={busy} onClick={close}>
             Cancel
           </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={busy || (!needsPassword && chooseTokens && !choice)}
-          >
-            {needsPassword ? "Confirm Password" : "Enable Two-Factor Sign-In"}
-          </Button>
+          {stage === "stepUp" && canUseKey && (
+            <Button disabled={busy} onClick={() => submit(true)}>
+              Use Passkey Or Security Key
+            </Button>
+          )}
+          {(stage !== "stepUp" || canUseCode) && (
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={busy || (stage === "setup" && chooseTokens && !choice)}
+            >
+              {stage === "password"
+                ? "Confirm Password"
+                : stage === "stepUp"
+                  ? "Confirm Code"
+                  : "Enable Two-Factor Sign-In"}
+            </Button>
+          )}
         </>
       }
     >
       <div className="flex flex-col gap-4">
-        {needsPassword ? (
+        {stage === "password" ? (
           <>
             <p>Confirm your password in this session to set up an authenticator app.</p>
             <Field
@@ -277,6 +384,14 @@ const EnrollDialog: FC<DialogProps & { username: string; onEnrolled: () => void 
               value={password}
               onChange={(event) => setPassword(event.currentTarget.value)}
             />
+          </>
+        ) : stage === "stepUp" ? (
+          <>
+            <p>Confirm two-factor sign-in to continue setting up your authenticator.</p>
+            {canUseCode && <FactorCode value={proof} onChange={setProof} />}
+            {!canUseCode && !canUseKey && (
+              <p>Use a browser that supports WebAuthn to confirm with a registered credential.</p>
+            )}
           </>
         ) : (
           setup && (
@@ -306,6 +421,8 @@ const ChangeDialog: FC<DialogProps & { action: Change; justEnrolled: boolean }> 
   justEnrolled,
   session,
   chooseTokens,
+  canUseCode,
+  canUseKey,
   onClose,
 }) => {
   const { busy, problem, run } = useAsync();
@@ -320,17 +437,27 @@ const ChangeDialog: FC<DialogProps & { action: Change; justEnrolled: boolean }> 
   const needsChoice = action === "remove" && chooseTokens;
   const needsStepUp = stage === "stepUp";
 
-  const verifySession = async (proof: string) => {
-    await stepUp(proof);
-    requireSession(session);
+  const blocked = !needsStepUp && needsChoice && !choice;
+  const submitLabel = needsStepUp ? "Confirm Code" : ACTIONS[action];
+  const submitVariant = needsStepUp || action === "generate" ? "primary" : "danger";
+  const title = needsStepUp ? "Confirm Two-Factor Sign-In" : ACTIONS[action];
+  const note = needsStepUp
+    ? "Confirm two-factor sign-in to continue."
+    : changeNote(action, justEnrolled);
+  const showImpact = !needsStepUp && action === "remove";
+  const showNewCode = stage === "freshCode" && canUseCode;
+
+  const verifySession = async (useKey: boolean) => {
+    await (useKey ? securityKeyStepUp() : stepUp(code));
+    requireMfaSession(session);
     setCode("");
     setStage("freshCode");
     refresh();
   };
 
-  const changeMfa = async (proof: string) => {
+  const changeMfa = async (proof: MfaProof) => {
     const changed = await applyChange(action, proof, (needsChoice && choice) || undefined);
-    requireSession(session);
+    requireMfaSession(session);
     refresh();
     if (changed) {
       setCodes(changed);
@@ -341,79 +468,67 @@ const ChangeDialog: FC<DialogProps & { action: Change; justEnrolled: boolean }> 
     onClose();
   };
 
-  const submit = () =>
+  const submit = (useKey: boolean) => {
+    if (blocked) return;
     void run(async () => {
-      requireSession(session);
-      const proof = code.trim();
-      if (needsStepUp) return verifySession(proof);
-      if (needsChoice && !choice) return;
-
+      requireMfaSession(session);
+      setCode("");
+      if (needsStepUp) return verifySession(useKey);
       try {
+        const proof = useKey ? await securityKeyProof() : code;
+        requireMfaSession(session);
         await changeMfa(proof);
       } catch (error) {
         if (!(error instanceof ApiError) || error.code !== "STEP_UP_REQUIRED") throw error;
-        setCode("");
         setStage("stepUp");
       }
     });
+  };
 
   if (codes) return <RecoveryCodes codes={codes} onClose={onClose} />;
 
   return (
     <Dialog
       key={stage}
-      title={needsStepUp ? "Confirm Two-Factor Sign-In" : ACTIONS[action]}
+      title={title}
       onClose={close}
-      onSubmit={submit}
+      onSubmit={() => submit(false)}
       footer={
-        <>
-          <Button disabled={busy} onClick={close}>
-            {justEnrolled ? "Set Up Later" : "Cancel"}
-          </Button>
-          <Button
-            type="submit"
-            variant={needsStepUp || action === "generate" ? "primary" : "danger"}
-            disabled={busy || (!needsStepUp && needsChoice && !choice)}
-          >
-            {needsStepUp ? "Confirm Code" : ACTIONS[action]}
-          </Button>
-        </>
+        <FactorButtons
+          busy={busy}
+          blocked={blocked}
+          showKey={canUseKey}
+          showSubmit={canUseCode}
+          submitLabel={submitLabel}
+          variant={submitVariant}
+          cancelLabel={justEnrolled ? "Set Up Later" : undefined}
+          onKey={() => submit(true)}
+          onClose={close}
+        />
       }
     >
       <div className="flex flex-col gap-4">
-        {needsStepUp ? (
-          <p>Confirm this session with an authenticator code or an unused recovery code.</p>
-        ) : (
-          <>
-            <p>
-              {justEnrolled
-                ? "Save recovery codes in case you lose access to your authenticator. Wait for a new code in the app before continuing."
-                : CHANGE_NOTES[action]}
-            </p>
-            {action === "remove" && (
-              <FactorImpact chooseTokens={chooseTokens} choice={choice} onChange={setChoice} />
-            )}
-            {stage === "freshCode" && (
-              <p>Wait for a new authenticator code, or enter a different unused recovery code.</p>
-            )}
-          </>
+        <p>{note}</p>
+        {showImpact && (
+          <FactorImpact chooseTokens={chooseTokens} choice={choice} onChange={setChoice} />
         )}
-        <Field
-          label="Authenticator Or Recovery Code"
-          autoComplete="one-time-code"
-          autoCapitalize="none"
-          spellCheck={false}
-          required
-          value={code}
-          onChange={(event) => setCode(event.currentTarget.value)}
-        />
+        {showNewCode && (
+          <p>Wait for a new authenticator code, or enter a different unused recovery code.</p>
+        )}
+        {canUseCode && <FactorCode value={code} onChange={setCode} />}
         <Problem text={problem} />
       </div>
     </Dialog>
   );
 };
 
-function applyChange(action: Change, proof: string, choice?: AccessTokenChoice) {
+function changeNote(action: Change, justEnrolled: boolean) {
+  return justEnrolled
+    ? "Save recovery codes in case you lose access to your authenticator. Wait for a new code in the app before continuing."
+    : CHANGE_NOTES[action];
+}
+
+function applyChange(action: Change, proof: MfaProof, choice?: AccessTokenChoice) {
   switch (action) {
     case "remove":
       return removeTotp(proof, choice);

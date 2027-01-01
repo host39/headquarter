@@ -1,5 +1,6 @@
 import { accessTokenChoiceSchema, type TotpSetupResponse } from "@rsauth/contracts";
 import { beginSignInTotp, type Challenge, confirmSignInTotp, verifyCode } from "@web/auth/account";
+import { supportsPasskeys, verifySecurityKey } from "@web/auth/webauthn";
 import { Button } from "@web/components/Button/Button";
 import { Field } from "@web/components/Form/Controls";
 import { Problem } from "@web/components/Form/Problem";
@@ -19,6 +20,7 @@ export const SecondStep: FC<{ step: Challenge; accessTokenChoice: boolean; back:
   const { busy, problem, run } = useAsync();
   const enrolling = step.status === "mfa_enrollment_required";
   const canUseCode = step.factors.includes("totp") || step.factors.includes("recovery_code");
+  const canUseKey = !enrolling && step.factors.includes("webauthn") && supportsPasskeys();
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     const value = formValues(event);
@@ -69,7 +71,16 @@ export const SecondStep: FC<{ step: Challenge; accessTokenChoice: boolean; back:
           </Button>
         </form>
       )}
-      {!enrolling && !canUseCode && (
+      {canUseKey && (
+        <Button
+          className="mt-3"
+          disabled={busy}
+          onClick={() => void run(() => verifySecurityKey(step))}
+        >
+          Use A Security Key
+        </Button>
+      )}
+      {!enrolling && !canUseCode && !canUseKey && (
         <Problem text="Use another configured sign-in method or contact your administrator." />
       )}
       <Problem text={problem} />
