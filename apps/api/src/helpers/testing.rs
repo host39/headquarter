@@ -280,6 +280,12 @@ pub async fn account(auth: &RsAuth, admin: &Account, username: &str, role: Role)
         .enroll_finish(step.token.expose(), &FakeOpaque::upload(PASSPHRASE))
         .await
         .expect("enrolled");
+    sign_in(auth, username).await
+}
+
+/// Opens another interactive session for an enrolled fixture account.
+pub async fn sign_in(auth: &RsAuth, username: &str) -> Account {
+    let opaque = auth.opaque().expect("password sign-in");
     let client = ClientInfo::default();
     let login = opaque
         .login_start(username, &FakeOpaque::request(), &client)

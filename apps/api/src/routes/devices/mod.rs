@@ -242,16 +242,33 @@ async fn firewall_status(
     HttpError,
 > {
     let id = parse(&device_id)?;
+    if !caller.reaches(Level::Administrator) {
+        return Err(DomainError::forbidden("Administrator access is required.").into());
+    }
+    let binding = session
+        .binding(&state.auth)
+        .await
+        .ok()
+        .filter(|(current, _)| *current == caller);
     let authorize = async || {
-        if !caller.reaches(Level::Administrator) || session.caller(&state.auth).await? != caller {
+        let current = match binding {
+            Some(binding) => session.binding(&state.auth).await? == binding,
+            None => session.caller(&state.auth).await? == caller,
+        };
+        if !current {
             return Err(DomainError::forbidden("Administrator access is required."));
         }
         let device = state.devices.get(&caller, id).await?;
         Ok(DeviceStamp::eligible(&device))
     };
     let status = if let Some(stamp) = authorize().await?
-        && let Some(read) = state.polls.firewall.start(id, stamp)
-    {
+        && let Some(read) = match (binding, caller.id()) {
+            (Some((_, session)), Some(caller)) => state
+                .polls
+                .firewall
+                .start_session_status(id, stamp, caller, session),
+            _ => state.polls.firewall.start(id, stamp),
+        } {
         let delivery = read
             .response(async || matches!(authorize().await, Ok(Some(current)) if current == stamp))
             .await;

@@ -7,19 +7,12 @@ use headquarter_protocol::firewall_policy::{
     FirewallPolicyResult, PolicyCacheProof, PolicyCacheStamp, PolicyConditional, PolicySnapshot,
 };
 
-use crate::helpers::firewall_reads::{ConnectionId, DeviceStamp, Duration, Instant, Uuid};
+use crate::helpers::firewall_reads::{ConnectionId, DeviceStamp, Duration, Instant, Scope, Uuid};
 
 const MIB: usize = 1024 * 1024;
 const MAX_BYTES: usize = 8 * MIB;
 const MAX_ENTRIES: usize = 64;
 const MAX_TTL_SECONDS: u64 = 3600;
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct Scope {
-    pub device: Uuid,
-    pub caller: Uuid,
-    pub session: Uuid,
-}
 
 pub(super) struct PolicyRead {
     pub scope: Scope,
