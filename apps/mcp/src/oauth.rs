@@ -194,12 +194,25 @@ fn loopback(url: &Url) -> bool {
     }
 }
 
-/// A signed-in connection: the account's session and what the connection may do with it.
-pub struct Grant {
-    /// The RSAuth session the sign-in opened; revoking it ends the grant.
-    pub session: Zeroizing<String>,
-    /// The person chose Read only on the sign-in page: no tool that changes anything.
+/// The upstream bearer and the route that can revoke it.
+#[derive(Clone)]
+pub struct Credential {
+    pub token: Zeroizing<String>,
     pub read_only: bool,
+}
+
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Credential")
+            .field("read_only", &self.read_only)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A signed-in connection and the Headquarter credential it acts with.
+pub struct Grant {
+    pub credential: Credential,
     pub client: String,
     /// The account's username as typed, lowercased: grants per account are bounded.
     pub account: String,
@@ -276,17 +289,17 @@ impl State {
     }
 
     /// Drops expired codes and tokens and idle grants; returns their sessions to sign out.
-    fn sweep(&mut self, now: Instant, idle: Duration) -> Vec<Zeroizing<String>> {
+    fn sweep(&mut self, now: Instant, idle: Duration) -> Vec<Credential> {
         let expired: Vec<Hash> = self
             .codes
             .iter()
             .filter(|(_, pending)| pending.expires <= now)
             .map(|(code, _)| *code)
             .collect();
-        let mut sessions: Vec<Zeroizing<String>> = expired
+        let mut sessions: Vec<Credential> = expired
             .iter()
             .filter_map(|code| self.codes.remove(code))
-            .map(|pending| pending.approval.grant.session)
+            .map(|pending| pending.approval.grant.credential)
             .collect();
         self.access.retain(|_, (_, expires)| *expires > now);
         let idle: Vec<Hash> = self
@@ -298,13 +311,13 @@ impl State {
         sessions.extend(
             idle.iter()
                 .filter_map(|id| self.end(id))
-                .map(|grant| grant.session.clone()),
+                .map(|grant| grant.credential.clone()),
         );
         sessions
     }
 
     /// Ends the oldest grants of `account` until one more fits; returns their sessions.
-    fn trim(&mut self, account: &str) -> Vec<Zeroizing<String>> {
+    fn trim(&mut self, account: &str) -> Vec<Credential> {
         let mut mine: Vec<(Instant, Hash)> = self
             .grants
             .iter()
@@ -316,7 +329,7 @@ impl State {
         mine.iter()
             .take(over)
             .filter_map(|(_, id)| self.end(id))
-            .map(|grant| grant.session.clone())
+            .map(|grant| grant.credential.clone())
             .collect()
     }
 }
@@ -346,7 +359,7 @@ impl Authority {
     }
 
     /// Ends what expired; returns the sessions to sign out.
-    pub fn sweep(&self) -> Vec<Zeroizing<String>> {
+    pub fn sweep(&self) -> Vec<Credential> {
         self.lock().sweep(Instant::now(), self.idle)
     }
 
@@ -358,7 +371,7 @@ impl Authority {
 
     /// True while another grant fits. Returns the grants that ended for being idle, whose
     /// sessions the caller signs out.
-    pub fn room(&self) -> (bool, Vec<Zeroizing<String>>) {
+    pub fn room(&self) -> (bool, Vec<Credential>) {
         let mut state = self.lock();
         let ended = state.sweep(Instant::now(), self.idle);
         let room = state.grants.len() + state.codes.len() < GRANTS && state.codes.len() < CODES;
@@ -367,10 +380,10 @@ impl Authority {
 
     /// Keeps an approval for its code exchange and returns the code, or gives its session back
     /// when the server is full, for the caller to sign out.
-    pub fn approve(&self, approval: Approval) -> Result<String, Zeroizing<String>> {
+    pub fn approve(&self, approval: Approval) -> Result<String, Credential> {
         let mut state = self.lock();
         if state.grants.len() + state.codes.len() >= GRANTS || state.codes.len() >= CODES {
-            return Err(approval.grant.session);
+            return Err(approval.grant.credential);
         }
         let code = token();
         state.codes.insert(
@@ -392,7 +405,7 @@ impl Authority {
         client: &str,
         redirect: &str,
         verifier: &str,
-    ) -> (Result<Tokens, Refusal>, Vec<Zeroizing<String>>) {
+    ) -> (Result<Tokens, Refusal>, Vec<Credential>) {
         let mut state = self.lock();
         let Some(pending) = state.codes.remove(&hash(code)) else {
             // A code that comes back ends its connection (RFC 9700, 4.14.2), but only when the
@@ -411,7 +424,7 @@ impl Authority {
                 .map(|(id, _)| *id);
             let ended = replayed
                 .and_then(|id| state.end(&id))
-                .map(|grant| grant.session.clone());
+                .map(|grant| grant.credential.clone());
             return (
                 Err(invalid_grant("The authorization code is unknown or used.")),
                 ended.into_iter().collect(),
@@ -430,7 +443,7 @@ impl Authority {
             None
         };
         if let Some(message) = refusal {
-            return (Err(invalid_grant(message)), vec![approval.grant.session]);
+            return (Err(invalid_grant(message)), vec![approval.grant.credential]);
         }
         let ended = state.trim(&approval.grant.account);
         let id = hash(&token());
@@ -467,7 +480,7 @@ impl Authority {
     /// Ends the grant that `refresh` was an earlier refresh token of, and returns its session:
     /// two hold the token, and one of them is not the client. The one exchanged last is
     /// forgiven for the retry time.
-    pub fn replayed(&self, refresh: &str) -> Option<Zeroizing<String>> {
+    pub fn replayed(&self, refresh: &str) -> Option<Credential> {
         let mut state = self.lock();
         let (family, _) = refresh.split_once('.')?;
         let spent = hash(refresh);
@@ -485,7 +498,7 @@ impl Authority {
             return None;
         }
         let id = *id;
-        state.end(&id).map(|grant| grant.session.clone())
+        state.end(&id).map(|grant| grant.credential.clone())
     }
 
     /// Exchanges a refresh token for new tokens; the old refresh token stops working.
@@ -587,8 +600,10 @@ mod tests {
 
     fn grant(client: &str) -> Grant {
         Grant {
-            session: Zeroizing::new("session".into()),
-            read_only: false,
+            credential: Credential {
+                token: Zeroizing::new("session".into()),
+                read_only: false,
+            },
             client: client.to_owned(),
             account: "alice".to_owned(),
         }

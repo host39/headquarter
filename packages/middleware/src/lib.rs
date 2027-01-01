@@ -20,8 +20,8 @@ pub mod request_logger;
 pub mod vault;
 
 pub use crate::auth::{
-    AuthConfig, Guard, Identity, RsAuth, Session, generate_setup, guard, level_of, register_first,
-    sign_in,
+    AuthConfig, Guard, Identity, ReadIdentity, RsAuth, Session, generate_setup, guard, level_of,
+    read_guard, register_first, require_read_only, sign_in,
 };
 pub use crate::cors::{CorsOptions, cors, origin};
 pub use crate::deadline::{REQUEST_TIMEOUT, deadline};

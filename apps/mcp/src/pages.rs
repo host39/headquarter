@@ -72,7 +72,7 @@ pub fn authorize(request: &Request<'_>, error: Option<&str>, username: &str) -> 
         .unwrap_or_default();
     let body = format!(
         r#"<h1>Connect to Headquarter</h1>
-<p><strong>{name}</strong> ({host}) asks to use your Headquarter account at {server}. After you sign in, it can do what your account can: read your devices, telemetry and Activity log, and request or decline changes (or only read, with Read only below), until you sign its session out in Headquarter.</p>
+<p><strong>{name}</strong> ({host}) asks to use your Headquarter account at {server}. After you sign in, it can do what your account can: read your devices, telemetry and Activity log, and request or decline changes. Read only lets the app see information and uses a credential that expires after one day.</p>
 {error}<form method="post" action="/authorize">{hidden}
 <label for="username">Username</label>
 <input type="text" id="username" name="username" autocomplete="username" required value="{username}">
@@ -81,7 +81,7 @@ pub fn authorize(request: &Request<'_>, error: Option<&str>, username: &str) -> 
 <label class="check"><input type="checkbox" name="read_only" value="on"> Read only: it can look at devices but not change them</label>
 <button type="submit">Sign in and allow</button>
 </form>
-<p class="note">This MCP server receives your password to sign you in, and whoever runs it holds your Headquarter session while you are connected, so it can do what your account can. Only sign in to a server you trust.</p>"#,
+<p class="note">This MCP server receives your password to sign you in, and the server keeps the credential for this connection. Only sign in to a server you trust.</p>"#,
         name = escape(request.client_name),
         host = escape(request.host),
         server = escape(request.server),

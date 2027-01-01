@@ -27,7 +27,7 @@ use headquarter_core::{
 };
 use headquarter_database::{DbConfig, DbSsl};
 use headquarter_mcp::client::Server;
-use headquarter_mcp::oauth::{Approval, Authority, Grant};
+use headquarter_mcp::oauth::{Approval, Authority, Credential, Grant};
 use headquarter_mcp::{Bridge, Profile, Store, http, signin};
 use headquarter_middleware::{AuthConfig, RsAuth, generate_setup, register_first};
 use headquarter_protocol::{CapabilityId, DevicePolicy, KeyHash, Keys, Platform};
@@ -88,15 +88,16 @@ fn config() -> AppConfig {
     }
 }
 
-async fn auth() -> RsAuth {
+async fn auth(fakes: &Fakes) -> RsAuth {
     let config = AuthConfig::builder()
         .public_url(SERVER)
         .setup_token(SETUP_TOKEN)
+        .read_credentials(true)
         .opaque_setup(Fakes::SETUP)
         .build()
         .expect("test auth config");
     RsAuth::builder()
-        .ports(Fakes::new().ports())
+        .ports(fakes.ports())
         .config(config)
         .build()
         .await
@@ -166,10 +167,14 @@ async fn session(auth: &RsAuth, token: &str) -> (String, Uuid) {
 }
 
 async fn world() -> World {
-    let auth = auth().await;
+    let fakes = Fakes::new();
+    let auth = auth(&fakes).await;
     let (admin, admin_id) = administrator(&auth).await;
     let (manager, _) = account(&auth, &admin, "manager", Role::Manager).await;
     let (user, user_id) = account(&auth, &admin, "user", Role::User).await;
+    fakes
+        .clock
+        .advance(Duration::from_secs(1).try_into().expect("test duration"));
     let repository = Arc::new(MemoryDevices::default());
     let clock = Arc::new(FixedClock::new());
     let devices = DeviceService::new(
@@ -277,6 +282,25 @@ async fn world() -> World {
 }
 
 impl World {
+    async fn read_token(&self, session: &str) -> String {
+        let server = Server::new(&self.base).expect("client");
+        let result = server
+            .send(
+                Method::POST,
+                "api/auth/read-credentials",
+                &[],
+                Some(session),
+                Some(&json!({"name": "fixture", "scopes": ["read"], "expiresInDays": 1})),
+            )
+            .await
+            .expect("credential request");
+        assert_eq!(result.status, 201, "{}", result.status);
+        result.body["data"]["token"]
+            .as_str()
+            .expect("credential")
+            .to_owned()
+    }
+
     fn bridge(&self, token: &str, read_only: bool) -> Bridge {
         let store = Store::File(self.folder.join(format!("{}.json", Uuid::now_v7())));
         store
@@ -284,6 +308,7 @@ impl World {
                 server: self.base.clone(),
                 token: token.to_owned(),
                 read_only,
+                delegated: read_only,
             })
             .expect("profile");
         Bridge::new(store)
@@ -427,7 +452,8 @@ async fn reads_are_scoped_and_changes_follow_the_account() {
     assert!(activity["total"].as_u64().expect("total") >= 2);
 
     // A read-only administrator lists and runs no change.
-    let mut watcher = world.bridge(&world.admin, true);
+    let read_token = world.read_token(&world.admin).await;
+    let mut watcher = world.bridge(&read_token, true);
     let listed = tools(&mut watcher).await;
     assert!(listed.contains(&"list_devices".to_owned()));
     assert!(!listed.contains(&"send_command".to_owned()));
@@ -515,8 +541,10 @@ async fn connect(
         redirect: REDIRECT.to_owned(),
         challenge: CHALLENGE.to_owned(),
         grant: Grant {
-            session: Zeroizing::new(session.to_owned()),
-            read_only,
+            credential: Credential {
+                token: Zeroizing::new(session.to_owned()),
+                read_only,
+            },
             client: client.to_owned(),
             account: session.to_owned(),
         },
@@ -645,8 +673,10 @@ async fn the_http_transport_signs_each_person_in_on_their_own() {
         redirect: REDIRECT.to_owned(),
         challenge: CHALLENGE.to_owned(),
         grant: Grant {
-            session: Zeroizing::new("spent-session".to_owned()),
-            read_only: false,
+            credential: Credential {
+                token: Zeroizing::new("spent-session".to_owned()),
+                read_only: false,
+            },
             client: client.clone(),
             account: "spent".to_owned(),
         },
@@ -715,7 +745,8 @@ async fn the_http_transport_signs_each_person_in_on_their_own() {
     let admin = connect(&app, &authority, &client, &world.admin, false).await;
     let admin_tools = listed(&app, admin["access_token"].as_str().expect("token")).await;
     assert!(admin_tools.contains(&"send_command".to_owned()));
-    let watcher = connect(&app, &authority, &client, &world.manager, true).await;
+    let read_token = world.read_token(&world.manager).await;
+    let watcher = connect(&app, &authority, &client, &read_token, true).await;
     let watcher_token = watcher["access_token"].as_str().expect("token");
     let watcher_tools = listed(&app, watcher_token).await;
     assert!(watcher_tools.contains(&"list_devices".to_owned()));
@@ -738,6 +769,22 @@ async fn the_http_transport_signs_each_person_in_on_their_own() {
             ],
         )
     };
+    let watcher_refresh = watcher["refresh_token"]
+        .as_str()
+        .expect("watcher refresh token");
+    let (status, _, rotated) = send(&app, refresh(watcher_refresh)).await;
+    assert_eq!(status, StatusCode::OK);
+    let upstream = Server::new(&world.base).expect("client");
+    signin::end_credential(&upstream, &read_token, true)
+        .await
+        .expect("self revoke");
+    let rotated_refresh = rotated["refresh_token"]
+        .as_str()
+        .expect("new watcher refresh token");
+    let (status, _, refused) = send(&app, refresh(rotated_refresh)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["error"], "invalid_grant");
+
     let old = user["refresh_token"].as_str().expect("refresh token");
     let (status, _, fresh) = send(&app, refresh(old)).await;
     assert_eq!(status, StatusCode::OK, "{fresh}");
@@ -775,6 +822,91 @@ async fn the_http_transport_signs_each_person_in_on_their_own() {
     let refresh_token = fresh["refresh_token"].as_str().expect("refresh token");
     let (_, _, refused) = send(&app, refresh(refresh_token)).await;
     assert_eq!(refused["error"], "invalid_grant");
+}
+
+#[tokio::test]
+async fn exchanging_a_session_keeps_only_a_revocable_read_credential() {
+    let world = world().await;
+    let server = Server::new(&world.base).expect("client");
+    let unrelated = world.read_token(&world.manager).await;
+    let read = signin::read_credential(&server, &world.admin, "fixture")
+        .await
+        .expect("exchange");
+
+    for token in [&world.admin, read.as_str()] {
+        let account = signin::account(&server, token, false)
+            .await
+            .expect("session route");
+        assert_eq!(account.status, 401);
+    }
+
+    let mut bridge = world.bridge(&read, true);
+    assert!(call(&mut bridge, "list_devices", json!({})).await.is_ok());
+    let me = call(&mut bridge, "whoami", json!({}))
+        .await
+        .expect("scoped account");
+    assert_eq!(me["role"], "administrator");
+    let from_env = |token: &str| {
+        Bridge::new(Store::Environment {
+            server: world.base.clone(),
+            token: token.to_owned(),
+            read_only: false,
+        })
+        .read_only(true)
+    };
+    assert!(
+        call(&mut from_env(&read), "list_devices", json!({}))
+            .await
+            .is_ok()
+    );
+    assert!(
+        call(&mut from_env(&world.manager), "list_devices", json!({}))
+            .await
+            .is_err()
+    );
+
+    let mut full_token = world.bridge(&world.manager, true);
+    assert!(
+        call(&mut full_token, "list_devices", json!({}))
+            .await
+            .is_err()
+    );
+
+    signin::end_credential(&server, &read, true)
+        .await
+        .expect("self revoke");
+    assert!(call(&mut bridge, "list_devices", json!({})).await.is_err());
+    signin::end_credential(&server, &read, true)
+        .await
+        .expect("repeat logout");
+    let account = signin::account(&server, &unrelated, true)
+        .await
+        .expect("unrelated credential");
+    assert_eq!(account.status, 200);
+}
+
+#[tokio::test]
+async fn logout_ends_a_session_from_an_earlier_read_only_profile() {
+    let world = world().await;
+    let server = Server::new(&world.base).expect("client");
+    let store = Store::File(world.folder.join("earlier.json"));
+    let legacy = serde_json::from_value::<Profile>(json!({
+        "server": world.base, "token": world.user, "readOnly": true
+    }))
+    .expect("earlier profile");
+    store.save(&legacy).expect("save");
+    let mut bridge = Bridge::new(Store::File(world.folder.join("earlier.json")));
+    let listed = tools(&mut bridge).await;
+    assert!(!listed.contains(&"decline_command".to_owned()));
+    assert!(call(&mut bridge, "list_devices", json!({})).await.is_err());
+    headquarter_mcp::commands::logout(&store)
+        .await
+        .expect("end original session");
+    assert!(store.load().expect("read profile").is_none());
+    let me = signin::account(&server, &world.user, false)
+        .await
+        .expect("session response");
+    assert_eq!(me.status, 401);
 }
 
 /// A hub reached at an internal address takes a password sign-in only when it was made for the

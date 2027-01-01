@@ -246,6 +246,7 @@ People sign in through [RSAuth](https://github.com/atb00ker/rsauth) ([ADR-005](.
 | `AUTH_WEBAUTHN_RP_ID` | With WebAuthn | none | Stable relying-party domain. Changing it makes existing keys unusable |
 | `AUTH_WEBAUTHN_ORIGINS` | With WebAuthn | none | Comma-separated exact HTTPS origins. Include `AUTH_PUBLIC_URL`. Local HTTP is available on localhost |
 | `AUTH_WEBAUTHN_RP_NAME` | No | MFA issuer | The name shown in the browser's security-key prompt |
+| `AUTH_READ_CREDENTIALS` | No | `false` | Enable server-enforced [read-only MCP credentials](mcp.md). Personal access token issuance can stay disabled |
 | `AUTH_ACCESS_TOKENS_END_ON_FACTOR_CHANGE` | No | `true` | With `AUTH_ACCESS_TOKENS=true`, set to `false` to require an explicit choice when a factor changes. Otherwise leave unset |
 
 ### Account Mail

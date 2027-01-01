@@ -14,6 +14,7 @@ use crate::client::Server;
 use crate::error::{McpError, McpResult};
 use crate::profile::{Profile, Store};
 use crate::rpc::{self, Outcome, Step};
+use crate::signin;
 use crate::tools::{self, Access};
 
 pub struct Bridge {
@@ -37,6 +38,12 @@ impl Bridge {
     #[must_use]
     pub fn read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        if let Store::Environment {
+            read_only: mode, ..
+        } = &mut self.store
+        {
+            *mode |= read_only;
+        }
         self
     }
 
@@ -84,7 +91,15 @@ impl Bridge {
             Ok(None) => return stranded(message, McpError::SignedOut),
             Err(error) => return stranded(message, error),
         };
-        let read_only = self.read_only || profile.read_only;
+        let read_only = self.read_only || profile.read_only || profile.delegated;
+        if read_only && !profile.delegated {
+            return stranded(
+                message,
+                McpError::Usage(
+                    "Run `headquarter-mcp login --read-only` to get a read credential.".into(),
+                ),
+            );
+        }
         let server = match self.server(&profile) {
             Ok(server) => server,
             Err(error) => return stranded(message, error),
@@ -154,7 +169,7 @@ pub async fn respond(
         Step::Answer(answer) => return Ok(Some(answer)),
         Step::Call(call) => call,
     };
-    let outcome = match tool(server, token, &call).await {
+    let outcome = match tool(server, token, read_only, &call).await {
         Ok(data) => Outcome::Done(data),
         Err(McpError::Expired) => return Err(McpError::Expired),
         Err(error) => Outcome::Refused(error.to_string()),
@@ -169,7 +184,13 @@ fn stranded(message: Value, error: McpError) -> Option<Value> {
         let id = message.get("id").cloned()?;
         return Some(rpc::answer(id, Outcome::Refused(error.to_string())));
     }
-    match rpc::handle(message, Access::default()) {
+    match rpc::handle(
+        message,
+        Access {
+            read_only: true,
+            administrator: false,
+        },
+    ) {
         Step::Answer(answer) => Some(answer),
         Step::Silent | Step::Call(_) => None,
     }
@@ -183,9 +204,7 @@ async fn access(server: &Server, token: &str, read_only: bool, role: bool) -> Mc
         administrator: false,
     };
     if role {
-        let me = server
-            .send(Method::GET, "api/auth/me", &[], Some(token), None)
-            .await?;
+        let me = signin::account(server, token, read_only).await?;
         if !me.ok() {
             return Err(me.error());
         }
@@ -195,13 +214,25 @@ async fn access(server: &Server, token: &str, read_only: bool, role: bool) -> Mc
 }
 
 /// Runs a tool for the account of `token` and returns the API's data.
-async fn tool(server: &Server, token: &str, call: &rpc::Call) -> McpResult<Value> {
+async fn tool(server: &Server, token: &str, read_only: bool, call: &rpc::Call) -> McpResult<Value> {
     let request = tools::request(&call.name, &call.arguments)?
         .ok_or_else(|| McpError::Usage(format!("Unknown tool: {}.", call.name)))?;
+    let path = if call.name == "whoami" {
+        signin::account_path(read_only).to_owned()
+    } else if read_only {
+        let path = request
+            .path
+            .strip_prefix("api/v1/")
+            .filter(|_| request.method == Method::GET)
+            .ok_or_else(|| McpError::Refused("This connection only supports reads.".into()))?;
+        format!("api/mcp/v1/{path}")
+    } else {
+        request.path
+    };
     let answer = server
         .send(
             request.method,
-            &request.path,
+            &path,
             &request.query,
             Some(token),
             request.body.as_ref(),
