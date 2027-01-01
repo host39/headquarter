@@ -11,6 +11,6 @@ pub use crate::domains::commands::entities::{
     Command, CommandState, DECLINED, PERMISSION_REMOVED, RESULT_WAIT, SENDER_REMOVED, WAIT,
     WITHDRAWN,
 };
-pub use crate::domains::commands::repositories::CommandRepository;
+pub use crate::domains::commands::repositories::{CommandRepository, MAX_WAITING, queue_full};
 pub use crate::domains::commands::services::CommandService;
 pub(crate) use crate::domains::commands::services::withdraw;

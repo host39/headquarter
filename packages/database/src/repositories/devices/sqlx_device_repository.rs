@@ -1094,6 +1094,58 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
+    async fn concurrent_command_batches_respect_queue_capacity() -> Result<(), BoxError> {
+        use headquarter_core::{Command, MAX_WAITING};
+
+        let setup = setup().await?;
+        let token = setup.token(None, false).await?;
+        let device = setup.service.enroll(enroll(&token, key())).await?;
+        let Caller::Account { id: actor, .. } = setup.admin else {
+            unreachable!("the fixture creates an administrator");
+        };
+        let now = Timestamp::now();
+        let queued = || Command {
+            id: Uuid::now_v7(),
+            device: device.id,
+            action: Action::AgentUpdate(Update {
+                version: "999.0.0".to_owned(),
+            }),
+            state: CommandState::Queued,
+            reason: None,
+            requested_by: actor,
+            approved_by: None,
+            created_at: now,
+            approved_at: None,
+            sent_at: None,
+            finished_at: None,
+            expires_at: Some(now + jiff::SignedDuration::from_hours(1)),
+        };
+        let existing: Vec<_> = (1..MAX_WAITING).map(|_| queued()).collect();
+        setup.repository.insert_commands(&existing, &[]).await?;
+
+        let first = [queued()];
+        let second = [queued()];
+        let (left, right) = tokio::join!(
+            setup.repository.insert_commands(&first, &[]),
+            setup.repository.insert_commands(&second, &[]),
+        );
+        let waiting = setup.repository.waiting(device.id).await?.len();
+        sqlx::query("DELETE FROM commands WHERE device_id = $1")
+            .bind(device.id)
+            .execute(&setup.pool)
+            .await?;
+
+        let rejected = match (left, right) {
+            (Ok(()), Err(error)) | (Err(error), Ok(())) => error,
+            other => panic!("expected exactly one accepted command, got {other:?}"),
+        };
+        assert_eq!(rejected.code(), "TOO_MANY_COMMANDS");
+        assert_eq!(waiting, usize::from(MAX_WAITING));
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
     async fn runs_commands_and_lists_activity() -> Result<(), BoxError> {
         let setup = setup().await?;
         let owner = account(&setup.pool).await?;
