@@ -152,6 +152,73 @@ fn session(answer: &Answer) -> McpResult<Zeroizing<String>> {
         .ok_or_else(|| McpError::Refused("the sign-in answer has no token".into()))
 }
 
+/// Converts the interactive session to a read credential and ends the temporary session.
+pub async fn read_credential(
+    server: &Server,
+    interactive: &str,
+    name: &str,
+) -> McpResult<Zeroizing<String>> {
+    let body = json!({ "name": name, "scopes": ["read"], "expiresInDays": 1 });
+    let result = server
+        .send(
+            Method::POST,
+            "api/auth/read-credentials",
+            &[],
+            Some(interactive),
+            Some(&body),
+        )
+        .await
+        .and_then(|answer| match answer.status {
+            201 => session(&answer),
+            404 => Err(McpError::Usage(
+                "An administrator must enable AUTH_READ_CREDENTIALS on the Headquarter server."
+                    .into(),
+            )),
+            _ => Err(answer.error()),
+        });
+    if let Err(error) = sign_out(server, interactive).await {
+        if let Ok(credential) = result {
+            let _ = end_credential(server, &credential, true).await;
+        }
+        return Err(error);
+    }
+    result
+}
+
+/// Read-only clients use the server's separate scoped identity route.
+pub async fn account(server: &Server, token: &str, read_only: bool) -> McpResult<Answer> {
+    server
+        .send(Method::GET, account_path(read_only), &[], Some(token), None)
+        .await
+}
+
+pub(crate) fn account_path(read_only: bool) -> &'static str {
+    if read_only {
+        "api/mcp/v1/me"
+    } else {
+        "api/auth/me"
+    }
+}
+
+pub async fn end_credential(server: &Server, token: &str, read_only: bool) -> McpResult<()> {
+    if !read_only {
+        return sign_out(server, token).await;
+    }
+    let answer = server
+        .send(
+            Method::DELETE,
+            "api/auth/read-credentials/current",
+            &[],
+            Some(token),
+            None,
+        )
+        .await?;
+    if answer.status == 204 || answer.status == 401 {
+        return Ok(());
+    }
+    Err(answer.error())
+}
+
 /// Ends the session on the server. A session the server no longer knows is ended too.
 pub async fn sign_out(server: &Server, token: &str) -> McpResult<()> {
     let answer = server

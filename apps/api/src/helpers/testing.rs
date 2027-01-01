@@ -67,14 +67,20 @@ pub const SETUP_TOKEN: &str = "test-only-setup-token";
 
 /// RSAuth on in-memory fakes, with password sign-in and a fixed setup token.
 pub async fn auth() -> RsAuth {
+    test_auth(&Fakes::new(), false, false).await
+}
+
+pub async fn test_auth(fakes: &Fakes, read_credentials: bool, access_tokens: bool) -> RsAuth {
     let config = AuthConfig::builder()
         .public_url(SERVER)
+        .read_credentials(read_credentials)
+        .access_tokens(access_tokens)
         .setup_token(SETUP_TOKEN)
         .opaque_setup(Fakes::SETUP)
         .build()
         .expect("test auth config");
     RsAuth::builder()
-        .ports(Fakes::new().ports())
+        .ports(fakes.ports())
         .config(config)
         .build()
         .await

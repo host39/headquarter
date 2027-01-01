@@ -3,7 +3,6 @@
 
 use std::io::{BufRead, Write};
 
-use hyper::Method;
 use zeroize::Zeroizing;
 
 use crate::client::{AGENT, Server};
@@ -69,28 +68,48 @@ pub async fn login(store: &Store, name: &str, options: Login) -> McpResult<()> {
             )),
         }
     };
-    let me = server
-        .send(Method::GET, "api/auth/me", &[], Some(&token), None)
-        .await?;
-    if !me.ok() {
-        return Err(me.error());
-    }
-    if let Some(old) = store
-        .load()
-        .ok()
-        .flatten()
-        .filter(|old| old.token != *token)
-        && signin::sign_out(&Server::new(&old.server)?, &old.token)
+    let token = if options.read_only {
+        signin::read_credential(&server, &token, "Headquarter MCP").await?
+    } else {
+        token
+    };
+    let verified = signin::account(&server, &token, options.read_only)
+        .await
+        .and_then(|answer| {
+            if answer.ok() {
+                Ok(answer)
+            } else {
+                Err(answer.error())
+            }
+        });
+    let result = verified.and_then(|me| {
+        let old = store.load()?;
+        store.save(&Profile {
+            server: server.base().to_owned(),
+            token: token.to_string(),
+            read_only: options.read_only,
+            delegated: options.read_only,
+        })?;
+        Ok((me, old))
+    });
+    let (me, old) = match result {
+        Ok(result) => result,
+        Err(error) => {
+            if options.read_only || !options.token {
+                let _ = signin::end_credential(&server, &token, options.read_only).await;
+            }
+            return Err(error);
+        }
+    };
+    if let Some(old) = old.filter(|old| old.token != *token)
+        && signin::end_credential(&Server::new(&old.server)?, &old.token, old.delegated)
             .await
             .is_err()
     {
-        say("The earlier session could not be ended. End it in Headquarter under Settings.");
+        say(
+            "The earlier credential could not be ended. Revoke it in Headquarter if it is still active.",
+        );
     }
-    store.save(&Profile {
-        server: server.base().to_owned(),
-        token: token.to_string(),
-        read_only: options.read_only,
-    })?;
     say(&format!(
         "Signed in as {} ({}){}.",
         me.body["data"]["username"].as_str().unwrap_or("?"),
@@ -106,13 +125,17 @@ pub async fn login(store: &Store, name: &str, options: Login) -> McpResult<()> {
 pub async fn logout(store: &Store) -> McpResult<()> {
     if let Some(profile) = store.load()? {
         // Kept on failure, so that a second try can still end the session.
-        signin::sign_out(&Server::new(&profile.server)?, &profile.token)
-            .await
-            .map_err(|error| {
-                McpError::Usage(format!(
-                    "Not signed out, the session goes on: {error} Try again, or end it in Headquarter under Settings."
-                ))
-            })?;
+        signin::end_credential(
+            &Server::new(&profile.server)?,
+            &profile.token,
+            profile.delegated,
+        )
+        .await
+        .map_err(|error| {
+            McpError::Usage(format!(
+                "Could not end the Headquarter credential: {error} Try signing out again."
+            ))
+        })?;
     }
     store.remove()?;
     say("Signed out.");
@@ -121,9 +144,12 @@ pub async fn logout(store: &Store) -> McpResult<()> {
 
 pub async fn status(store: &Store) -> McpResult<()> {
     let profile = store.load()?.ok_or(McpError::SignedOut)?;
-    let me = Server::new(&profile.server)?
-        .send(Method::GET, "api/auth/me", &[], Some(&profile.token), None)
-        .await?;
+    let me = signin::account(
+        &Server::new(&profile.server)?,
+        &profile.token,
+        profile.read_only,
+    )
+    .await?;
     if !me.ok() {
         return Err(me.error());
     }

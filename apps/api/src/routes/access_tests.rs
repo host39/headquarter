@@ -11,20 +11,25 @@ use axum::http::{Method, Request, StatusCode};
 use headquarter_core::testing::MemoryHubKeys;
 use headquarter_core::{DeviceService, Enroll};
 use headquarter_protocol::{KeyHash, Platform, Token};
+use jiff::SignedDuration;
 use rsauth::Role;
+use rsauth::testing::Fakes;
 use serde_json::json;
 
 use crate::helpers::accounts::AuthAccounts;
 use crate::helpers::testing::{
-    Account, PIN, Services, account, administrator, auth, config, send, services, with_services,
+    Account, PIN, Services, account, administrator, auth, config, send, services, test_auth,
+    with_services,
 };
 use crate::routes::router;
 
 /// Calls `method path` in a fresh hub with one device, as each caller, and returns the statuses.
 async fn statuses(method: &str, path: &str) -> Vec<u16> {
+    let scoped = path.starts_with("/api/mcp/");
     let mut statuses = Vec::new();
     for caller in 0..5 {
-        let auth = auth().await;
+        let fakes = Fakes::new();
+        let auth = test_auth(&fakes, scoped, false).await;
         let admin = administrator(&auth).await;
         let member = account(&auth, &admin, "member", Role::User).await;
         let manager = account(&auth, &admin, "manager", Role::Manager).await;
@@ -57,7 +62,15 @@ async fn statuses(method: &str, path: &str) -> Vec<u16> {
             })),
             _ => Some(json!({})),
         };
-        let response = send(app, build(method, &path, account[caller], body)).await;
+        let mut caller = account[caller];
+        let reader;
+        if scoped && let Some(session) = caller {
+            // Credential creation must be strictly after password enrollment ended prior access.
+            fakes.clock.advance(SignedDuration::from_secs(1));
+            reader = issue(&app, session).await;
+            caller = Some(&reader);
+        }
+        let response = send(app, build(method, &path, caller, body)).await;
         statuses.push(response.status.as_u16());
     }
     statuses
@@ -246,7 +259,7 @@ fn build(
 /// The device of the hub for the ids of devices, and something that names nothing for the rest.
 fn fill(path: &str, device: &str) -> String {
     let mut path = path.to_owned();
-    if path.starts_with("/api/v1/devices/{") {
+    if path.starts_with("/api/v1/devices/{") || path.starts_with("/api/mcp/v1/devices/{") {
         let from = path.find('{').expect("parameter");
         let to = path.find('}').expect("parameter");
         path.replace_range(from..=to, device);
@@ -364,4 +377,212 @@ async fn broken_requests_are_refused_and_never_fail_the_hub() {
             }
         }
     }
+}
+
+async fn issue(app: &axum::Router, session: &Account) -> Account {
+    let body = json!({ "name": "MCP", "scopes": ["read"], "expiresInDays": 1 });
+    let response = send(
+        app.clone(),
+        build(
+            "POST",
+            "/api/auth/read-credentials",
+            Some(session),
+            Some(body),
+        ),
+    )
+    .await;
+    assert_eq!(response.status, 201);
+    Account {
+        id: session.id,
+        token: response.body["data"]["token"]
+            .as_str()
+            .expect("access token")
+            .to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn mcp_readers_keep_the_same_device_and_role_limits() {
+    let auth = test_auth(&Fakes::new(), true, false).await;
+    let (_, document) = router(&auth).split_for_parts();
+    let mut reads = std::collections::BTreeSet::from([
+        "activity",
+        "apps/{appKey}/logs",
+        "commands/{commandId}",
+        "devices",
+        "devices/{deviceId}",
+        "devices/{deviceId}/commands",
+        "devices/{deviceId}/sharing",
+        "devices/{deviceId}/telemetry",
+        "devices/{deviceId}/telemetry/{fieldId}",
+        "me",
+    ]);
+    for (path, item) in &document.paths.paths {
+        let Some(suffix) = path.strip_prefix("/api/mcp/v1/") else {
+            continue;
+        };
+        assert!(reads.remove(suffix), "unexpected MCP read {path}");
+        let get = item.get.as_ref().expect("GET");
+        assert!(
+            get.operation_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("mcp_"))
+        );
+        assert!(get.security.is_some());
+        assert!(
+            item.post.is_none()
+                && item.patch.is_none()
+                && item.put.is_none()
+                && item.delete.is_none(),
+            "{path}"
+        );
+        let session = if suffix == "me" {
+            "/api/auth/me".to_owned()
+        } else {
+            format!("/api/v1/{suffix}")
+        };
+        assert_eq!(
+            statuses("GET", path).await,
+            statuses("GET", &session).await,
+            "{path}"
+        );
+    }
+    assert!(reads.is_empty(), "missing MCP reads {reads:?}");
+}
+
+#[tokio::test]
+async fn mcp_reads_require_scoped_tokens_and_cannot_change_anything() {
+    let me = "/api/mcp/v1/me";
+    let disabled = crate::helpers::testing::app().await;
+    assert_eq!(
+        send(disabled, build("GET", me, None, None)).await.status,
+        404
+    );
+    let fakes = Fakes::new();
+    let auth = test_auth(&fakes, true, false).await;
+    let admin = administrator(&auth).await;
+    let app = crate::helpers::testing::with_auth(auth.clone());
+    fakes.clock.advance(SignedDuration::from_secs(1));
+    let reader = issue(&app, &admin).await;
+    let result = send(app.clone(), build("GET", me, Some(&reader), None)).await;
+    assert_eq!(result.status, 200);
+    assert_eq!(result.headers[CACHE_CONTROL], "no-store");
+    assert_eq!(
+        result.body["data"],
+        json!({ "username": "admin", "role": "administrator", "readOnly": true })
+    );
+    for (method, path, caller, expected) in [
+        ("GET", me, &admin, 401),
+        ("GET", "/api/mcp/v1/devices", &admin, 401),
+        ("GET", "/api/v1/devices", &reader, 401),
+        ("GET", "/api/auth/me", &reader, 401),
+        ("GET", "/api/admin/users", &reader, 401),
+        ("POST", "/api/v1/commands", &reader, 401),
+        ("POST", "/api/auth/read-credentials", &reader, 401),
+        ("POST", "/api/mcp/v1/commands", &reader, 404),
+        (
+            "DELETE",
+            "/api/mcp/v1/devices/00000000-0000-7000-8000-000000000000",
+            &reader,
+            405,
+        ),
+        (
+            "PATCH",
+            "/api/mcp/v1/devices/00000000-0000-7000-8000-000000000000/sharing",
+            &reader,
+            405,
+        ),
+    ] {
+        assert_eq!(
+            send(app.clone(), build(method, path, Some(caller), None))
+                .await
+                .status,
+            expected,
+            "{method} {path}"
+        );
+    }
+    let revoke = "/api/auth/read-credentials/current";
+    assert_eq!(
+        send(app.clone(), build("DELETE", revoke, Some(&reader), None))
+            .await
+            .status,
+        204
+    );
+    assert_eq!(
+        send(app, build("GET", me, Some(&reader), None))
+            .await
+            .status,
+        401
+    );
+}
+
+#[tokio::test]
+async fn mcp_refuses_broad_tokens_when_personal_tokens_are_enabled() {
+    let fakes = Fakes::new();
+    let auth = test_auth(&fakes, true, true).await;
+    let admin = administrator(&auth).await;
+    fakes.clock.advance(SignedDuration::from_secs(1));
+    let app = crate::helpers::testing::with_auth(auth);
+    let issued = send(
+        app.clone(),
+        build(
+            "POST",
+            "/api/auth/tokens",
+            Some(&admin),
+            Some(json!({
+                "name": "operator", "scopes": ["read", "write"], "expiresInDays": 1
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(issued.status, 201);
+    let token = Account {
+        id: admin.id,
+        token: issued.body["data"]["token"]
+            .as_str()
+            .expect("personal token")
+            .to_owned(),
+    };
+    let result = send(app, build("GET", "/api/mcp/v1/devices", Some(&token), None)).await;
+    assert_eq!(result.status, 403);
+}
+
+#[tokio::test]
+async fn mcp_log_reads_stop_after_the_administrator_loses_access() {
+    let fakes = Fakes::new();
+    let auth = test_auth(&fakes, true, false).await;
+    let admin = administrator(&auth).await;
+    let operator = account(&auth, &admin, "operator", Role::Administrator).await;
+    let manager = account(&auth, &admin, "manager", Role::Manager).await;
+    let services = services();
+    let file = "apps:\n  wiki:\n    name: Wiki\n    address: https://wiki.example.test\n    access: public\n";
+    assert_eq!(services.apps.load(file).await.expect("apps"), None);
+    let app = with_services(config(), auth, services);
+    fakes.clock.advance(SignedDuration::from_secs(1));
+    let reader = issue(&app, &operator).await;
+    let limited = issue(&app, &manager).await;
+    let logs = "/api/mcp/v1/apps/wiki/logs";
+    for (caller, status) in [(&reader, 200), (&limited, 403)] {
+        assert_eq!(
+            send(app.clone(), build("GET", logs, Some(caller), None))
+                .await
+                .status,
+            status
+        );
+    }
+    fakes.clock.advance(SignedDuration::from_secs(1));
+    let path = format!("/api/admin/users/{}", operator.id);
+    let demote = build(
+        "PATCH",
+        &path,
+        Some(&admin),
+        Some(json!({ "role": "user" })),
+    );
+    assert_eq!(send(app.clone(), demote).await.status, 200);
+    assert_eq!(
+        send(app, build("GET", logs, Some(&reader), None))
+            .await
+            .status,
+        401
+    );
 }

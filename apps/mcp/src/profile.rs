@@ -21,11 +21,14 @@ use crate::error::{McpError, McpResult};
 pub struct Profile {
     /// The API's base URL.
     pub server: String,
-    /// The rsauth session token.
+    /// The RSAuth bearer.
     pub token: String,
     /// Only the tools that never change anything are listed and run.
     #[serde(default)]
     pub read_only: bool,
+    /// Which upstream endpoint can end the credential. Older profiles hold sessions.
+    #[serde(default)]
+    pub delegated: bool,
 }
 
 impl std::fmt::Debug for Profile {
@@ -113,6 +116,7 @@ impl Store {
                     server: server.clone(),
                     token: token.clone(),
                     read_only: *read_only,
+                    delegated: *read_only,
                 }));
             }
         };
@@ -207,6 +211,7 @@ mod tests {
             server: "https://example.com/".into(),
             token: "secret-token".into(),
             read_only: false,
+            delegated: false,
         };
         assert!(!format!("{profile:?}").contains("secret-token"));
     }
@@ -230,6 +235,7 @@ mod tests {
             server: "https://example.com/".into(),
             token: "token".into(),
             read_only: true,
+            delegated: true,
         };
         store.save(&profile).expect("save");
         let mode = std::fs::metadata(&path).expect("file").permissions().mode();

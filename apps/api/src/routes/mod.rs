@@ -18,6 +18,7 @@ pub mod health;
 pub mod hub_key;
 pub mod jobs;
 pub mod logs;
+mod mcp;
 pub mod releases;
 pub mod telemetry;
 pub mod web;
@@ -51,6 +52,9 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
                 headquarter_middleware::vault::device_only_vault,
             )),
         );
+    if auth.read_credentials().is_some() {
+        router = router.merge(mcp::router(auth));
+    }
     mark_sessions(router.get_openapi_mut());
     router
 }

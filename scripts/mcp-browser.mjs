@@ -80,6 +80,7 @@ try {
   await page.goto(`${server}/authorize?${new URLSearchParams(request)}`);
   await page.fill('input[name="username"]', username);
   await page.fill('input[name="password"]', password);
+  await page.check('input[name="read_only"]');
   await page.click('button[type="submit"]');
   await page.waitForURL(`${callback}?**`, { timeout: 30_000 });
   const code = new URL(page.url()).searchParams.get("code");
@@ -103,7 +104,15 @@ try {
   );
   assert.equal(called.error, undefined, JSON.stringify(called.error));
   assert.notEqual(called.result.isError, true, JSON.stringify(called.result));
-  process.stdout.write("Signed in with a browser and called a tool.\n");
+  const tools = await post(
+    "/mcp",
+    { jsonrpc: "2.0", id: 2, method: "tools/list" },
+    { Accept: "application/json", Authorization: `Bearer ${tokens.access_token}` }
+  );
+  const names = tools.result.tools.map((tool) => tool.name);
+  assert.ok(names.includes("app_logs"), "read-only admin retains administrator reads");
+  assert.ok(!names.includes("send_command") && !names.includes("decline_command"));
+  process.stdout.write("Signed in read-only with a browser and checked the scoped tools.\n");
 } finally {
   await browser.close();
   other.close();

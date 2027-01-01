@@ -4,16 +4,19 @@
 //! route group sits behind [`guard`] for its access level, and handlers read the caller with
 //! [`Identity`], so no handler names an RSAuth type.
 
-use axum::extract::FromRequestParts;
+use axum::extract::{FromRequestParts, Request};
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
+use axum::middleware::Next;
+use axum::response::Response;
 use headquarter_core::{BoxError, Caller, DomainError, Level};
 use rsauth::base64url::encode;
 pub use rsauth::opaque::generate_setup;
 use rsauth::opaque::{ClientError, Login, Registration};
 pub use rsauth::{AuthConfig, Guard, RsAuth};
 use rsauth::{
-    AuthError, ClientInfo, OptionalAuthUser, Principal, Role, SignedIn, bearer, bind_to_server,
+    AuthError, AuthUser, ClientInfo, OptionalAuthUser, Principal, Role, Scope, SignedIn, bearer,
+    bind_to_server,
 };
 use uuid::Uuid;
 
@@ -27,6 +30,49 @@ pub fn guard(auth: &RsAuth, level: Level) -> Guard {
         Level::User => auth.guard(),
         Level::Manager => auth.guard().require(Role::Manager),
         Level::Administrator => auth.guard().require(Role::Administrator),
+    }
+}
+
+/// Service reads require an RSAuth access credential with the read scope.
+pub fn read_guard(auth: &RsAuth) -> Guard {
+    auth.guard().scope(Scope::Read)
+}
+
+/// Dedicated MCP reads require a credential with no wider scope.
+pub async fn require_read_only(
+    user: AuthUser,
+    request: Request,
+    next: Next,
+) -> Result<Response, HttpError> {
+    if !user
+        .access
+        .as_ref()
+        .is_some_and(|access| access.scopes == [Scope::Read])
+    {
+        return Err(HttpError::Auth(Box::new(
+            AuthError::forbidden("A read-only credential is required.").into(),
+        )));
+    }
+    Ok(next.run(request).await)
+}
+
+/// Only the verified fields a service client needs to check its identity and permissions.
+pub struct ReadIdentity {
+    pub username: String,
+    pub role: &'static str,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for ReadIdentity {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let user = AuthUser::from_request_parts(parts, state)
+            .await
+            .map_err(|error| HttpError::Auth(Box::new(error)))?;
+        Ok(Self {
+            username: user.username.as_str().to_owned(),
+            role: user.role.as_str(),
+        })
     }
 }
 

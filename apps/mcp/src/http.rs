@@ -24,7 +24,6 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router, middleware};
-use hyper::Method;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use url::{Host, Url};
@@ -33,7 +32,7 @@ use zeroize::Zeroizing;
 use crate::client::{AGENT, Server};
 use crate::error::{McpError, McpResult};
 use crate::listen;
-use crate::oauth::{Approval, Authority, Client, Grant, Refusal, Tokens};
+use crate::oauth::{Approval, Authority, Client, Credential, Grant, Refusal, Tokens};
 use crate::pages;
 use crate::rpc::{self, VERSIONS};
 use crate::serve::respond;
@@ -95,11 +94,14 @@ impl Hosted {
     }
 
     /// Signs sessions out in the background (grants that ended, sign-ins that did not finish).
-    fn sign_out(self: &Arc<Self>, sessions: Vec<Zeroizing<String>>) {
-        for session in sessions {
+    fn sign_out(self: &Arc<Self>, credentials: Vec<Credential>) {
+        for credential in credentials {
             let hosted = Arc::clone(self);
             tokio::spawn(async move {
-                if let Err(error) = signin::sign_out(&hosted.server, &session).await {
+                if let Err(error) =
+                    signin::end_credential(&hosted.server, &credential.token, credential.read_only)
+                        .await
+                {
                     tracing::warn!(error = %error, "mcp.oauth.sign-out-failed");
                 }
             });
@@ -536,13 +538,20 @@ async fn sign_in(
     };
     hosted.visitors.give_back(visitor);
     let read_only = hosted.read_only || params.contains_key("read_only");
+    let token = if read_only {
+        match signin::read_credential(&hosted.server, &session, "Headquarter MCP").await {
+            Ok(credential) => credential,
+            Err(error) => return again(&readable(&error), StatusCode::FORBIDDEN),
+        }
+    } else {
+        session
+    };
     let approval = Approval {
         client: checked.client_id.clone(),
         redirect: checked.redirect.clone(),
         challenge: checked.challenge.clone(),
         grant: Grant {
-            session,
-            read_only,
+            credential: Credential { token, read_only },
             client: checked.client_id.clone(),
             account: username.to_lowercase(),
         },
@@ -556,8 +565,8 @@ async fn sign_in(
                 &[("code", Some(&code)), ("state", checked.state.as_deref())],
             ))
         }
-        Err(session) => {
-            hosted.sign_out(vec![session]);
+        Err(credential) => {
+            hosted.sign_out(vec![credential]);
             again(
                 "This server holds as many connections as it can. Try again later.",
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -628,10 +637,12 @@ async fn refresh(hosted: &Arc<Hosted>, token: &str, client: &str) -> Result<Toke
         hosted.sign_out(hosted.authority.replayed(token).into_iter().collect());
         return Err(refused());
     };
-    let me = hosted
-        .server
-        .send(Method::GET, "api/auth/me", &[], Some(&grant.session), None)
-        .await;
+    let me = signin::account(
+        &hosted.server,
+        &grant.credential.token,
+        grant.credential.read_only,
+    )
+    .await;
     match me {
         Ok(me) if me.ok() => {}
         Ok(me) if me.status == 401 => {
@@ -718,7 +729,14 @@ async fn mcp(State(hosted): State<Arc<Hosted>>, headers: HeaderMap, body: Bytes)
     };
     let mut answers = Vec::new();
     for message in messages {
-        match respond(&hosted.server, &grant.session, grant.read_only, message).await {
+        match respond(
+            &hosted.server,
+            &grant.credential.token,
+            grant.credential.read_only,
+            message,
+        )
+        .await
+        {
             Ok(answer) => answers.extend(answer),
             // It fails only for a session that expired or was revoked: the grant ends with it.
             Err(_) => {

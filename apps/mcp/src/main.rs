@@ -24,8 +24,8 @@ Usage:
       [--origin ORIGIN]... [--trusted-proxy ADDRESS]...
 
 login signs in with your Headquarter password (or a pasted session token with --token) and
-saves the session in a file only you can read. --read-only lets the AI client read and never
-change anything. The tools see and do exactly what your account may.
+saves the credential in a file only you can read. Read-only login ends the sign-in session
+and saves a read credential. The hub needs AUTH_READ_CREDENTIALS=true. The tools see and do exactly what your account may.
 
 serve reads the profile from HEADQUARTER_MCP_SERVER and HEADQUARTER_MCP_TOKEN instead when both
 are set (HEADQUARTER_MCP_READ_ONLY=true for read only), for hosts that start it with environment
