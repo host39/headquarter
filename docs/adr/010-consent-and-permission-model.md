@@ -28,7 +28,7 @@ Constraints from earlier decisions and from the owner:
 - **Unshared data is never collected.** The agent does not read a field that is off, so it never filters data after the fact, and a permission such as location is not requested until the field is on.
 - **Writes are off until both layers enable them,** and Read Only removes every write capability, including agent updates.
 - **The hub checks first, the agent decides last.** The hub refuses early so the portal can say why; the agent is the final authority and refuses anything outside the intersection.
-- **Everything is audited** on the hub: every policy change on either layer, every command with its outcome, ownership and read-only changes.
+- **Changes are audited** on the hub. This includes every policy change on either layer, every command with its outcome, and ownership and read-only changes. Owner changes to delegated firewall read grants are audited as consent metadata. Live firewall queries and results are transient.
 
 ### Roles and the Device Owner
 

@@ -450,11 +450,23 @@ fn reads_local_firewall_policy_with_its_own_opt_in() {
             return false;
         };
         assert!(hub.polls.firewall.start(enrolled.device, stamp).is_none());
-        read = hub.polls.firewall.start_policy(enrolled.device, stamp);
+        let authority = hub
+            .block_on(hub.devices.authorize_firewall_read(
+                &hub.admin,
+                enrolled.device,
+                headquarter_core::FirewallReadKind::Policy,
+            ))
+            .expect("fixture policy authority");
+        read = hub
+            .polls
+            .firewall
+            .start_policy(enrolled.device, stamp, authority)
+            .map(|read| (read, authority));
         read.is_some()
     });
-    let delivered = hub.block_on(read.expect("started policy read").response(async || true));
-    let result = delivered.and_then(|delivery| delivery.into_policy_result());
+    let (read, authority) = read.expect("started policy read");
+    let delivered = hub.block_on(read.response(async || true));
+    let result = delivered.and_then(|delivery| delivery.into_policy_result(authority));
     running.stop.store(true, Ordering::Relaxed);
     running.thread.join().expect("agent stopped");
     daemon.join().expect("daemon fixture completed");
@@ -534,6 +546,13 @@ fn agent_reads_retained_activity_and_closes_the_local_view() {
             let Some(stamp) = DeviceStamp::eligible(&device) else {
                 return false;
             };
+            let authority = hub
+                .block_on(hub.devices.authorize_firewall_read(
+                    &hub.admin,
+                    enrolled.device,
+                    headquarter_core::FirewallReadKind::Activity,
+                ))
+                .expect("fixture Activity authority");
             read = hub
                 .polls
                 .firewall
@@ -543,15 +562,18 @@ fn agent_reads_retained_activity_and_closes_the_local_view() {
                     ActivityRequest {
                         caller,
                         session,
+                        authority,
                         receipt,
                         query: query.clone(),
                     },
                 )
-                .ok();
+                .ok()
+                .map(|read| (read, authority));
             read.is_some()
         });
-        hub.block_on(read.expect("started activity read").response(async || true))
-            .and_then(|delivery| delivery.into_activity_result())
+        let (read, authority) = read.expect("started activity read");
+        hub.block_on(read.response(async || true))
+            .and_then(|delivery| delivery.into_activity_result(authority))
             .unwrap()
     };
     let first = read(

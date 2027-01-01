@@ -31,6 +31,14 @@ pub struct Hold {
 }
 
 impl Polls {
+    #[cfg(test)]
+    pub(crate) fn with_clock(clock: Arc<dyn headquarter_core::Clock>) -> Self {
+        Self {
+            slots: Mutex::default(),
+            firewall: Arc::new(FirewallReads::with_clock(clock)),
+        }
+    }
+
     /// Starts holding a poll for `device`, ending the one it held before.
     pub fn hold(&self, device: Uuid) -> Hold {
         self.hold_poll(device, None)

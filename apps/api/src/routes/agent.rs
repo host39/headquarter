@@ -723,7 +723,7 @@ mod tests {
             LogConfig::default(),
         );
         let agent = agent.with_logs(true);
-        let polls = Arc::new(Polls::default());
+        let polls = Arc::new(Polls::with_clock(clock.clone()));
         let app = create_device_app(
             agent,
             devices.clone(),
@@ -1275,8 +1275,29 @@ mod tests {
             .unwrap();
         let stamp = DeviceStamp::eligible(&device).unwrap();
         let session = principal.session_id.expect("interactive session").as_uuid();
+        let caller = Caller::Account {
+            id: test.admin.id,
+            level: Level::Administrator,
+        };
+        let authority = test
+            .hub
+            .devices
+            .authorize_firewall_read(
+                &caller,
+                test.id,
+                headquarter_core::FirewallReadKind::Activity,
+            )
+            .await
+            .unwrap();
         let broker = &test.hub.polls.firewall;
-        assert!(broker.has_activity_receipt(test.id, stamp, session, receipt));
+        assert!(broker.has_activity_receipt(
+            test.id,
+            stamp,
+            test.admin.id,
+            session,
+            receipt,
+            authority
+        ));
 
         let session_request = |path| {
             Request::post(path)
@@ -1293,13 +1314,27 @@ mod tests {
         )
         .await;
         assert_eq!(revoke_others.status, StatusCode::NO_CONTENT);
-        assert!(broker.has_activity_receipt(test.id, stamp, session, receipt));
+        assert!(broker.has_activity_receipt(
+            test.id,
+            stamp,
+            test.admin.id,
+            session,
+            receipt,
+            authority
+        ));
 
         let logout =
             crate::helpers::testing::send(test.app.clone(), session_request("/api/auth/logout"))
                 .await;
         assert_eq!(logout.status, StatusCode::NO_CONTENT);
-        assert!(!broker.has_activity_receipt(test.id, stamp, session, receipt));
+        assert!(!broker.has_activity_receipt(
+            test.id,
+            stamp,
+            test.admin.id,
+            session,
+            receipt,
+            authority
+        ));
     }
 
     #[tokio::test]
@@ -1319,6 +1354,137 @@ mod tests {
             StatusCode::NO_CONTENT
         );
         let refused = result.await.unwrap();
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert!(refused.body.get("data").is_none());
+    }
+
+    #[tokio::test]
+    async fn firewall_grants_authorize_live_reads_and_reissued_scope_cannot_restore_an_activity_receipt()
+     {
+        use headquarter_core::{FirewallReadGrantInput, FirewallReadScope};
+
+        let (test, agent) = LiveFirewallTest::start(ReadKind::Policy).await;
+        let reader = crate::helpers::testing::account(
+            &test.auth,
+            &test.admin,
+            "firewall_reader",
+            rsauth::Role::Administrator,
+        )
+        .await;
+        let owner = Caller::Account {
+            id: test.admin.id,
+            level: Level::Administrator,
+        };
+        let grant = async |revision, activity, destinations| {
+            test.hub
+                .devices
+                .set_firewall_read_grant(
+                    &owner,
+                    test.id,
+                    revision,
+                    FirewallReadGrantInput {
+                        grantee: reader.id,
+                        scope: FirewallReadScope {
+                            policy: true,
+                            activity,
+                            destinations,
+                        },
+                        expires_at: None,
+                    },
+                )
+                .await
+                .unwrap()
+        };
+        let activity_request = |query: Value, receipt: Value| {
+            Request::post(format!("/api/v1/devices/{}/firewall/activity", test.id))
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {}", reader.token),
+                )
+                .header(CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(
+                    json!({"query":query,"receipt":receipt}).to_string(),
+                ))
+                .unwrap()
+        };
+        let policy_request = || test.browser_request(&reader.token);
+        let run = async |mut agent: Agent, request| {
+            let settings = test.settings;
+            let poll = tokio::spawn(async move {
+                let result = agent.post(paths::POLL, &json!({
+                    "settings":settings,"firewall_policy":true,"firewall_activity":true,"sent":2
+                })).await;
+                (agent, result)
+            });
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !test.hub.polls.firewall.is_held(test.id) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let browser = tokio::spawn(crate::helpers::testing::send(test.app.clone(), request));
+            let (agent, offer) = poll.await.unwrap();
+            (agent, offer.body, browser)
+        };
+        let start = json!({"op":"start","projection":"redacted","limit":2});
+        let policy_only = grant(0, false, false).await;
+        let refused = crate::helpers::testing::send(
+            test.app.clone(),
+            activity_request(start.clone(), Value::Null),
+        )
+        .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        let (mut agent, policy, browser) = run(agent, policy_request()).await;
+        let nonce = policy["firewall_policy"]["nonce"].clone();
+        assert!(nonce.is_string());
+        agent.post(test.callback(), &test.reply(nonce)).await;
+        assert_eq!(browser.await.unwrap().body["data"]["state"], "available");
+
+        let redacted = grant(policy_only, true, false).await;
+        let refused = crate::helpers::testing::send(
+            test.app.clone(),
+            activity_request(
+                json!({"op":"start","projection":"with_destinations","limit":2}),
+                Value::Null,
+            ),
+        )
+        .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        let (mut agent, activity, browser) = run(agent, activity_request(start, Value::Null)).await;
+        let offer = &activity["firewall_activity"];
+        assert_eq!(offer["query"]["projection"], "redacted");
+        agent.post(paths::FIREWALL_ACTIVITY_REPLY, &json!({
+            "view":offer["view"],"nonce":offer["read"]["nonce"],"sent":3,
+            "result":{"state":"page","activity":{
+                "generation":"fixture:activity:1","entries":[],"has_older":false,"can_read_changes":true
+            }}
+        })).await;
+        let receipt = browser.await.unwrap().body["data"]["receipt"].clone();
+        assert!(receipt.is_string());
+
+        let reissued = grant(redacted, true, true).await;
+        let stale = crate::helpers::testing::send(
+            test.app.clone(),
+            activity_request(json!({"op":"incremental","limit":2}), receipt),
+        )
+        .await;
+        assert_eq!(stale.body["data"]["result"]["state"], "cursor_reset");
+
+        let (mut agent, policy, browser) = run(agent, policy_request()).await;
+        test.hub
+            .devices
+            .revoke_firewall_read_grant(&owner, test.id, reissued, reader.id)
+            .await
+            .unwrap();
+        test.hub.polls.firewall.invalidate_granted_reads(test.id);
+        agent
+            .post(
+                test.callback(),
+                &test.reply(policy["firewall_policy"]["nonce"].clone()),
+            )
+            .await;
+        let refused = browser.await.unwrap();
         assert_eq!(refused.status, StatusCode::FORBIDDEN);
         assert!(refused.body.get("data").is_none());
     }

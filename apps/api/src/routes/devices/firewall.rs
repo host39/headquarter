@@ -1,4 +1,4 @@
-//! The owner-administrator's one-shot live policy view.
+//! Live, owner-authorized firewall policy and retained Activity reads.
 
 use axum::Json;
 use axum::extract::State;
@@ -10,9 +10,11 @@ use headquarter_contracts::{
     FirewallPolicyRuntimeDto, FirewallPolicySnapshotDto, FirewallPolicyTargetDto,
     FirewallPolicyTargetKindDto, FirewallPolicyWorkloadDto,
 };
-use headquarter_core::{DomainError, Level};
+use headquarter_core::{Device, DomainError, FirewallReadAuthorization, FirewallReadKind, Level};
 use headquarter_middleware::{HttpError, Identity, JsonBody, PathParams, QueryParams, Session};
-use headquarter_protocol::firewall_activity::{ActivityQuery, FirewallActivityResult};
+use headquarter_protocol::firewall_activity::{
+    ActivityProjection, ActivityQuery, FirewallActivityResult,
+};
 use headquarter_protocol::firewall_policy::{
     FirewallPolicyResult, PolicyCoverage, PolicyCoverageReason, PolicyMode, PolicyRuntime,
     PolicySnapshot, PolicyTarget, PolicyTargetKind,
@@ -38,7 +40,7 @@ pub(super) struct PolicyQuery {
     responses(
         (status = OK, description = "One live policy snapshot or unavailability", body = DetailsResponse<FirewallPolicyDto>),
         (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
-        (status = FORBIDDEN, description = "The caller is not the owner and administrator", body = ErrorResponse),
+        (status = FORBIDDEN, description = "No current policy read authorization", body = ErrorResponse),
         (status = NOT_FOUND, description = "No such device", body = ErrorResponse)
     )
 )]
@@ -63,30 +65,36 @@ pub(super) async fn policy(
         if !current || !caller.reaches(Level::Administrator) {
             return Err(DomainError::forbidden("Administrator access is required."));
         }
-        let device = state.devices.get(&caller, id).await?;
-        if !device.owned_by(&caller) {
+        let authority = state
+            .devices
+            .authorize_firewall_read(&caller, id, FirewallReadKind::Policy)
+            .await?;
+        if binding.is_none() && caller.id() != Some(authority.owner) {
             return Err(DomainError::forbidden(
-                "Only the device owner may read its firewall policy.",
+                "Delegated firewall policy reads require an interactive session.",
             ));
         }
-        Ok(DeviceStamp::eligible(&device))
+        let device = state.devices.get(&caller, id).await?;
+        Ok(granted_device(&device, authority))
     };
-    let status = if let Some(stamp) = authorize().await?
+    let status = if let Some((stamp, authority)) = authorize().await?
         && let Some(read) = match (binding, caller.id()) {
-            (Some((_, session)), Some(owner)) => {
-                state
-                    .polls
-                    .firewall
-                    .start_cached_policy(id, stamp, owner, session, query.refresh)
-            }
-            _ => state.polls.firewall.start_policy(id, stamp),
+            (Some((_, session)), Some(account)) => state.polls.firewall.start_cached_policy(
+                id,
+                stamp,
+                account,
+                session,
+                query.refresh,
+                authority,
+            ),
+            _ => state.polls.firewall.start_policy(id, stamp, authority),
         } {
         let delivery = read
-            .response(async || matches!(authorize().await, Ok(Some(current)) if current == stamp))
+            .response(async || matches!(authorize().await, Ok(Some(current)) if current == (stamp, authority)))
             .await;
-        if authorize().await? == Some(stamp) {
+        if authorize().await? == Some((stamp, authority)) {
             delivery
-                .and_then(|delivery| delivery.into_policy_result())
+                .and_then(|delivery| delivery.into_policy_result(authority))
                 .unwrap_or(FirewallPolicyResult::Unavailable)
         } else {
             FirewallPolicyResult::Unavailable
@@ -110,6 +118,16 @@ pub(super) async fn policy(
         Json(DetailsResponse { data }),
     )
         .into_response())
+}
+
+fn granted_device(
+    device: &Device,
+    authority: FirewallReadAuthorization,
+) -> Option<(DeviceStamp, FirewallReadAuthorization)> {
+    if device.owner != Some(authority.owner) || device.revision != authority.device_revision {
+        return None;
+    }
+    DeviceStamp::eligible(device).map(|stamp| (stamp, authority))
 }
 
 macro_rules! convert_enum {
@@ -238,7 +256,7 @@ struct ActivityResponse {
         (status = OK, description = "The live Activity result and any next receipt", body = DetailsResponse<ActivityResponse>),
         (status = BAD_REQUEST, description = "Invalid operation or receipt", body = ErrorResponse),
         (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
-        (status = FORBIDDEN, description = "The caller is not the device owner and administrator", body = ErrorResponse),
+        (status = FORBIDDEN, description = "No current Activity read authorization", body = ErrorResponse),
         (status = NOT_FOUND, description = "No such device", body = ErrorResponse)
     )
 )]
@@ -263,13 +281,12 @@ pub(super) async fn activity(
                 "Your session has ended. Sign in again.",
             ));
         }
+        let authority = state
+            .devices
+            .authorize_firewall_read(&caller, id, FirewallReadKind::Activity)
+            .await?;
         let device = state.devices.get(&caller, id).await?;
-        if !device.owned_by(&caller) {
-            return Err(DomainError::forbidden(
-                "Only the device owner may read its firewall activity.",
-            ));
-        }
-        Ok(DeviceStamp::eligible(&device))
+        Ok(granted_device(&device, authority))
     };
     if matches!(input.query, ActivityQuery::Start { .. }) == input.receipt.is_some() {
         return Err(DomainError::validation(
@@ -277,9 +294,19 @@ pub(super) async fn activity(
         )
         .into());
     }
-    let Some(stamp) = authorize().await? else {
+    let Some((stamp, authority)) = authorize().await? else {
         return Ok(activity_response(None, FirewallActivityResult::Unavailable));
     };
+    if matches!(
+        &input.query,
+        ActivityQuery::Start {
+            projection: ActivityProjection::WithDestinations,
+            ..
+        }
+    ) && !authority.destinations
+    {
+        return Err(destinations_denied().into());
+    }
     let receipt = input.receipt;
     let read = state.polls.firewall.start_activity(
         id,
@@ -287,6 +314,7 @@ pub(super) async fn activity(
         ActivityRequest {
             caller: account,
             session: session_id,
+            authority,
             receipt: input.receipt,
             query: input.query,
         },
@@ -299,6 +327,9 @@ pub(super) async fn activity(
             )
             .into());
         }
+        Err(ActivityReject::Denied) => {
+            return Err(destinations_denied().into());
+        }
         Err(ActivityReject::Reset) => {
             return Ok(activity_response(None, FirewallActivityResult::CursorReset));
         }
@@ -307,11 +338,12 @@ pub(super) async fn activity(
         }
     };
     let delivery = read
-        .response(async || matches!(authorize().await, Ok(Some(current)) if current == stamp))
+        .response(async || matches!(authorize().await, Ok(Some(current)) if current == (stamp, authority)))
         .await;
-    let unchanged = authorize().await? == Some(stamp);
+    let unchanged = authorize().await? == Some((stamp, authority));
     if unchanged
-        && let Some(delivery) = delivery.and_then(|delivery| delivery.into_activity_result())
+        && let Some(delivery) =
+            delivery.and_then(|delivery| delivery.into_activity_result(authority))
     {
         return Ok(activity_response(delivery.receipt, delivery.result));
     }
@@ -320,7 +352,7 @@ pub(super) async fn activity(
             || !state
                 .polls
                 .firewall
-                .has_activity_receipt(id, stamp, session_id, receipt)
+                .has_activity_receipt(id, stamp, account, session_id, receipt, authority)
     });
     let result = if lost {
         FirewallActivityResult::CursorReset
@@ -328,6 +360,10 @@ pub(super) async fn activity(
         FirewallActivityResult::Unavailable
     };
     Ok(activity_response(None, result))
+}
+
+fn destinations_denied() -> DomainError {
+    DomainError::forbidden("The device owner has not granted destination visibility.")
 }
 
 fn activity_response(

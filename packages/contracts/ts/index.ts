@@ -44,6 +44,9 @@ import type { FieldCategory } from "@contracts/generated/FieldCategory";
 import type { FieldClass } from "@contracts/generated/FieldClass";
 import type { FieldStatus } from "@contracts/generated/FieldStatus";
 import type { FirewallPolicyDto } from "@contracts/generated/FirewallPolicyDto";
+import type { FirewallReadGrantDto } from "@contracts/generated/FirewallReadGrantDto";
+import type { FirewallReadGrantsDto } from "@contracts/generated/FirewallReadGrantsDto";
+import type { FirewallReadScopeDto } from "@contracts/generated/FirewallReadScopeDto";
 import type { FirewallStatusDto } from "@contracts/generated/FirewallStatusDto";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
 import type { HistoryChoice } from "@contracts/generated/HistoryChoice";
@@ -63,6 +66,7 @@ import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { ReleaseArtifactDto } from "@contracts/generated/ReleaseArtifactDto";
 import type { ReleaseDto } from "@contracts/generated/ReleaseDto";
 import type { ReleasePackage } from "@contracts/generated/ReleasePackage";
+import type { SetFirewallReadGrantRequest } from "@contracts/generated/SetFirewallReadGrantRequest";
 import type { SharingCapabilityDto } from "@contracts/generated/SharingCapabilityDto";
 import type { SharingDto } from "@contracts/generated/SharingDto";
 import type { SharingFieldChange } from "@contracts/generated/SharingFieldChange";
@@ -122,6 +126,9 @@ export type { FieldCategory } from "@contracts/generated/FieldCategory";
 export type { FieldClass } from "@contracts/generated/FieldClass";
 export type { FieldStatus } from "@contracts/generated/FieldStatus";
 export type { FirewallPolicyDto } from "@contracts/generated/FirewallPolicyDto";
+export type { FirewallReadGrantDto } from "@contracts/generated/FirewallReadGrantDto";
+export type { FirewallReadGrantsDto } from "@contracts/generated/FirewallReadGrantsDto";
+export type { FirewallReadScopeDto } from "@contracts/generated/FirewallReadScopeDto";
 export type { FirewallStatusDetailsDto } from "@contracts/generated/FirewallStatusDetailsDto";
 export type { FirewallStatusDto } from "@contracts/generated/FirewallStatusDto";
 export type { HealthResponse } from "@contracts/generated/HealthResponse";
@@ -143,6 +150,7 @@ export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { ReleaseArtifactDto } from "@contracts/generated/ReleaseArtifactDto";
 export type { ReleaseDto } from "@contracts/generated/ReleaseDto";
 export type { ReleasePackage } from "@contracts/generated/ReleasePackage";
+export type { SetFirewallReadGrantRequest } from "@contracts/generated/SetFirewallReadGrantRequest";
 export type { SharingCapabilityDto } from "@contracts/generated/SharingCapabilityDto";
 export type { SharingDto } from "@contracts/generated/SharingDto";
 export type { SharingFieldChange } from "@contracts/generated/SharingFieldChange";
@@ -349,6 +357,32 @@ export const firewallPolicySchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("oversized") }),
   z.object({ state: z.literal("unavailable") }),
 ]) satisfies z.ZodType<FirewallPolicyDto>;
+
+export const firewallGrantRevisionSchema = z.string().regex(/^[0-9]+$/);
+
+export const firewallReadScopeSchema = z.strictObject({
+  policy: z.boolean(),
+  activity: z.boolean(),
+  destinations: z.boolean(),
+}) satisfies z.ZodType<FirewallReadScopeDto>;
+
+export const firewallReadGrantSchema = z.object({
+  accountId: z.uuid(),
+  scope: firewallReadScopeSchema,
+  issuedAt: z.iso.datetime({ offset: true }),
+  expiresAt: z.iso.datetime({ offset: true }).nullable(),
+}) satisfies z.ZodType<FirewallReadGrantDto>;
+
+export const firewallReadGrantsSchema = z.object({
+  revision: firewallGrantRevisionSchema,
+  grants: z.array(firewallReadGrantSchema),
+}) satisfies z.ZodType<FirewallReadGrantsDto>;
+
+export const setFirewallReadGrantRequestSchema = z.strictObject({
+  revision: firewallGrantRevisionSchema,
+  scope: firewallReadScopeSchema,
+  expiresAt: z.iso.datetime({ offset: true }).nullable(),
+}) satisfies z.ZodType<SetFirewallReadGrantRequest>;
 
 export const hubKeySchema = z.object({
   pin: z.string(),
