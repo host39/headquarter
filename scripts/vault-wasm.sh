@@ -17,7 +17,7 @@ esac
 # Use the wrapper's Git revision for the source archive. Update its checksum with the dependency.
 revision=$(sed -n 's|^ *"@rsauth/vault": "github:atb00ker/rsauth#\([0-9a-f]\{40\}\)&path:packages/vault",*$|\1|p' \
   "$root/apps/web/package.json")
-archive_checksum=6358ad352a4cb4b8babec14e6fdb82a091711d080055fefcc0139606c3f6851c
+archive_checksum=38459242aa8ef08f78cd488f039dfc02595bdcd8e809316dc640657664769b4b
 if [ -z "$revision" ]; then
   printf '%s\n' 'The @rsauth/vault dependency must pin an RSAuth Git revision.' >&2
   exit 1
