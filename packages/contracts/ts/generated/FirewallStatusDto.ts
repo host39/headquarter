@@ -4,4 +4,4 @@ import type { FirewallStatusDetailsDto } from "./FirewallStatusDetailsDto";
 /**
  * The result of requesting live firewall status for a single device.
  */
-export type FirewallStatusDto = { "state": "available", "status": FirewallStatusDetailsDto } | { "state": "stopped" } | { "state": "denied" } | { "state": "incompatible" } | { "state": "unavailable" } | { "state": "offline" } | { "state": "unsupportedAgent" };
+export type FirewallStatusDto = { "state": "available", "status": FirewallStatusDetailsDto } | { "state": "stopped" } | { "state": "denied" } | { "state": "incompatible" } | { "state": "unavailable" } | { "state": "timedOut" } | { "state": "offline" } | { "state": "unsupportedAgent" };

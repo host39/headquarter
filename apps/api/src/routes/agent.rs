@@ -2056,6 +2056,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_firewall_status_and_policy_report_expired_reads() {
+        let read_without_reply = async |kind| {
+            let (test, agent) = LiveFirewallTest::start(kind).await;
+            let (_agent, _offer, response) = test.request(agent).await;
+            let response = response.await.unwrap();
+            assert_eq!(response.status, StatusCode::OK);
+            assert_eq!(response.headers[CACHE_CONTROL], "no-store");
+            assert_eq!(response.body["data"], json!({ "state": "timedOut" }));
+            assert_eq!(test.hub.polls.firewall.readers(test.id), 0);
+        };
+        tokio::join!(
+            read_without_reply(ReadKind::Status),
+            read_without_reply(ReadKind::Policy),
+        );
+    }
+
+    #[tokio::test]
     async fn device_detail_advertises_firewall_preview_only_with_current_management_access() {
         use headquarter_core::{Clock, FirewallReadGrantInput, FirewallReadScope};
 

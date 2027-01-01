@@ -314,12 +314,33 @@ pub struct LiveRead {
     connection: ConnectionId,
 }
 
+pub struct ReadTimedOut;
+
 pub struct LiveDelivery {
     read: LiveRead,
     result: ReadResult,
 }
 
 impl LiveDelivery {
+    /// Classify a discarded reply after the caller has rechecked authorization.
+    pub fn finish_before_deadline<T>(
+        delivery: Option<Self>,
+        finish: impl FnOnce(Self) -> Option<T>,
+    ) -> Result<Option<T>, ReadTimedOut> {
+        let Some(delivery) = delivery else {
+            return Ok(None);
+        };
+        let deadline = delivery.read.deadline;
+        if Instant::now() >= deadline {
+            return Err(ReadTimedOut);
+        }
+        let result = finish(delivery);
+        if result.is_none() && Instant::now() >= deadline {
+            return Err(ReadTimedOut);
+        }
+        Ok(result)
+    }
+
     pub fn connection(&self) -> &ConnectionId {
         &self.read.connection
     }
@@ -1498,7 +1519,14 @@ fn random_secret() -> Option<Secret> {
 }
 
 impl LiveRead {
-    pub async fn response(mut self, authorize: impl AsyncFnOnce() -> bool) -> Option<LiveDelivery> {
+    pub async fn response(self, authorize: impl AsyncFnOnce() -> bool) -> Option<LiveDelivery> {
+        self.response_with_deadline(authorize).await.ok().flatten()
+    }
+
+    pub async fn response_with_deadline(
+        mut self,
+        authorize: impl AsyncFnOnce() -> bool,
+    ) -> Result<Option<LiveDelivery>, ReadTimedOut> {
         let result = tokio::time::timeout_at(self.deadline, async {
             let Some(approval) = &mut self.approval else {
                 return (&mut self.answer).await.ok();
@@ -1513,8 +1541,11 @@ impl LiveRead {
             }
         })
         .await
-        .ok()??;
-        Some(LiveDelivery { read: self, result })
+        .map_err(|_| ReadTimedOut)?;
+        if result.is_none() && Instant::now() >= self.deadline {
+            return Err(ReadTimedOut);
+        }
+        Ok(result.map(|result| LiveDelivery { read: self, result }))
     }
 }
 
@@ -1717,6 +1748,42 @@ mod tests {
                 assert!(delivery.into_policy_result(authority, false).is_none());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_received_firewall_reply_can_expire_before_final_authorization() {
+        let broker = Arc::new(FirewallReads::default());
+        let lifetime = Arc::new(());
+        let connection = ConnectionId::new(&lifetime);
+        let device = Uuid::now_v7();
+        let stamp = DeviceStamp::default();
+        let mut held = broker.hold(device, connection.clone(), stamp);
+        let read = broker.start_status(device, stamp, None, false).unwrap();
+        let nonce = (&mut held.offer).await.unwrap().read.nonce;
+        let browser = tokio::spawn(read.response(async || true));
+        assert!(broker.approve_dispatch(device, &connection, nonce).await);
+        assert!(
+            broker
+                .for_dispatch(device, &connection, stamp, nonce)
+                .is_some()
+        );
+        assert!(broker.complete(
+            device,
+            &connection,
+            stamp,
+            FirewallStatusReply {
+                cache_proof: None,
+                nonce,
+                result: FirewallStatusResult::Stopped,
+                sent: 1,
+            },
+        ));
+        let mut delivery = browser.await.unwrap().unwrap();
+        delivery.read.deadline = Instant::now();
+        assert!(matches!(
+            LiveDelivery::finish_before_deadline(Some(delivery), LiveDelivery::into_fresh_result),
+            Err(ReadTimedOut)
+        ));
     }
 
     #[tokio::test]

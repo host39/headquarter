@@ -308,6 +308,7 @@ export const firewallStatusSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("denied") }),
   z.object({ state: z.literal("incompatible") }),
   z.object({ state: z.literal("unavailable") }),
+  z.object({ state: z.literal("timedOut") }),
   z.object({ state: z.literal("offline") }),
   z.object({ state: z.literal("unsupportedAgent") }),
 ]) satisfies z.ZodType<FirewallStatusDto>;
@@ -387,6 +388,7 @@ export const firewallPolicySchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("incompatible") }),
   z.object({ state: z.literal("oversized") }),
   z.object({ state: z.literal("unavailable") }),
+  z.object({ state: z.literal("timedOut") }),
   z.object({ state: z.literal("offline") }),
   z.object({ state: z.literal("unsupportedAgent") }),
 ]) satisfies z.ZodType<FirewallPolicyDto>;

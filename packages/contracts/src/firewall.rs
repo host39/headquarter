@@ -58,6 +58,7 @@ pub enum FirewallPolicyDto {
     Incompatible,
     Oversized,
     Unavailable,
+    TimedOut,
     Offline,
     UnsupportedAgent,
 }

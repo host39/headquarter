@@ -38,7 +38,7 @@ use uuid::Uuid;
 
 use crate::config::AppState;
 use crate::helpers::firewall_management;
-use crate::helpers::firewall_reads::{DeviceStamp, ReadUnavailable};
+use crate::helpers::firewall_reads::{DeviceStamp, LiveDelivery, ReadUnavailable};
 use crate::routes::devices::firewall::ReadRefresh;
 use crate::routes::devices::serializer::{expiry, id, to_platform};
 
@@ -363,12 +363,20 @@ async fn firewall_status(
         {
             Ok(read) => {
                 let delivery = read
-                    .response(async || matches!(authorize().await, Ok((Some(current), _)) if current == stamp))
+                    .response_with_deadline(async || matches!(authorize().await, Ok((Some(current), _)) if current == stamp))
                     .await;
                 if authorize().await?.0 == Some(stamp) {
-                    delivery
-                        .and_then(|delivery| delivery.into_fresh_result())
-                        .map_or(FirewallStatusDto::Unavailable, firewall_status_dto)
+                    match delivery.and_then(|delivery| {
+                        LiveDelivery::finish_before_deadline(
+                            delivery,
+                            LiveDelivery::into_fresh_result,
+                        )
+                    }) {
+                        Ok(result) => {
+                            result.map_or(FirewallStatusDto::Unavailable, firewall_status_dto)
+                        }
+                        Err(_) => FirewallStatusDto::TimedOut,
+                    }
                 } else {
                     FirewallStatusDto::Unavailable
                 }
