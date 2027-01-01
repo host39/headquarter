@@ -1256,10 +1256,50 @@ mod tests {
             }}),
         )
         .await;
+        let answer = browser.await.unwrap();
         assert_eq!(
-            browser.await.unwrap().body["data"]["result"]["activity"]["deleted"],
+            answer.body["data"]["result"]["activity"]["deleted"],
             json!(["3"])
         );
+        let receipt = answer.body["data"]["receipt"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let principal = test.auth.service().verify(&test.admin.token).await.unwrap();
+        let device = test
+            .hub
+            .devices
+            .get(&test.hub.admin, test.id)
+            .await
+            .unwrap();
+        let stamp = DeviceStamp::eligible(&device).unwrap();
+        let session = principal.session_id.expect("interactive session").as_uuid();
+        let broker = &test.hub.polls.firewall;
+        assert!(broker.has_activity_receipt(test.id, stamp, session, receipt));
+
+        let session_request = |path| {
+            Request::post(path)
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {}", test.admin.token),
+                )
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        let revoke_others = crate::helpers::testing::send(
+            test.app.clone(),
+            session_request("/api/auth/sessions/revoke-others"),
+        )
+        .await;
+        assert_eq!(revoke_others.status, StatusCode::NO_CONTENT);
+        assert!(broker.has_activity_receipt(test.id, stamp, session, receipt));
+
+        let logout =
+            crate::helpers::testing::send(test.app.clone(), session_request("/api/auth/logout"))
+                .await;
+        assert_eq!(logout.status, StatusCode::NO_CONTENT);
+        assert!(!broker.has_activity_receipt(test.id, stamp, session, receipt));
     }
 
     #[tokio::test]

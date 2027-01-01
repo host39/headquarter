@@ -7,13 +7,15 @@ use headquarter_protocol::firewall_activity::{
 };
 
 use crate::helpers::firewall_reads::{
-    ConnectionId, DeviceStamp, Duration, FirewallRead, Instant, Secret, Slots, Uuid, random_secret,
+    ConnectionId, DeviceStamp, Duration, FirewallRead, Instant, Scope, Secret, Slots, Uuid,
+    random_secret,
 };
 
 const VIEW_LIFETIME: Duration = Duration::from_secs(45);
 const MAX_VIEWS: usize = 64;
 
 pub struct ActivityRequest {
+    pub caller: Uuid,
     pub session: Uuid,
     pub receipt: Option<Secret>,
     pub query: ActivityQuery,
@@ -28,10 +30,9 @@ pub enum ActivityReject {
 
 #[derive(Clone)]
 pub(super) struct ActivityView {
-    device: Uuid,
+    pub(super) scope: Scope,
     stamp: DeviceStamp,
-    connection: ConnectionId,
-    session: Uuid,
+    pub(super) connection: ConnectionId,
     id: ActivityViewId,
     expires: Instant,
     projection: ActivityProjection,
@@ -43,7 +44,7 @@ pub(super) struct ActivityView {
 pub(super) struct PendingActivity {
     pub(super) previous: Option<Secret>,
     pub(super) offer: FirewallActivityOffer,
-    view: ActivityView,
+    pub(super) view: ActivityView,
 }
 
 pub struct ActivityDelivery {
@@ -60,9 +61,9 @@ impl Slots {
         receipt: Secret,
     ) -> bool {
         self.activity.get(&receipt).is_some_and(|view| {
-            view.device == device
+            view.scope.device == device
                 && view.stamp == stamp
-                && view.session == session
+                && view.scope.session == session
                 && view.current(Instant::now())
         })
     }
@@ -76,7 +77,7 @@ impl Slots {
         let now = Instant::now();
         self.activity.retain(|_, view| {
             view.current(now)
-                && (view.device != device
+                && (view.scope.device != device
                     || (view.connection.same(connection)
                         && advertised
                             .is_none_or(|(enabled, stamp)| enabled && stamp == Some(view.stamp))))
@@ -93,18 +94,22 @@ impl Slots {
     ) -> Result<PendingActivity, ActivityReject> {
         let now = Instant::now();
         self.activity.retain(|_, view| view.current(now));
+        let scope = Scope {
+            device,
+            caller: request.caller,
+            session: request.session,
+        };
         let view = match (&request.query, request.receipt) {
             (ActivityQuery::Start { projection, .. }, None) => {
-                self.new_activity(device, stamp, connection, request.session, *projection, now)?
+                self.new_activity(scope, stamp, connection, *projection, now)?
             }
             (ActivityQuery::Start { .. }, Some(_)) | (_, None) => {
                 return Err(ActivityReject::Invalid);
             }
             (query, Some(receipt)) => {
                 let view = self.activity.get(&receipt).ok_or(ActivityReject::Reset)?;
-                if view.device != device
+                if view.scope != scope
                     || view.stamp != stamp
-                    || view.session != request.session
                     || !view.connection.same(connection)
                     || !view.permits(query)
                 {
@@ -128,10 +133,9 @@ impl Slots {
 
     fn new_activity(
         &self,
-        device: Uuid,
+        scope: Scope,
         stamp: DeviceStamp,
         connection: &ConnectionId,
-        session: Uuid,
         projection: ActivityProjection,
         now: Instant,
     ) -> Result<ActivityView, ActivityReject> {
@@ -153,10 +157,9 @@ impl Slots {
             .map(|secret| ActivityViewId::new(secret.0))
             .ok_or(ActivityReject::Unavailable)?;
         Ok(ActivityView {
-            device,
+            scope,
             stamp,
             connection: connection.clone(),
-            session,
             id,
             projection,
             expires: now + VIEW_LIFETIME,
@@ -256,6 +259,7 @@ mod tests {
     async fn continuation_reserves_without_spending_until_dispatch() {
         let broker = Arc::new(FirewallReads::default());
         let device = Uuid::now_v7();
+        let caller = Uuid::now_v7();
         let session = Uuid::now_v7();
         let lifetime = Arc::new(());
         let connection = ConnectionId::new(&lifetime);
@@ -273,6 +277,7 @@ mod tests {
                 device,
                 stamp,
                 ActivityRequest {
+                    caller,
                     session,
                     receipt: None,
                     query: ActivityQuery::Start {
@@ -325,6 +330,7 @@ mod tests {
             true,
         );
         let request = |session| ActivityRequest {
+            caller,
             session,
             receipt: Some(receipt),
             query: ActivityQuery::Incremental { limit: 1 },

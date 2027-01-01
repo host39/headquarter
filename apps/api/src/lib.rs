@@ -101,7 +101,10 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
 
     // `layer` wraps everything added before it, so the last layer is the outermost.
     router
-        .layer(from_fn_with_state(state.clone(), forget_revoked_policy))
+        .layer(from_fn_with_state(
+            state.clone(),
+            forget_revoked_firewall_reads,
+        ))
         .layer(from_fn(deadline))
         .layer(catch_panics())
         .layer(from_fn(request_logger))
@@ -111,70 +114,85 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         .with_state(state)
 }
 
-enum PolicyRevocation {
+enum FirewallSessionRevocation {
     CurrentSession,
+    OtherSessions,
     Session(uuid::Uuid),
-    All,
+    Account(uuid::Uuid),
+    UnknownAccount,
 }
 
-fn policy_revocation(method: &Method, path: &str) -> Option<PolicyRevocation> {
+fn firewall_session_revocation(method: &Method, path: &str) -> Option<FirewallSessionRevocation> {
     match (method, path) {
-        (&Method::POST, "/api/auth/logout") => Some(PolicyRevocation::CurrentSession),
+        (&Method::POST, "/api/auth/logout") => Some(FirewallSessionRevocation::CurrentSession),
         (
             &Method::POST,
-            "/api/auth/sessions/revoke-others"
-            | "/api/auth/opaque/password/finish"
-            | "/api/auth/opaque/enroll/finish",
-        ) => Some(PolicyRevocation::All),
-        (&Method::DELETE, path) if path.starts_with("/api/auth/sessions/") => Some(
-            path.trim_start_matches("/api/auth/sessions/")
-                .parse()
-                .map_or(PolicyRevocation::All, PolicyRevocation::Session),
-        ),
-        (&(Method::PATCH | Method::DELETE | Method::POST), path)
-            if path.starts_with("/api/admin/users/") =>
-        {
-            Some(PolicyRevocation::All)
+            "/api/auth/sessions/revoke-others" | "/api/auth/opaque/password/finish",
+        ) => Some(FirewallSessionRevocation::OtherSessions),
+        (&Method::POST, "/api/auth/opaque/enroll/finish") => {
+            Some(FirewallSessionRevocation::UnknownAccount)
+        }
+        (&Method::DELETE, path) => path
+            .strip_prefix("/api/auth/sessions/")
+            .and_then(|id| id.parse().ok())
+            .map(FirewallSessionRevocation::Session)
+            .or_else(|| firewall_admin_account(path).map(FirewallSessionRevocation::Account)),
+        (&(Method::PATCH | Method::POST), path) => {
+            firewall_admin_account(path).map(FirewallSessionRevocation::Account)
         }
         _ => None,
     }
 }
 
+fn firewall_admin_account(path: &str) -> Option<uuid::Uuid> {
+    path.strip_prefix("/api/admin/users/")?
+        .split('/')
+        .next()?
+        .parse()
+        .ok()
+}
+
 /// The RSAuth handler remains authoritative. Purge after it confirms the session or account change.
-async fn forget_revoked_policy(
+async fn forget_revoked_firewall_reads(
     State(state): State<AppState>,
     request: Request,
     next: Next,
 ) -> Response {
-    let Some(revocation) = policy_revocation(request.method(), request.uri().path()) else {
+    let Some(revocation) = firewall_session_revocation(request.method(), request.uri().path())
+    else {
         return next.run(request).await;
     };
-    let (parts, body, session) = match revocation {
-        PolicyRevocation::CurrentSession => {
-            let (mut parts, body) = request.into_parts();
-            let session = match Session::from_request_parts(&mut parts, &state).await {
-                Ok(session) => session.binding(&state.auth).await.ok().map(|(_, id)| id),
-                Err(_) => None,
-            };
-            (parts, body, session)
+    let (mut parts, body) = request.into_parts();
+    let binding = if matches!(
+        revocation,
+        FirewallSessionRevocation::CurrentSession | FirewallSessionRevocation::OtherSessions
+    ) {
+        match Session::from_request_parts(&mut parts, &state).await {
+            Ok(session) => session.binding(&state.auth).await.ok(),
+            Err(_) => None,
         }
-        PolicyRevocation::Session(session) => {
-            let (parts, body) = request.into_parts();
-            (parts, body, Some(session))
-        }
-        PolicyRevocation::All => {
-            let (parts, body) = request.into_parts();
-            (parts, body, None)
-        }
+    } else {
+        None
     };
     let response = next.run(Request::from_parts(parts, body)).await;
     if response.status().is_success() {
-        match session {
-            Some(session) => state
-                .polls
-                .firewall
-                .sign_out_status_and_policy_session(session),
-            None => state.polls.firewall.invalidate_status_and_policy(None),
+        let firewall = &state.polls.firewall;
+        match (revocation, binding) {
+            (FirewallSessionRevocation::Session(session), _)
+            | (FirewallSessionRevocation::CurrentSession, Some((_, session))) => {
+                firewall.sign_out_session(session);
+            }
+            (FirewallSessionRevocation::OtherSessions, Some((caller, session))) => {
+                match caller.id() {
+                    Some(account) => firewall.sign_out_account(account, Some(session)),
+                    None => firewall.invalidate(None),
+                }
+            }
+            (FirewallSessionRevocation::Account(account), _) => {
+                firewall.sign_out_account(account, None);
+            }
+            // Public recovery can revoke sessions without exposing the affected account.
+            _ => firewall.invalidate(None),
         }
     }
     response

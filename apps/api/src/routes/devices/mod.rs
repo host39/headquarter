@@ -331,7 +331,7 @@ pub async fn update_device(
         .devices
         .update(&caller, parse(&device_id)?, changes)
         .await?;
-    state.polls.wake(device.id);
+    state.polls.wake_device_change(device.id);
     respond(&state, device, &caller).await
 }
 
@@ -355,7 +355,7 @@ pub async fn delete_device(
 ) -> Result<StatusCode, HttpError> {
     let id = parse(&device_id)?;
     state.devices.delete(&caller, id).await?;
-    state.polls.wake(id);
+    state.polls.wake_device_change(id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -378,7 +378,7 @@ pub async fn approve_device(
     PathParams(device_id): PathParams<String>,
 ) -> DeviceResponse {
     let device = state.devices.approve(&caller, parse(&device_id)?).await?;
-    state.polls.wake(device.id);
+    state.polls.wake_device_change(device.id);
     respond(&state, device, &caller).await
 }
 
@@ -401,7 +401,7 @@ pub async fn reject_device(
     PathParams(device_id): PathParams<String>,
 ) -> DeviceResponse {
     let device = state.devices.reject(&caller, parse(&device_id)?).await?;
-    state.polls.wake(device.id);
+    state.polls.wake_device_change(device.id);
     respond(&state, device, &caller).await
 }
 
@@ -424,7 +424,7 @@ pub async fn revoke_device(
     PathParams(device_id): PathParams<String>,
 ) -> DeviceResponse {
     let device = state.devices.revoke(&caller, parse(&device_id)?).await?;
-    state.polls.wake(device.id);
+    state.polls.wake_device_change(device.id);
     respond(&state, device, &caller).await
 }
 
@@ -450,7 +450,7 @@ pub async fn rotate_device_key(
         .devices
         .rotate_key(&caller, parse(&device_id)?)
         .await?;
-    state.polls.wake(device.id);
+    state.polls.wake_device_change(device.id);
     respond(&state, device, &caller).await
 }
 

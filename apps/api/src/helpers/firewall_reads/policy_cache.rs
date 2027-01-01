@@ -81,8 +81,8 @@ impl PolicyCache {
             .retain(|_, entry| !entry.connection.same(connection));
     }
 
-    pub(super) fn sign_out(&mut self, session: Uuid) {
-        self.entries.retain(|scope, _| scope.session != session);
+    pub(super) fn purge_sessions(&mut self, revoked: impl Fn(Scope) -> bool) {
+        self.entries.retain(|scope, _| !revoked(*scope));
     }
 
     pub(super) fn prepare(
@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(cache.entries.len(), MAX_ENTRIES);
         assert!(cache.entries.contains_key(&sessions[0]));
         assert!(!cache.entries.contains_key(&sessions[1]));
-        cache.sign_out(sessions[0].session);
+        cache.purge_sessions(|scope| scope.session == sessions[0].session);
         assert!(!cache.entries.contains_key(&sessions[0]));
         cache.leave(&connection);
         assert!(cache.entries.is_empty());
