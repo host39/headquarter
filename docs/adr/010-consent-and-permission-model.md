@@ -40,7 +40,7 @@ Constraints from earlier decisions and from the owner:
 | Administrator | All, and manages them | All devices: shared values, "Hidden by owner" markers for the rest, enrollment, approval, revocation, commands within the owner's permissions |
 
 - **Ownership.** Every device has exactly one owner, an RSAuth user, set from the enrollment token. Administrators can own devices like anyone else; on their own devices they hold both roles.
-- **Changing the owner** is an administrator action, audited, and resets the owner policy to the catalog defaults for the new owner. An administrator who makes themselves the owner therefore starts from the defaults, not from what the previous owner shared, and still cannot pass the device policy.
+- **Changing the owner** is an administrator action, audited, and resets the owner policy to the catalog defaults for the new owner. Personal fields start Off on reassignment, including when an administrator assigns the device to themselves. The device policy still limits sharing.
 - **A disabled or deleted owner account** leaves the owner policy as it was; the device keeps reporting what was shared until an administrator assigns a new owner or revokes the device.
 - **Commands** are sent by administrators only in the first release, and only within what the owner allows. An owner who is not an administrator changes their own device locally.
 - The roles stay RSAuth's three plus signed-out guests. Device ownership is a relation, not a fifth level.

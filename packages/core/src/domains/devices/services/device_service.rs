@@ -515,11 +515,10 @@ impl DeviceService {
                     "to": owner,
                 }),
             ));
-            // A new owner starts from the catalog defaults, never from what the previous owner
-            // shared (ADR-010).
+            // Assigning an owner does not grant consent to share Personal fields (ADR-010).
             let next = Device {
                 owner: Some(owner),
-                ..device.clone().reset_sharing(actor == owner)
+                ..device.clone().reset_sharing(false)
             };
             forget = Some(device.forget(&next));
             device = next;
@@ -1113,6 +1112,28 @@ mod tests {
         let setup = setup();
         let device = setup.device(setup.admin.id(), 1, false).await;
         assert!(device.owner_policy.fields.contains(&FieldId::Hosts));
+    }
+
+    #[tokio::test]
+    async fn assigning_a_device_to_yourself_starts_with_personal_fields_off() {
+        let setup = setup();
+        let device = setup.device(Some(Uuid::now_v7()), 1, true).await;
+        let owner = setup.admin.id().expect("administrator");
+        let reassigned = setup
+            .service
+            .update(
+                &setup.admin,
+                device.id,
+                DeviceUpdate {
+                    owner: Some(owner),
+                    ..DeviceUpdate::default()
+                },
+            )
+            .await
+            .expect("reassigned");
+        assert_eq!(reassigned.owner, Some(owner));
+        assert!(reassigned.owner_policy.fields.contains(&FieldId::Cpu));
+        assert!(!reassigned.owner_policy.fields.contains(&FieldId::Hosts));
     }
 
     #[tokio::test]
