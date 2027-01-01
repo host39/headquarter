@@ -46,11 +46,11 @@ pub async fn end(pool: &DbPool, now: Timestamp) -> DomainResult<Restored> {
            finished_at = $1, expires_at = NULL \
            WHERE state IN ('awaiting_owner', 'queued', 'sent') \
            RETURNING id, device_id, capability, arguments) \
-         INSERT INTO audit_log (created_at, id, actor_id, device_id, action, details) \
+         INSERT INTO audit_log (created_at, id, actor_id, device_id, action, details, owner_at_write) \
          SELECT $1, gen_random_uuid(), NULL, device_id, 'command.cancelled', \
-           jsonb_build_object('command', id, 'capability', capability, 'arguments', arguments, \
-             'state', 'cancelled', 'reason', 'restored') \
-         FROM cancelled",
+           jsonb_build_object('command', cancelled.id, 'capability', capability, \
+             'arguments', arguments, 'state', 'cancelled', 'reason', 'restored'), devices.owner_id \
+         FROM cancelled LEFT JOIN devices ON devices.id = cancelled.device_id",
     )
     .bind(now.to_sqlx())
     .execute(&mut *tx)

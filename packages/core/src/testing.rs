@@ -100,7 +100,7 @@ struct Store {
     devices: HashMap<Uuid, Device>,
     firewall_grants: HashMap<Uuid, FirewallReadGrants>,
     retired: HashSet<KeyHash>,
-    audit: Vec<Audit>,
+    audit: Vec<(Option<Uuid>, Audit)>,
     readings: HashMap<(Uuid, FieldId), Reading>,
     points: Vec<(Uuid, Point)>,
     commands: HashMap<Uuid, Command>,
@@ -114,8 +114,9 @@ impl Store {
     /// Writes audit entries; one with a held id takes its place.
     fn record(&mut self, audits: &[Audit]) {
         for audit in audits {
-            self.audit.retain(|held| held.id != audit.id);
-            self.audit.push(audit.clone());
+            let owner = audit.device.and_then(|id| self.devices.get(&id)?.owner);
+            self.audit.retain(|(_, held)| held.id != audit.id);
+            self.audit.push((owner, audit.clone()));
         }
     }
 }
@@ -139,7 +140,11 @@ impl MemoryDevices {
 
     /// Every audit entry written so far, oldest first.
     pub fn audit(&self) -> Vec<Audit> {
-        self.store().audit.clone()
+        self.store()
+            .audit
+            .iter()
+            .map(|(_, audit)| audit.clone())
+            .collect()
     }
 
     /// The stored device; panics when there is none.
@@ -440,15 +445,14 @@ impl LogStore for MemoryLogs {
 impl DeviceRepository for MemoryDevices {
     async fn note(&self, audit: &Audit) -> DomainResult<()> {
         let mut store = self.store();
-        store.audit.retain(|held| held.id != audit.id);
-        store.audit.push(audit.clone());
+        store.record(std::slice::from_ref(audit));
         Ok(())
     }
 
     async fn insert_token(&self, token: &EnrollmentToken, audit: &Audit) -> DomainResult<()> {
         let mut store = self.store();
         store.tokens.insert(token.id, token.clone());
-        store.audit.push(audit.clone());
+        store.record(std::slice::from_ref(audit));
         Ok(())
     }
 
@@ -472,7 +476,7 @@ impl DeviceRepository for MemoryDevices {
         let mut store = self.store();
         let deleted = store.tokens.remove(&id).is_some();
         if deleted {
-            store.audit.push(audit.clone());
+            store.record(std::slice::from_ref(audit));
         }
         Ok(deleted)
     }
@@ -503,7 +507,7 @@ impl DeviceRepository for MemoryDevices {
             return Ok(Enrollment::KeyKnown);
         }
         store.devices.insert(device.id, device.clone());
-        store.audit.push(audit.clone());
+        store.record(std::slice::from_ref(audit));
         Ok(Enrollment::Enrolled)
     }
 
@@ -601,7 +605,7 @@ impl DeviceRepository for MemoryDevices {
             device.settings = settings;
             device.settings_seen = 0;
         }
-        store.audit.push(audit.clone());
+        store.record(std::slice::from_ref(audit));
         Ok(true)
     }
 
@@ -633,7 +637,7 @@ impl DeviceRepository for MemoryDevices {
             at: device.updated_at,
             task: None,
         });
-        store.audit.push(audit.clone());
+        store.record(std::slice::from_ref(audit));
         Ok(true)
     }
 
@@ -749,7 +753,7 @@ impl DeviceRepository for MemoryDevices {
             return Ok(Announcement::KeyKnown);
         }
         store.write(device);
-        store.audit.push(audit.clone());
+        store.record(std::slice::from_ref(audit));
         Ok(Announcement::Stored)
     }
 
@@ -765,7 +769,7 @@ impl DeviceRepository for MemoryDevices {
         }
         store.write(device);
         store.retired.insert(previous);
-        store.audit.push(audit.clone());
+        store.record(std::slice::from_ref(audit));
         Ok(true)
     }
 
@@ -777,7 +781,7 @@ impl DeviceRepository for MemoryDevices {
         for device in store.devices.values_mut() {
             device.settings += 1;
         }
-        store.audit.push(audit.clone());
+        store.record(std::slice::from_ref(audit));
         Ok(())
     }
 
@@ -795,18 +799,17 @@ impl DeviceRepository for MemoryDevices {
 
     async fn activity(&self, query: ActivityQuery) -> DomainResult<PaginatedResult<Audit>> {
         let store = self.store();
-        let owned = |device: Option<Uuid>| {
-            device.is_some_and(|id| {
-                store
-                    .devices
-                    .get(&id)
-                    .is_some_and(|device| device.owner == query.owner)
-            })
-        };
         let mut entries: Vec<_> = store
             .audit
             .iter()
-            .filter(|entry| query.owner.is_none() || owned(entry.device))
+            .filter(|(owner, entry)| {
+                query.owner.is_none()
+                    || (*owner == query.owner
+                        && entry
+                            .device
+                            .is_some_and(|id| store.devices.contains_key(&id)))
+            })
+            .map(|(_, entry)| entry)
             .filter(|entry| query.device.is_none() || entry.device == query.device)
             .filter(|entry| query.actor.is_none() || entry.actor == query.actor)
             .filter(|entry| query.actions.is_empty() || query.actions.contains(&entry.action))
@@ -905,7 +908,7 @@ impl CommandRepository for MemoryDevices {
             return Ok(false);
         }
         *stored = command.clone();
-        store.audit.push(audit.clone());
+        store.record(std::slice::from_ref(audit));
         Ok(true)
     }
 

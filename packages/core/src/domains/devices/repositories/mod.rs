@@ -130,7 +130,7 @@ pub enum FirewallGrantChange {
 /// Which audit entries to list. Every filter narrows the list.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ActivityQuery {
-    /// Only entries of devices this account owns now.
+    /// Only entries recorded while this account owned a device that still exists.
     pub owner: Option<Uuid>,
     pub device: Option<Uuid>,
     /// Only entries of this account.

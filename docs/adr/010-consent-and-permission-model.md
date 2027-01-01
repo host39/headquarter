@@ -35,7 +35,7 @@ Constraints from earlier decisions and from the owner:
 | Who | Apps | Devices |
 | --- | --- | --- |
 | Guest (signed out) | Public tiles only | Nothing |
-| User | Up to Signed-In Users | Their own devices: every collected value, their sharing, their devices' Activity |
+| User | Up to Signed-In Users | Every collected value and sharing settings on their own devices. Activity recorded during their ownership while the device exists |
 | Manager | Up to Managers | Their own devices as a User; for other devices the list, online state, last seen and owner, no field values (**Awaiting the owner**, see Open Questions) |
 | Administrator | All, and manages them | All devices: shared values, "Hidden by owner" markers for the rest, enrollment, approval, revocation, commands within the owner's permissions |
 
@@ -148,7 +148,7 @@ The hub keeps an append-only audit log: no API updates or deletes entries, and r
 | Ownership and Read Only | Who changed it, old and new owner or value |
 | Enrollment and identity | Tokens, approvals, rejections, rotations, revocations (ADR-009) |
 
-- **Owners see their devices' audit entries,** including who sent which command. Administrators see all entries. This is the Activity tab and the Activity log in #10.
+- **Owners see entries recorded during their ownership** while the device exists, including who sent which command. A transfer takes effect before its audit entry is written. Administrators see every entry, including those for deleted devices and those with no known owner. See [Device Activity](../server-data.md#device-activity).
 - Secrets never enter the audit log; command arguments are stored as sent, since the first-release capabilities carry no secrets.
 
 ### Open Questions Taken With the Suggested Default
