@@ -20,6 +20,9 @@ use crate::types::DbPool;
 /// Day partitions of `telemetry_samples` are named with this prefix and the day as `YYYYMMDD`.
 const PARTITION: &str = "telemetry_samples_";
 
+/// One point per instance per minute, including both ends of a 24-hour chart.
+const MAX_RAW_POINTS: usize = INSTANCES * (24 * 60 + 1);
+
 pub struct SqlxTelemetryRepository {
     pool: DbPool,
 }
@@ -268,15 +271,17 @@ impl TelemetryRepository for SqlxTelemetryRepository {
             "SELECT sampled_at AS start, value AS minimum, value AS maximum, value AS average, \
              instance FROM telemetry_samples \
              WHERE device_id = $1 AND field = $2 AND sampled_at >= $3 \
-             ORDER BY instance, sampled_at",
+             ORDER BY sampled_at DESC, instance LIMIT $4",
         )
         .bind(device)
         .bind(field.id())
         .bind(from.to_sqlx())
+        .bind(i64::try_from(MAX_RAW_POINTS).expect("one day of minute samples fits in i64"))
         .fetch_all(&self.pool)
         .await
         .map_err(failed("database.telemetry.raw.failed"))?;
-        Ok(series(rows))
+        // Keep the newest points across all instances, then group them oldest first.
+        Ok(series(rows.into_iter().rev()))
     }
 
     async fn rollups(
@@ -420,8 +425,8 @@ impl TelemetryRepository for SqlxTelemetryRepository {
     }
 }
 
-/// Rows ordered by instance and time, as one series per instance.
-fn series(rows: Vec<BucketRow>) -> Vec<Series> {
+/// Rows in chronological order within each instance, as one series per instance.
+fn series(rows: impl IntoIterator<Item = BucketRow>) -> Vec<Series> {
     let mut grouped: BTreeMap<String, Vec<Bucket>> = BTreeMap::new();
     for row in rows {
         grouped.entry(row.instance).or_default().push(Bucket {
@@ -570,6 +575,42 @@ mod tests {
             .bind(device)
             .fetch_one(pool)
             .await?)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
+    async fn raw_history_keeps_the_newest_day_for_every_instance() -> Result<(), BoxError> {
+        // Keep the oversized fixture local to this connection, outside the rollup jobs.
+        let mut config = DbConfig::parse(&Env::load())?;
+        config.pool_max = 1;
+        let pool = create_pool(&config);
+        let device = Uuid::now_v7();
+        sqlx::query(
+            "CREATE TEMP TABLE telemetry_samples AS \
+             SELECT $1::uuid AS device_id, $2::text AS field, mount::text AS instance, \
+               TIMESTAMPTZ 'epoch' + n * INTERVAL '1 minute' AS sampled_at, n::float8 AS value \
+             FROM generate_series(0, 1441) n CROSS JOIN generate_series(1, $3::int) mount",
+        )
+        .bind(device)
+        .bind(FieldId::Disk.id())
+        .bind(i32::try_from(INSTANCES)?)
+        .execute(&pool)
+        .await?;
+
+        let raw = SqlxTelemetryRepository::new(pool)
+            .raw(device, FieldId::Disk, Timestamp::UNIX_EPOCH)
+            .await?;
+        assert_eq!(raw.len(), INSTANCES);
+        for series in raw {
+            assert_eq!(series.points.len(), 1441);
+            for (minute, point) in (1..=1441).zip(series.points) {
+                assert_eq!(
+                    point.start,
+                    Timestamp::UNIX_EPOCH + SignedDuration::from_mins(minute)
+                );
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]
