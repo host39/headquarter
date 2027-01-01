@@ -20,6 +20,10 @@ pub const FIREWALL_STATUS: &str = "/agent/v1/firewall/status";
 /// [`FirewallPolicyReply`](crate::firewall_policy::FirewallPolicyReply), answered with 204.
 pub const FIREWALL_POLICY: &str = "/agent/v1/firewall/policy";
 
+/// [`FirewallActivityReply`](crate::firewall_activity::FirewallActivityReply), answered with 204.
+#[cfg(feature = "firewall-activity")]
+pub const FIREWALL_ACTIVITY_REPLY: &str = "/agent/v1/firewall-activity-reply";
+
 /// No body, answered with [`Settings`](crate::Settings).
 pub const SETTINGS: &str = "/agent/v1/settings";
 

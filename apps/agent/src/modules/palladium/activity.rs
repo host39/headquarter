@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use headquarter_protocol::firewall_activity::ActivityFilter as OwnedFilter;
 pub use headquarter_protocol::firewall_activity::{
     ActivityBlockReason, ActivityChange, ActivityEvent, ActivityProjection, ActivityRecord,
     ActivityTarget, ActivityTargetKind, ActivityTraffic,
@@ -69,18 +70,18 @@ struct ChangesReply {
 
 /// Keeps the filter and projection fixed for one authorized view. The caller owns all returned
 /// records and should close the session when the view ends. Palladium owns cursor expiry.
-pub struct ActivityView<'a> {
+pub struct ActivityView {
     identity: Arc<()>,
-    session: ActivitySession<'a>,
-    filter: Option<ActivityFilter<'a>>,
+    session: ActivitySession,
+    filter: Option<OwnedFilter>,
     projection: ActivityProjection,
     incremental: bool,
 }
 
-impl<'a> ActivityView<'a> {
+impl ActivityView {
     pub fn open(
-        path: &'a Path,
-        filter: Option<ActivityFilter<'a>>,
+        path: &Path,
+        filter: Option<ActivityFilter<'_>>,
         projection: ActivityProjection,
         deadline: Instant,
     ) -> Result<Self, ReadError> {
@@ -96,7 +97,7 @@ impl<'a> ActivityView<'a> {
         };
         let token = open_scoped_session(path, grants, read_deadline)?;
         let session = ActivitySession {
-            socket_path: path,
+            socket_path: path.to_owned(),
             token,
             expires: now + SESSION_LIFETIME,
         };
@@ -110,7 +111,10 @@ impl<'a> ActivityView<'a> {
         Ok(Self {
             identity: Arc::new(()),
             session,
-            filter,
+            filter: filter.map(|filter| OwnedFilter {
+                kind: filter.kind,
+                search: filter.search.map(str::to_owned),
+            }),
             projection,
             incremental,
         })
@@ -127,7 +131,10 @@ impl<'a> ActivityView<'a> {
         }
         let deadline = deadline.min(Instant::now() + MAX_WAIT);
         let query = ReadQuery::Activity {
-            filter: self.filter,
+            filter: self.filter.as_ref().map(|filter| ActivityFilter {
+                kind: filter.kind,
+                search: filter.search.as_deref(),
+            }),
             before: before.map(|cursor| cursor.0.value.as_str()),
             limit,
         };
@@ -247,12 +254,12 @@ impl<'a> ActivityView<'a> {
 }
 
 fn negotiate(
-    session: &ActivitySession<'_>,
+    session: &ActivitySession,
     grants: &[&str],
     deadline: Instant,
 ) -> Result<bool, ReadError> {
     let reply: Capabilities = serde_json::from_value(read_query(
-        session.socket_path,
+        &session.socket_path,
         ReadQuery::Capabilities,
         Some(&session.token),
         deadline,

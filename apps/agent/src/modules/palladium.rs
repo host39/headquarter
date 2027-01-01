@@ -4,7 +4,7 @@
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,9 @@ use socket2::{Domain, SockAddr, Socket, Type};
 use thiserror::Error;
 
 pub mod activity;
+pub(crate) mod live_activity;
 pub mod policy;
+pub use headquarter_protocol::firewall_activity::ActivityKind;
 pub use policy::{PolicySnapshot, PolicySnapshotError, read_policy_snapshot};
 
 /// The proposal counts the terminating newline against this limit.
@@ -54,14 +56,6 @@ pub struct ActivityFilter<'a> {
     pub search: Option<&'a str>,
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ActivityKind {
-    Allowed,
-    Blocked,
-    Change,
-}
-
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum ReadError {
     #[error("the local firewall service is stopped or missing")]
@@ -88,14 +82,14 @@ pub enum ReadError {
 
 /// An Activity read session for one configured socket. Close it explicitly when finished.
 /// The daemon also expires abandoned sessions. The token stays private to this handle.
-pub struct ActivitySession<'a> {
-    socket_path: &'a Path,
+pub struct ActivitySession {
+    socket_path: PathBuf,
     token: String,
     expires: Instant,
 }
 
-impl<'a> ActivitySession<'a> {
-    pub fn open(socket_path: &'a Path, deadline: Instant) -> Result<Self, ReadError> {
+impl ActivitySession {
+    pub fn open(socket_path: &Path, deadline: Instant) -> Result<Self, ReadError> {
         let expires = Instant::now() + SESSION_LIFETIME;
         let result = exchange(
             socket_path,
@@ -106,7 +100,7 @@ impl<'a> ActivitySession<'a> {
         )?;
         let token = session_token(&result).ok_or(ReadError::Incompatible)?;
         Ok(Self {
-            socket_path,
+            socket_path: socket_path.to_owned(),
             token: token.to_owned(),
             expires,
         })
@@ -121,7 +115,7 @@ impl<'a> ActivitySession<'a> {
         }
         self.check_lifetime()?;
         read_query(
-            self.socket_path,
+            &self.socket_path,
             query,
             Some(&self.token),
             deadline.min(self.expires),
@@ -130,7 +124,7 @@ impl<'a> ActivitySession<'a> {
 
     pub fn close(self, deadline: Instant) -> Result<(), ReadError> {
         self.check_lifetime()?;
-        close_session(self.socket_path, &self.token, deadline.min(self.expires))
+        close_session(&self.socket_path, &self.token, deadline.min(self.expires))
     }
 
     fn check_lifetime(&self) -> Result<(), ReadError> {
@@ -819,7 +813,7 @@ mod tests {
             &json!({"upserts": [], "deleted": [], "generation": "fixture", "changes_cursor": null, "has_more": false})
         ));
         let expired = ActivitySession {
-            socket_path: Path::new("/nonexistent-palladium-fixture.sock"),
+            socket_path: PathBuf::from("/nonexistent-palladium-fixture.sock"),
             token: "expired-fixture".to_owned(),
             expires: Instant::now(),
         };

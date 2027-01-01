@@ -12,7 +12,10 @@ use rsauth::base64url::encode;
 pub use rsauth::opaque::generate_setup;
 use rsauth::opaque::{ClientError, Login, Registration};
 pub use rsauth::{AuthConfig, Guard, RsAuth};
-use rsauth::{AuthError, ClientInfo, OptionalAuthUser, Role, SignedIn, bearer, bind_to_server};
+use rsauth::{
+    AuthError, ClientInfo, OptionalAuthUser, Principal, Role, SignedIn, bearer, bind_to_server,
+};
+use uuid::Uuid;
 
 use crate::HttpError;
 
@@ -66,8 +69,22 @@ impl<S: Send + Sync> FromRequestParts<S> for Session {
 impl Session {
     /// The caller as they are now. Fails once the session or the account has ended.
     pub async fn caller(&self, auth: &RsAuth) -> Result<Caller, DomainError> {
-        let principal = auth
-            .service()
+        Ok(principal_caller(&self.verify(auth).await?))
+    }
+
+    /// The current caller and their interactive session ID. A personal access token cannot
+    /// continue a browser-owned view.
+    pub async fn binding(&self, auth: &RsAuth) -> Result<(Caller, Uuid), DomainError> {
+        let principal = self.verify(auth).await?;
+        let session = principal
+            .session_id
+            .filter(|_| principal.require_sign_in().is_ok())
+            .ok_or_else(|| DomainError::forbidden("An active sign-in session is required."))?;
+        Ok((principal_caller(&principal), session.as_uuid()))
+    }
+
+    async fn verify(&self, auth: &RsAuth) -> Result<Principal, DomainError> {
+        auth.service()
             .verify(&self.0)
             .await
             .map_err(|error| match error {
@@ -75,11 +92,14 @@ impl Session {
                     DomainError::internal("middleware.auth.verify.failed", error)
                 }
                 _ => DomainError::forbidden("Your session has ended. Sign in again."),
-            })?;
-        Ok(Caller::Account {
-            id: principal.user_id.as_uuid(),
-            level: level_of(principal.role),
-        })
+            })
+    }
+}
+
+fn principal_caller(principal: &Principal) -> Caller {
+    Caller::Account {
+        id: principal.user_id.as_uuid(),
+        level: level_of(principal.role),
     }
 }
 

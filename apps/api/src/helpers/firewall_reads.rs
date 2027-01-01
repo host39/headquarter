@@ -5,6 +5,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use headquarter_core::{Device, DeviceState};
+use headquarter_protocol::firewall_activity::{
+    FirewallActivityOffer, FirewallActivityReply, FirewallActivityResult,
+};
 use headquarter_protocol::firewall_policy::{FirewallPolicyReply, FirewallPolicyResult};
 use headquarter_protocol::{
     FirewallRead, FirewallStatusReply, FirewallStatusResult, KeyHash, Platform, Secret,
@@ -13,6 +16,13 @@ use ring::rand::{SecureRandom, SystemRandom};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 use uuid::Uuid;
+
+mod activity;
+
+pub use crate::helpers::firewall_reads::activity::{
+    ActivityDelivery, ActivityReject, ActivityRequest,
+};
+use crate::helpers::firewall_reads::activity::{ActivityView, PendingActivity};
 
 /// A connection is live while its listener task owns the strong reference.
 #[derive(Clone)]
@@ -56,10 +66,12 @@ pub struct FirewallReads(Mutex<Slots>);
 struct Slots {
     held: HashMap<Uuid, Held>,
     pending: HashMap<Uuid, Pending>,
+    activity: HashMap<Secret, ActivityView>,
 }
 
 impl Slots {
     fn supersede(&mut self, device: Uuid, connection: &ConnectionId) {
+        self.prune_activity(device, connection, None);
         if self
             .pending
             .get(&device)
@@ -81,22 +93,25 @@ impl Slots {
 pub enum ReadKind {
     Status,
     Policy,
+    Activity,
 }
 
-#[derive(Clone, Copy)]
 pub struct ReadOffer {
     pub kind: ReadKind,
     pub read: FirewallRead,
+    pub activity: Option<Box<FirewallActivityOffer>>,
 }
 
 enum ReadResult {
     Status(FirewallStatusResult),
     Policy(FirewallPolicyResult),
+    Activity(FirewallActivityResult),
 }
 
 struct Held {
     status: bool,
     policy: bool,
+    activity: bool,
     connection: ConnectionId,
     stamp: DeviceStamp,
     lease: Arc<()>,
@@ -105,6 +120,7 @@ struct Held {
 
 struct Pending {
     kind: ReadKind,
+    activity: Option<PendingActivity>,
     connection: ConnectionId,
     stamp: DeviceStamp,
     lease: Arc<()>,
@@ -158,6 +174,25 @@ impl LiveDelivery {
         }
     }
 
+    pub fn into_activity_result(self) -> Option<ActivityDelivery> {
+        let ReadResult::Activity(result) = self.result else {
+            return None;
+        };
+        let mut slots = self.read.broker.lock();
+        let Slots {
+            pending,
+            activity: views,
+            ..
+        } = &mut *slots;
+        let pending = pending.get(&self.read.device)?;
+        let activity = pending.activity.as_ref()?;
+        let now = Instant::now();
+        if pending.nonce != self.read.nonce || now >= pending.deadline || !activity.current(now) {
+            return None;
+        }
+        activity.deliver(result, views)
+    }
+
     fn into_result(self) -> Option<ReadResult> {
         let current = self
             .read
@@ -182,13 +217,29 @@ impl FirewallReads {
         self.lock().supersede(device, connection);
     }
 
+    pub fn observe_activity(
+        &self,
+        device: Uuid,
+        connection: &ConnectionId,
+        enabled: bool,
+        stamp: Option<DeviceStamp>,
+    ) {
+        let mut slots = self.lock();
+        slots.prune_activity(device, connection, Some((enabled, stamp)));
+        if slots.pending.get(&device).is_some_and(|pending| {
+            pending.kind == ReadKind::Activity && (!enabled || stamp != Some(pending.stamp))
+        }) {
+            slots.pending.remove(&device);
+        }
+    }
+
     pub fn hold(
         self: &Arc<Self>,
         device: Uuid,
         connection: ConnectionId,
         stamp: DeviceStamp,
     ) -> HeldRead {
-        self.hold_reads(device, connection, stamp, true, false)
+        self.hold_reads(device, connection, stamp, true, false, false)
     }
 
     pub fn hold_reads(
@@ -198,6 +249,7 @@ impl FirewallReads {
         stamp: DeviceStamp,
         status: bool,
         policy: bool,
+        activity: bool,
     ) -> HeldRead {
         let lease = Arc::new(());
         let (send, offer) = oneshot::channel();
@@ -208,6 +260,7 @@ impl FirewallReads {
             Held {
                 status,
                 policy,
+                activity,
                 connection,
                 stamp,
                 lease: lease.clone(),
@@ -223,11 +276,30 @@ impl FirewallReads {
     }
 
     pub fn start(self: &Arc<Self>, device: Uuid, stamp: DeviceStamp) -> Option<LiveRead> {
-        self.start_read(device, stamp, ReadKind::Status)
+        self.start_read(device, stamp, ReadKind::Status, None).ok()
     }
 
     pub fn start_policy(self: &Arc<Self>, device: Uuid, stamp: DeviceStamp) -> Option<LiveRead> {
-        self.start_read(device, stamp, ReadKind::Policy)
+        self.start_read(device, stamp, ReadKind::Policy, None).ok()
+    }
+
+    pub fn has_activity_receipt(
+        &self,
+        device: Uuid,
+        stamp: DeviceStamp,
+        session: Uuid,
+        receipt: Secret,
+    ) -> bool {
+        self.lock().has_receipt(device, stamp, session, receipt)
+    }
+
+    pub fn start_activity(
+        self: &Arc<Self>,
+        device: Uuid,
+        stamp: DeviceStamp,
+        request: ActivityRequest,
+    ) -> Result<LiveRead, ActivityReject> {
+        self.start_read(device, stamp, ReadKind::Activity, Some(request))
     }
 
     fn start_read(
@@ -235,43 +307,62 @@ impl FirewallReads {
         device: Uuid,
         stamp: DeviceStamp,
         kind: ReadKind,
-    ) -> Option<LiveRead> {
-        let mut nonce = Secret([0; 16]);
-        SystemRandom::new().fill(&mut nonce.0).ok()?;
+        activity_request: Option<ActivityRequest>,
+    ) -> Result<LiveRead, ActivityReject> {
+        let nonce = random_secret().ok_or(ActivityReject::Unavailable)?;
         let mut slots = self.lock();
         if slots.pending.len() >= MAX_PENDING || slots.pending.contains_key(&device) {
-            return None;
+            return Err(ActivityReject::Unavailable);
         }
-        let held = slots.held.get(&device)?;
+        if let Some(request) = &activity_request
+            && let Some(receipt) = request.receipt
+            && !slots.has_receipt(device, stamp, request.session, receipt)
+        {
+            return Err(ActivityReject::Reset);
+        }
+        let held = slots.held.get(&device).ok_or(ActivityReject::Unavailable)?;
         if held.stamp != stamp
+            || !held.connection.live()
             || !match kind {
                 ReadKind::Status => held.status,
                 ReadKind::Policy => held.policy,
+                ReadKind::Activity => held.activity,
             }
         {
-            return None;
-        }
-        let held = slots.held.remove(&device)?;
-        if !held.connection.live() {
-            return None;
+            return Err(ActivityReject::Unavailable);
         }
         let connection = held.connection.clone();
+        let read = FirewallRead {
+            nonce,
+            budget_ms: FirewallRead::MAX_BUDGET_MS,
+        };
+        let activity = activity_request
+            .map(|request| slots.prepare_activity(device, stamp, &connection, read, request))
+            .transpose()?;
+        let held = slots
+            .held
+            .remove(&device)
+            .ok_or(ActivityReject::Unavailable)?;
         let deadline = Instant::now() + MAX_WAIT;
+        let deadline = activity
+            .as_ref()
+            .map_or(deadline, |view| deadline.min(view.expires()));
         let (send, answer) = oneshot::channel();
         let (approve, approval) = oneshot::channel();
         held.send
             .send(ReadOffer {
                 kind,
-                read: FirewallRead {
-                    nonce,
-                    budget_ms: FirewallRead::MAX_BUDGET_MS,
-                },
+                read,
+                activity: activity
+                    .as_ref()
+                    .map(|pending| Box::new(pending.offer.clone())),
             })
-            .ok()?;
+            .map_err(|_| ActivityReject::Unavailable)?;
         slots.pending.insert(
             device,
             Pending {
                 kind,
+                activity,
                 connection: held.connection,
                 stamp,
                 lease: held.lease,
@@ -283,7 +374,7 @@ impl FirewallReads {
                 send: Some(send),
             },
         );
-        Some(LiveRead {
+        Ok(LiveRead {
             broker: self.clone(),
             device,
             nonce,
@@ -347,7 +438,12 @@ impl FirewallReads {
         nonce: Secret,
     ) -> Option<ReadOffer> {
         let mut slots = self.lock();
-        let pending = slots.pending.get_mut(&device)?;
+        let Slots {
+            pending,
+            activity: views,
+            ..
+        } = &mut *slots;
+        let pending = pending.get_mut(&device)?;
         if !pending.approved
             || pending.dispatched
             || !pending.connection.same(connection)
@@ -366,10 +462,24 @@ impl FirewallReads {
         .ok()?;
         let read = FirewallRead { nonce, budget_ms };
         read.validate().ok()?;
+        let activity = if let Some(activity) = &pending.activity {
+            if !activity.current(Instant::now()) {
+                return None;
+            }
+            if let Some(receipt) = activity.previous {
+                views.remove(&receipt)?;
+            }
+            let mut offer = activity.offer.clone();
+            offer.read = read;
+            Some(Box::new(offer))
+        } else {
+            None
+        };
         pending.dispatched = true;
         Some(ReadOffer {
             kind: pending.kind,
             read,
+            activity,
         })
     }
 
@@ -428,6 +538,29 @@ impl FirewallReads {
         )
     }
 
+    pub fn complete_activity(
+        &self,
+        device: Uuid,
+        connection: &ConnectionId,
+        stamp: DeviceStamp,
+        reply: FirewallActivityReply,
+    ) -> bool {
+        let mut slots = self.lock();
+        let Some(pending) = slots.pending.get_mut(&device) else {
+            return false;
+        };
+        let now = Instant::now();
+        if !pending.matches(connection, stamp, reply.nonce, ReadKind::Activity, now)
+            || !pending
+                .activity
+                .as_ref()
+                .is_some_and(|activity| activity.accepts(&reply, now))
+        {
+            return false;
+        }
+        pending.deliver(ReadResult::Activity(reply.result))
+    }
+
     fn complete_read(
         &self,
         device: Uuid,
@@ -441,25 +574,43 @@ impl FirewallReads {
         let Some(pending) = slots.pending.get_mut(&device) else {
             return false;
         };
-        if !pending.dispatched
-            || !pending.connection.same(connection)
-            || !connection.live()
-            || pending.stamp != stamp
-            || pending.kind != kind
-            || pending.nonce != nonce
-            || Instant::now() >= pending.deadline
-        {
-            return false;
-        }
-        pending
-            .send
-            .take()
-            .is_some_and(|send| send.send(result).is_ok())
+        pending.matches(connection, stamp, nonce, kind, Instant::now()) && pending.deliver(result)
     }
 
     fn lock(&self) -> MutexGuard<'_, Slots> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+impl Pending {
+    fn matches(
+        &self,
+        connection: &ConnectionId,
+        stamp: DeviceStamp,
+        nonce: Secret,
+        kind: ReadKind,
+        now: Instant,
+    ) -> bool {
+        self.dispatched
+            && self.connection.same(connection)
+            && connection.live()
+            && self.stamp == stamp
+            && self.kind == kind
+            && self.nonce == nonce
+            && now < self.deadline
+    }
+
+    fn deliver(&mut self, result: ReadResult) -> bool {
+        self.send
+            .take()
+            .is_some_and(|send| send.send(result).is_ok())
+    }
+}
+
+fn random_secret() -> Option<Secret> {
+    let mut secret = Secret([0; 16]);
+    SystemRandom::new().fill(&mut secret.0).ok()?;
+    Some(secret)
 }
 
 impl LiveRead {

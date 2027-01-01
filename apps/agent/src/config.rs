@@ -151,6 +151,10 @@ pub struct Config {
     #[cfg(all(target_os = "linux", feature = "palladium"))]
     #[serde(default)]
     pub palladium_policy_socket: Option<PathBuf>,
+    /// Separate opt-in for locally retained firewall Activity.
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    #[serde(default)]
+    pub palladium_activity_socket: Option<PathBuf>,
     /// Log file patterns this device allows, such as `/var/log/nginx/*.log`: absolute, `*` and
     /// `?` within one component. None by default; an administrator adds paths on the hub, and
     /// the agent reads only files that match a pattern here too.
@@ -332,6 +336,14 @@ impl Config {
                 "palladium_policy_socket must be an absolute path",
             ));
         }
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        if self.palladium_activity_socket.as_ref().is_some_and(|path| {
+            !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0)
+        }) {
+            return Err(ConfigError::Value(
+                "palladium_activity_socket must be an absolute Unix socket path",
+            ));
+        }
         Ok(())
     }
 
@@ -442,6 +454,23 @@ mod tests {
             Some(Path::new("/run/firewall.sock"))
         );
         assert!(parse(r#"{"hub":"hub:3443","palladium_socket":"firewall.sock"}"#).is_err());
+        assert!(config.palladium_activity_socket.is_none());
+        let activity = parse(
+            r#"{"hub":"hub:3443","palladium_activity_socket":"/run/palladium/activity.sock"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            activity.palladium_activity_socket.as_deref(),
+            Some(Path::new("/run/palladium/activity.sock"))
+        );
+        assert!(activity.palladium_socket.is_none());
+        assert!(
+            parse(r#"{"hub":"hub:3443","palladium_activity_socket":"activity.sock"}"#).is_err()
+        );
+        assert!(
+            parse(r#"{"hub":"hub:3443","palladium_activity_socket":"/run/\u0000activity.sock"}"#)
+                .is_err()
+        );
     }
 
     #[test]

@@ -469,6 +469,110 @@ fn reads_local_firewall_policy_with_its_own_opt_in() {
     assert!(!data.to_string().contains("local-only.test"));
 }
 
+#[cfg(all(feature = "palladium", target_os = "linux"))]
+#[test]
+fn agent_reads_retained_activity_and_closes_the_local_view() {
+    use headquarter_api::helpers::firewall_reads::{ActivityRequest, DeviceStamp};
+    use headquarter_protocol::firewall_activity::{
+        ActivityFilter, ActivityProjection, ActivityQuery, FirewallActivityResult,
+    };
+    use serde_json::json;
+
+    let directory = temporary();
+    fs::create_dir_all(&directory).expect("directory");
+    let hub = Hub::start(&directory);
+    let socket = directory.join("activity.sock");
+    let request = |op| json!({"version":2,"op":op,"session":"activity-test"});
+    let mut page = request("activity");
+    page["limit"] = json!(1);
+    let mut delta = request("activity_changes");
+    delta["limit"] = json!(1);
+    delta["cursor"] = json!("local-changes");
+    let daemon = fake_firewall(
+        &socket,
+        vec![
+            (
+                json!({"version":2,"op":"open_scoped_session","grants":["activity.read"]}),
+                json!({"session":"activity-test"}),
+            ),
+            (
+                request("capabilities"),
+                json!({"version":2,"device":"fixture","grant_generation":"grants:1",
+                "permissions":["activity.read"],"operations":["capabilities","activity","activity_changes"],
+                "revisions":{"activity_generation":"fixture:activity:1"},
+                "cache":{"enabled":false,"generation":"cache:1","status_ttl_seconds":0,
+                    "rules_ttl_seconds":0,"activity_ttl_seconds":0,"max_memory_mb":0}}),
+            ),
+            (
+                page,
+                json!({"generation":"fixture:activity:1","entries":[{
+            "id":"3","first":1,"last":1,"count":1,"kind":"change","change":"rules"
+        }],"older_cursor":null,"changes_cursor":"local-changes"}),
+            ),
+            (
+                delta,
+                json!({"generation":"fixture:activity:1","upserts":[],"deleted":["3"],"changes_cursor":"local-next","has_more":false}),
+            ),
+            (request("close_session"), json!({"closed":true})),
+        ],
+    );
+    let config = write_config(json!({
+        "hub":hub.address.to_string(), "state":directory.join("state"), "palladium_activity_socket":socket
+    }));
+    let enrolled = enroll(&config, &mut Modules::builtin(&config), hub.token()).expect("enrolled");
+    hub.block_on(hub.devices.approve(&hub.admin, enrolled.device))
+        .expect("approved");
+    let running = run(config);
+    let session = uuid::Uuid::now_v7();
+    let read = |receipt, query: ActivityQuery| {
+        let mut read = None;
+        eventually("an opted-in activity poll", || {
+            let device = hub.device(enrolled.device);
+            let Some(stamp) = DeviceStamp::eligible(&device) else {
+                return false;
+            };
+            read = hub
+                .polls
+                .firewall
+                .start_activity(
+                    enrolled.device,
+                    stamp,
+                    ActivityRequest {
+                        session,
+                        receipt,
+                        query: query.clone(),
+                    },
+                )
+                .ok();
+            read.is_some()
+        });
+        hub.block_on(read.expect("started activity read").response(async || true))
+            .and_then(|delivery| delivery.into_activity_result())
+            .unwrap()
+    };
+    let first = read(
+        None,
+        ActivityQuery::Start {
+            filter: ActivityFilter::default(),
+            projection: ActivityProjection::Redacted,
+            limit: 1,
+        },
+    );
+    assert!(matches!(first.result, FirewallActivityResult::Page(page) if page.entries.len() == 1));
+    let delta = read(first.receipt, ActivityQuery::Incremental { limit: 1 });
+    assert!(
+        matches!(delta.result, FirewallActivityResult::Changes(changes) if changes.deleted == ["3"])
+    );
+    let closed = read(delta.receipt, ActivityQuery::Close {});
+    assert!(matches!(closed.result, FirewallActivityResult::Closed));
+    assert!(closed.receipt.is_none());
+    running.stop.store(true, Ordering::Relaxed);
+    running.thread.join().expect("agent stopped");
+    daemon.join().expect("daemon closed the scoped view");
+    drop(hub);
+    fs::remove_dir_all(directory).expect("remove test directory");
+}
+
 #[test]
 fn enrolls_reports_survives_a_restart_rotates_and_stops_when_revoked() {
     let directory = temporary();

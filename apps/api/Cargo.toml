@@ -17,7 +17,7 @@ headquarter-database = { workspace = true }
 headquarter-logger = { workspace = true }
 headquarter-notify = { workspace = true }
 headquarter-middleware = { workspace = true }
-headquarter-protocol = { workspace = true }
+headquarter-protocol = { workspace = true, features = ["firewall-activity"] }
 headquarter-victorialogs = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "server"] }
 # The apps' health checks (#35): HTTP and HTTPS, rustls with an explicit provider.

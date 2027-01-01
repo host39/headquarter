@@ -3,6 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
+#[cfg(feature = "firewall-activity")]
+use headquarter_protocol::firewall_activity::{
+    ActivityFilter, ActivityProjection, ActivityQuery, ActivityViewId, FirewallActivityOffer,
+};
 use headquarter_protocol::firewall_policy::{FirewallPolicyReply, FirewallPolicyResult};
 use headquarter_protocol::limits::MAX_RESULTS;
 use headquarter_protocol::{
@@ -144,13 +148,21 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
             poll,
             firewall_status: false,
             firewall_policy: false,
+            #[cfg(feature = "firewall-activity")]
+            firewall_activity: false,
         }
     );
     assert_eq!(round_trip(&compatible), old);
+    assert_eq!(
+        serde_json::to_vec(&compatible).unwrap(),
+        serde_json::to_vec(&poll).unwrap()
+    );
     let opted_in = round_trip(&LivePoll {
         poll,
         firewall_status: true,
         firewall_policy: false,
+        #[cfg(feature = "firewall-activity")]
+        firewall_activity: false,
     });
     assert_eq!(opted_in["firewall_status"], true);
     assert_eq!(serde_json::from_value::<Poll>(opted_in).unwrap(), poll);
@@ -158,11 +170,12 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         poll,
         firewall_status: false,
         firewall_policy: true,
+        #[cfg(feature = "firewall-activity")]
+        firewall_activity: false,
     });
     assert_eq!(policy_only["firewall_policy"], true);
     assert!(policy_only.get("firewall_status").is_none());
     assert_eq!(serde_json::from_value::<Poll>(policy_only).unwrap(), poll);
-
     let answer = PollAnswer {
         state: State::Active,
         settings: 8,
@@ -180,7 +193,13 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
     let compatible: LivePollAnswer = serde_json::from_value(old_without_rotate).unwrap();
     assert_eq!(compatible.answer, answer);
     assert_eq!(compatible.firewall_status, None);
+    #[cfg(feature = "firewall-activity")]
+    assert!(compatible.firewall_activity.is_none());
     assert_eq!(round_trip(&compatible), old);
+    assert_eq!(
+        serde_json::to_vec(&compatible).unwrap(),
+        serde_json::to_vec(&answer).unwrap()
+    );
     let offer = FirewallRead {
         nonce: Secret([7; 16]),
         budget_ms: 1000,
@@ -189,6 +208,8 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         answer: answer.clone(),
         firewall_status: Some(offer),
         firewall_policy: None,
+        #[cfg(feature = "firewall-activity")]
+        firewall_activity: None,
     });
     assert_eq!(
         extended["firewall_status"],
@@ -202,11 +223,66 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         answer: answer.clone(),
         firewall_status: None,
         firewall_policy: Some(offer),
+        #[cfg(feature = "firewall-activity")]
+        firewall_activity: None,
     });
     assert!(policy_offer.get("firewall_status").is_none());
     assert_eq!(policy_offer["firewall_policy"]["nonce"], json!(offer.nonce));
     assert_eq!(
         serde_json::from_value::<PollAnswer>(policy_offer).unwrap(),
+        answer
+    );
+}
+
+#[cfg(feature = "firewall-activity")]
+#[test]
+fn activity_poll_extensions_require_explicit_opt_in() {
+    let poll = Poll {
+        settings: 7,
+        wait: Some(12),
+        sent: 5,
+    };
+    let activity_only = round_trip(&LivePoll {
+        poll,
+        firewall_status: false,
+        firewall_policy: false,
+        firewall_activity: true,
+    });
+    assert_eq!(activity_only["firewall_activity"], true);
+    assert!(activity_only.get("firewall_policy").is_none());
+    assert_eq!(serde_json::from_value::<Poll>(activity_only).unwrap(), poll);
+    let answer = PollAnswer {
+        state: State::Active,
+        settings: 8,
+        rotate: false,
+        commands: vec![],
+    };
+    let activity_offer = FirewallActivityOffer {
+        read: FirewallRead {
+            nonce: Secret([7; 16]),
+            budget_ms: 1000,
+        },
+        view: ActivityViewId::new([1; 16]),
+        query: ActivityQuery::Start {
+            filter: ActivityFilter {
+                kind: None,
+                search: Some("example.test".to_owned()),
+            },
+            projection: ActivityProjection::Redacted,
+            limit: 30,
+        },
+    };
+    assert!(!format!("{activity_offer:?}").contains("example.test"));
+    let activity = round_trip(&LivePollAnswer {
+        answer: answer.clone(),
+        firewall_status: None,
+        firewall_policy: None,
+        firewall_activity: Some(activity_offer),
+    });
+    assert_eq!(activity["firewall_activity"]["query"]["op"], "start");
+    assert!(activity.get("firewall_status").is_none());
+    assert_eq!(
+        serde_json::from_value::<PollAnswer>(activity).unwrap(),
         answer
     );
 }

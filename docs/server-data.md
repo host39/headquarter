@@ -49,6 +49,10 @@ An administrator can request the firewall switch, current enforcement state and 
 
 The read uses a held long poll and returns on the same mutual TLS connection. The hub keeps the outstanding request in process memory until it completes, expires or is canceled. If the held poll is on another hub process, the request is unavailable. The read bypasses telemetry, command records, logs, backups and caches. The response uses `Cache-Control: no-store`.
 
+An administrator who owns the device can open a retained Activity view through `POST /api/v1/devices/{deviceId}/firewall/activity` while the opted-in Linux agent is connected. `start` sends the filter, limit and projection in the request body. Choose `redacted` to leave destination addresses and names out. `with_destinations` requires the agent's separate Palladium `destinations.read` grant. On each successful page or change batch the response supplies the next one-use receipt. Send it in the request body with `older_page`, `incremental` or `close`. Read older pages before requesting changes.
+
+The Activity view is bound to the browser sign-in, device and exact enrolled connection. Its receipts expire within 45 seconds. When a request is unavailable before dispatch, retry with the same receipt. A new connection, a stale receipt or an ambiguous delivery requires a fresh view. The agent keeps Palladium cursors in memory and closes its short-lived session when the view ends. The hub retains only receipt and position metadata between requests. Activity records stay on the device until requested, then pass through the live connection with `Cache-Control: no-store`; the hub does not log or persist the records.
+
 ## Where End-to-End Encryption Does Not Apply
 
 | Case | Why |
