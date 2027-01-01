@@ -525,6 +525,7 @@ fn agent_reads_retained_activity_and_closes_the_local_view() {
     hub.block_on(hub.devices.approve(&hub.admin, enrolled.device))
         .expect("approved");
     let running = run(config);
+    let caller = hub.admin.id().expect("fixture administrator");
     let session = uuid::Uuid::now_v7();
     let read = |receipt, query: ActivityQuery| {
         let mut read = None;
@@ -540,6 +541,7 @@ fn agent_reads_retained_activity_and_closes_the_local_view() {
                     enrolled.device,
                     stamp,
                     ActivityRequest {
+                        caller,
                         session,
                         receipt,
                         query: query.clone(),
