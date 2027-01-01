@@ -1,13 +1,13 @@
 //! A live view of device-retained Activity over the local Palladium socket.
 
 use std::collections::HashSet;
-use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub use headquarter_protocol::firewall_policy::{
-    PolicyTarget as ActivityTarget, PolicyTargetKind as ActivityTargetKind,
+pub use headquarter_protocol::firewall_activity::{
+    ActivityBlockReason, ActivityChange, ActivityEvent, ActivityProjection, ActivityRecord,
+    ActivityTarget, ActivityTargetKind, ActivityTraffic,
 };
 use serde::Deserialize;
 
@@ -18,12 +18,6 @@ use crate::modules::palladium::{
 
 const ACTIVITY_READ: &str = "activity.read";
 const DESTINATIONS_READ: &str = "destinations.read";
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ActivityProjection {
-    Redacted,
-    WithDestinations,
-}
 
 pub struct ActivityPage {
     pub generation: String,
@@ -49,62 +43,6 @@ struct Cursor {
 
 pub struct ActivityPageCursor(Cursor);
 pub struct ActivityChangesCursor(Cursor);
-
-#[derive(Deserialize)]
-pub struct ActivityRecord {
-    pub id: String,
-    /// Unix seconds.
-    pub first: u64,
-    pub last: u64,
-    pub count: u64,
-    #[serde(flatten)]
-    pub event: ActivityEvent,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ActivityEvent {
-    Allowed {
-        #[serde(flatten)]
-        traffic: ActivityTraffic,
-    },
-    Blocked {
-        #[serde(flatten)]
-        traffic: ActivityTraffic,
-        reason: ActivityBlockReason,
-    },
-    Change {
-        change: ActivityChange,
-    },
-}
-
-#[derive(Deserialize)]
-pub struct ActivityTraffic {
-    pub target: ActivityTarget,
-    pub incarnation: Option<String>,
-    pub destination: Option<IpAddr>,
-    pub domain: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ActivityBlockReason {
-    App,
-    Network,
-    Sites,
-    Except,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ActivityChange {
-    Network,
-    VpnUp,
-    VpnDown,
-    Rules,
-    FirewallOn,
-    FirewallOff,
-}
 
 #[derive(Deserialize)]
 struct Capabilities {

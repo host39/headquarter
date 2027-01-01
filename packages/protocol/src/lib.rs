@@ -20,6 +20,7 @@ pub mod catalog;
 pub mod certificate;
 pub mod command;
 pub mod error;
+pub mod firewall_activity;
 pub mod firewall_policy;
 pub mod firewall_status;
 mod ids;
