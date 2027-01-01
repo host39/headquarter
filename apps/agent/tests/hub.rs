@@ -511,7 +511,7 @@ fn reads_local_firewall_policy_with_its_own_opt_in() {
     });
     let (read, authority) = read.expect("started policy read");
     let delivered = hub.block_on(read.response(async || true));
-    let result = delivered.and_then(|delivery| delivery.into_policy_result(authority));
+    let result = delivered.and_then(|delivery| delivery.into_policy_result(authority, false));
     running.stop.store(true, Ordering::Relaxed);
     running.thread.join().expect("agent stopped");
     daemon.join().expect("daemon fixture completed");
@@ -615,7 +615,7 @@ fn keeps_same_named_firewall_workloads_on_their_own_device_connections() {
     });
     let results = [(first, first_result), (second, second_result)].map(|(device, result)| {
         let authority = hub.block_on(authorize(device)).expect("delivery authority");
-        result.and_then(|delivery| delivery.into_policy_result(authority))
+        result.and_then(|delivery| delivery.into_policy_result(authority, false))
     });
     for agent in [&first_agent, &second_agent] {
         agent.stop.store(true, Ordering::Relaxed);
@@ -767,6 +767,7 @@ fn agent_reads_retained_activity_and_closes_the_local_view() {
                         authority,
                         receipt,
                         query: query.clone(),
+                        container: None,
                     },
                 )
                 .ok()
