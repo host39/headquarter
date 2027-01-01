@@ -7,12 +7,12 @@ pub use headquarter_protocol::firewall_policy::{
     PolicyCoverage, PolicyCoverageReason, PolicyMode, PolicyRevisions, PolicyRule, PolicyRuntime,
     PolicySnapshot, PolicyTarget, PolicyTargetKind, PolicyWorkload,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
 
 use crate::modules::palladium::{
-    MAX_WAIT, ReadError, ReadQuery, close_session, exchange, read_query, session_token,
+    MAX_WAIT, ReadError, ReadQuery, close_session, open_scoped_session, read_query,
 };
 
 const POLICY_READ: &str = "policy.read";
@@ -48,12 +48,6 @@ struct Capabilities {
     revisions: PolicyRevisions,
 }
 
-#[derive(Serialize)]
-struct OpenPolicyScope {
-    op: &'static str,
-    grants: [&'static str; 1],
-}
-
 /// Reads rules and workloads in a session restricted to `policy.read`. A single deadline
 /// bounds the entire exchange. No broader session or unscoped read is attempted on failure.
 pub fn read_policy_snapshot(
@@ -65,19 +59,9 @@ pub fn read_policy_snapshot(
     let close_budget =
         (deadline.saturating_duration_since(now) / 4).min(Duration::from_millis(250));
     let read_deadline = deadline - close_budget;
-    let scope = exchange(
-        path,
-        OpenPolicyScope {
-            op: "open_scoped_session",
-            grants: [POLICY_READ],
-        },
-        None,
-        read_deadline,
-        |result| session_token(result).is_some(),
-    )?;
-    let token = session_token(&scope).ok_or(ReadError::Incompatible)?;
-    let result = snapshot(|query| read_query(path, query, Some(token), read_deadline));
-    let closed = close_session(path, token, deadline);
+    let token = open_scoped_session(path, &[POLICY_READ], read_deadline)?;
+    let result = snapshot(|query| read_query(path, query, Some(&token), read_deadline));
+    let closed = close_session(path, &token, deadline);
     let snapshot = result?;
     closed?;
     Ok(snapshot)
