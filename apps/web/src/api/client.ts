@@ -12,6 +12,7 @@ type RequestOptions = {
   /** Sent as JSON. */
   json?: unknown;
   signal?: AbortSignal;
+  cache?: RequestCache;
   anonymous?: boolean;
   /** A fresh session to check before it is stored in this browser. */
   session?: string;
@@ -73,6 +74,8 @@ export async function send(path: string, options: RequestOptions = {}): Promise<
     headers,
     body: options.json === undefined ? undefined : JSON.stringify(options.json),
     signal: options.signal,
+    cache: options.cache,
+    credentials: options.anonymous ? "omit" : undefined,
     referrerPolicy: options.anonymous ? "no-referrer" : undefined,
     redirect: options.anonymous ? "error" : undefined,
   });

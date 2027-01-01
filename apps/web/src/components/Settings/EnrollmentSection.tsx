@@ -1,5 +1,4 @@
 import type { EnrollmentTokenDto } from "@headquarter/contracts";
-import { useQuery } from "@tanstack/react-query";
 import { cancelToken, fetchHubKey, fetchTokens, rotateHubKey } from "@web/api/devices";
 import { Button } from "@web/components/Button/Button";
 import { Card, Fact } from "@web/components/Card/Card";
@@ -9,6 +8,7 @@ import { Loaded } from "@web/components/Suspense/Loaded";
 import { DataTable } from "@web/components/Table/DataTable";
 import { useDevices, usePersonName } from "@web/hooks/data";
 import { useChange } from "@web/hooks/useChange";
+import { useFetch } from "@web/hooks/useFetch";
 import { PLATFORMS } from "@web/lib/devices";
 import { count } from "@web/lib/text";
 import { when } from "@web/lib/time";
@@ -24,7 +24,7 @@ export const EnrollmentSection: FC = () => (
 
 const TokensCard: FC = () => {
   const open = useOpen();
-  const tokens = useQuery({ queryKey: ["tokens"], queryFn: fetchTokens });
+  const tokens = useFetch(fetchTokens, { topic: "tokens" });
   const personName = usePersonName();
   const cancel = useChange(cancelToken, ["tokens", "activity"]);
   const button = ({ id, name }: EnrollmentTokenDto) => (
@@ -97,7 +97,7 @@ const STEPS: Record<Step, { title: string; action: string }> = {
 
 /** The key that devices know the hub by, and its change in two steps. */
 const HubKeyCard: FC = () => {
-  const key = useQuery({ queryKey: ["hub-key"], queryFn: fetchHubKey });
+  const key = useFetch(fetchHubKey, { topic: "hub-key" });
   const devices = useDevices().data ?? [];
   const [step, setStep] = useState<Step>();
   const rotate = useChange(rotateHubKey, ["hub-key", "activity"], { quiet: true });

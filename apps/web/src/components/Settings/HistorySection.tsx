@@ -1,14 +1,14 @@
-import { useQuery } from "@tanstack/react-query";
 import { fetchLogStorage } from "@web/api/logs";
 import { Card, Fact } from "@web/components/Card/Card";
 import { Loaded } from "@web/components/Suspense/Loaded";
 import { Meter } from "@web/components/Table/Meter";
+import { useFetch } from "@web/hooks/useFetch";
 import { count, size } from "@web/lib/text";
 import type { FC } from "react";
 
 /** How long the hub keeps things. The server's configuration sets it. */
 export const HistorySection: FC = () => {
-  const storage = useQuery({ queryKey: ["log-storage"], queryFn: fetchLogStorage });
+  const storage = useFetch(fetchLogStorage);
   const { data } = storage;
   return (
     <Card title="Logs" padded className="max-w-2xl">

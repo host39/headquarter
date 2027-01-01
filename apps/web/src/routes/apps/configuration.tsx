@@ -1,5 +1,4 @@
 import type { AppAccess, AppDto } from "@headquarter/contracts";
-import { useQuery } from "@tanstack/react-query";
 import { fetchAppConfiguration, fetchDetectedContainers } from "@web/api/apps";
 import { AppDetailsDialog, keptText } from "@web/components/App/AppDialogs";
 import { AppIcon } from "@web/components/App/AppIcon";
@@ -11,6 +10,7 @@ import { Pill } from "@web/components/Pill";
 import { Loaded } from "@web/components/Suspense/Loaded";
 import { DataTable } from "@web/components/Table/DataTable";
 import { REFRESH_MS } from "@web/hooks/data";
+import { useFetch } from "@web/hooks/useFetch";
 import { useRowKeys } from "@web/lib/shortcuts";
 import { when } from "@web/lib/time";
 import path from "@web/routes/path";
@@ -18,11 +18,7 @@ import { type FC, useState } from "react";
 import { LuEye, LuFile } from "react-icons/lu";
 
 const AppConfigurationPage: FC = () => {
-  const configuration = useQuery({
-    queryKey: ["apps", "configuration"],
-    queryFn: fetchAppConfiguration,
-    refetchInterval: REFRESH_MS,
-  });
+  const configuration = useFetch(fetchAppConfiguration, { topic: "apps", pollMs: REFRESH_MS });
   const [key, setKey] = useState<string>();
   useRowKeys();
   const { data } = configuration;
@@ -149,7 +145,7 @@ const AppConfigurationPage: FC = () => {
 
 /** Containers that no app in the file links to yet. */
 const DetectedContainers: FC = () => {
-  const { data } = useQuery({ queryKey: ["apps", "containers"], queryFn: fetchDetectedContainers });
+  const { data } = useFetch(fetchDetectedContainers, { topic: "apps" });
   if (!data?.length) return null;
   return (
     <Card title="Containers Without An App" note={data.length} className="mt-5">

@@ -1,4 +1,3 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "@web/api/client";
 import { confirmPassword, fetchSetup, signOut } from "@web/auth/account";
 import { changeEmail, confirmEmail, removeEmail } from "@web/auth/email";
@@ -12,13 +11,15 @@ import { Dialog } from "@web/components/Dialog/Dialog";
 import { Field } from "@web/components/Form/Controls";
 import { Problem } from "@web/components/Form/Problem";
 import { notify } from "@web/components/Shell/Notices";
+import { useRefresh } from "@web/hooks/RefreshScope";
 import { useAsync } from "@web/hooks/useAsync";
+import { useFetch } from "@web/hooks/useFetch";
 import { type FC, useState } from "react";
 
 type Action = "change" | "remove";
 
 export const VerifiedEmail: FC = () => {
-  const setup = useQuery({ queryKey: ["setup"], queryFn: fetchSetup });
+  const setup = useFetch(fetchSetup);
   const { email } = useUser();
   const session = useToken();
   const [action, setAction] = useState<Action>();
@@ -77,7 +78,7 @@ const EmailDialog: FC<{
   onClose: () => void;
 }> = ({ action, session, passwordEnabled, title, onClose }) => {
   const user = useUser();
-  const client = useQueryClient();
+  const scope = useRefresh();
   const { busy, problem, run } = useAsync();
   const [email, setEmail] = useState("");
   const [sent, setSent] = useState(false);
@@ -131,10 +132,7 @@ const EmailDialog: FC<{
     }
     await (removing ? removeEmail() : confirmEmail(code, session));
     requireCurrentSession();
-    void client.invalidateQueries({
-      predicate: (query) =>
-        ["me", "people", "sessions", "tokens"].includes(String(query.queryKey[0])),
-    });
+    void scope.refresh(["me", "people", "sessions", "tokens"]);
     notify(removing ? "Verified Email Removed" : "Email Verified");
     onClose();
   };
