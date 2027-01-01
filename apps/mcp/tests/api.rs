@@ -1,6 +1,6 @@
 //! The MCP server against the real API over HTTP, with in-memory services and RSAuth fakes: a
 //! user reads only their own devices, a manager sees others' devices without their values,
-//! `send_command` is only listed and run for administrators, the owner approves a change, and a
+//! `send_command` is only listed and run for administrators, the owner approves a change through the API, and a
 //! read-only profile lists and runs no change at all. The HTTP transport's OAuth server hands out
 //! tokens for a grant only with PKCE, each grant acts as its own account, and revoking the
 //! session ends the grant.
@@ -312,6 +312,9 @@ async fn call(bridge: &mut Bridge, name: &str, arguments: Value) -> Result<Value
         "params": { "name": name, "arguments": arguments },
     });
     let answer = bridge.line(&message.to_string()).await.expect("answer");
+    if let Some(message) = answer["error"]["message"].as_str() {
+        return Err(message.to_owned());
+    }
     let result = &answer["result"];
     if result["isError"] == true {
         return Err(result["content"][0]["text"]
@@ -335,7 +338,8 @@ async fn reads_are_scoped_and_changes_follow_the_account() {
     let mut user = world.bridge(&world.user, false);
     let listed = tools(&mut user).await;
     assert!(listed.contains(&"get_telemetry".to_owned()));
-    assert!(listed.contains(&"approve_command".to_owned()));
+    assert!(!listed.contains(&"approve_command".to_owned()));
+    assert!(listed.contains(&"decline_command".to_owned()));
     assert!(!listed.contains(&"send_command".to_owned()));
     let devices = call(&mut user, "list_devices", json!({}))
         .await
@@ -397,21 +401,26 @@ async fn reads_are_scoped_and_changes_follow_the_account() {
     assert_eq!(sent["items"][0]["state"], "awaitingOwner");
     let command = sent["items"][0]["id"].as_str().expect("id").to_owned();
     let refused = call(
-        &mut admin,
-        "approve_command",
-        json!({ "commandId": command }),
-    )
-    .await
-    .expect_err("not the owner");
-    assert!(refused.contains("403"), "{refused}");
-    let approved = call(
         &mut user,
         "approve_command",
         json!({ "commandId": command }),
     )
     .await
-    .expect("approved");
-    assert_eq!(approved["state"], "queued");
+    .expect_err("approval belongs in the portal");
+    assert!(refused.contains("Unknown tool"), "{refused}");
+    let approved = Server::new(&world.base)
+        .expect("client")
+        .send(
+            Method::POST,
+            &format!("api/v1/commands/{command}/approve"),
+            &[],
+            Some(&world.user),
+            None,
+        )
+        .await
+        .expect("approve through the API");
+    assert_eq!(approved.status, 200);
+    assert_eq!(approved.body["data"]["state"], "queued");
     let activity = call(&mut user, "list_activity", json!({ "action": "command" }))
         .await
         .expect("activity");
@@ -669,7 +678,8 @@ async fn the_http_transport_signs_each_person_in_on_their_own() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(answer["result"]["serverInfo"]["name"], "headquarter");
     let tools = listed(&app, user_token).await;
-    assert!(tools.contains(&"approve_command".to_owned()));
+    assert!(!tools.contains(&"approve_command".to_owned()));
+    assert!(tools.contains(&"decline_command".to_owned()));
     assert!(!tools.contains(&"send_command".to_owned()));
     let devices = json!({
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",

@@ -325,13 +325,6 @@ pub fn tools() -> Vec<Tool> {
             destructive: true,
         },
         Tool {
-            name: "approve_command",
-            description: "The device's owner: approves a change that waits for them (awaitingOwner), so it goes to the device. Ask the person to confirm first.",
-            schema: command_only(),
-            need: Need::Owner,
-            destructive: true,
-        },
-        Tool {
             name: "decline_command",
             description: "The device's owner: declines a change that waits for them, so it never reaches the device.",
             schema: command_only(),
@@ -441,10 +434,6 @@ pub fn request(name: &str, arguments: &Value) -> McpResult<Option<Call>> {
             get(format!("api/v1/apps/{key}/logs"), query)
         }
         "send_command" => post("api/v1/commands".into(), Some(command(arguments)?)),
-        "approve_command" => post(
-            format!("api/v1/commands/{}/approve", id(arguments, "commandId")?),
-            None,
-        ),
         "decline_command" => post(
             format!("api/v1/commands/{}/decline", id(arguments, "commandId")?),
             None,

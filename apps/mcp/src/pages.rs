@@ -72,7 +72,7 @@ pub fn authorize(request: &Request<'_>, error: Option<&str>, username: &str) -> 
         .unwrap_or_default();
     let body = format!(
         r#"<h1>Connect to Headquarter</h1>
-<p><strong>{name}</strong> ({host}) asks to use your Headquarter account at {server}. After you sign in, it can do what your account can: read your devices, telemetry and Activity log, and send or approve changes (or only read, with Read only below), until you sign its session out in Headquarter.</p>
+<p><strong>{name}</strong> ({host}) asks to use your Headquarter account at {server}. After you sign in, it can do what your account can: read your devices, telemetry and Activity log, and request or decline changes (or only read, with Read only below), until you sign its session out in Headquarter.</p>
 {error}<form method="post" action="/authorize">{hidden}
 <label for="username">Username</label>
 <input type="text" id="username" name="username" autocomplete="username" required value="{username}">
