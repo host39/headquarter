@@ -39,7 +39,8 @@ use rustls::{
     SignatureScheme,
 };
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::time::{Instant as TokioInstant, sleep_until, timeout_at};
 use tokio_rustls::TlsAcceptor;
 use tower::Service;
 
@@ -51,6 +52,8 @@ mod proxy;
 
 /// How often an address gets one more handshake.
 const HANDSHAKE_EVERY: Duration = Duration::from_secs(2);
+/// Pending proxy prefaces have their own small allowance, separate from handshakes.
+const MAX_PREFACES: usize = 32;
 /// Time a peer gets to finish the TLS handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Time a peer gets to send a request's headers; an idle keep-alive connection closes after it.
@@ -97,11 +100,16 @@ pub struct Peer {
 #[derive(Clone)]
 pub struct Place {
     places: Arc<Places>,
+    proxy_started: Option<TokioInstant>,
     id: u64,
     refused: Arc<AtomicBool>,
 }
 
 impl Place {
+    fn deadline(&self, duration: Duration) -> TokioInstant {
+        self.proxy_started.unwrap_or_else(TokioInstant::now) + duration
+    }
+
     /// Moves the connection out of the strangers' share: a request on it came from the enrolled
     /// `key`. It stays a stranger while the enrolled keys' places are all taken.
     pub fn enrolled(&self, key: KeyHash) {
@@ -163,7 +171,7 @@ impl Places {
     }
 
     /// A new connection's place, closing the oldest stranger when their share is full.
-    fn enter(self: &Arc<Self>) -> (Place, Arc<Notify>) {
+    fn enter(self: &Arc<Self>, proxy_started: Option<TokioInstant>) -> (Place, Arc<Notify>) {
         let close = Arc::new(Notify::new());
         let mut open = self.lock();
         if open.strangers.len() >= self.limits.strangers
@@ -178,6 +186,7 @@ impl Places {
         let refused = Arc::default();
         let place = Place {
             places,
+            proxy_started,
             id,
             refused,
         };
@@ -231,12 +240,13 @@ pub async fn serve(
 ) {
     let acceptor = TlsAcceptor::from(config);
     let handshakes = Arc::new(Buckets::new(limits.handshakes, HANDSHAKE_EVERY));
+    let prefaces = Arc::new(Semaphore::new(limits.strangers.min(MAX_PREFACES)));
     let places = Arc::new(Places {
         limits,
         open: Mutex::default(),
     });
     loop {
-        let (stream, peer) = match listener.accept().await {
+        let (mut stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
             Err(error) => {
                 // Usually out of file descriptors: wait instead of spinning.
@@ -250,19 +260,45 @@ pub async fn serve(
             .iter()
             .any(|network| network.contains(address))
         {
+            let Ok(permit) = prefaces.clone().try_acquire_owned() else {
+                continue;
+            };
             Origin::Proxy {
+                permit,
+                started: TokioInstant::now(),
+                places: places.clone(),
                 networks: networks.clone(),
                 handshakes: handshakes.clone(),
             }
         } else if admit(&networks, &handshakes, address) {
-            Origin::Direct(address)
+            Origin::Direct(places.enter(None))
         } else {
             continue;
         };
         let (acceptor, router) = (acceptor.clone(), router.clone());
-        let (place, close) = places.enter();
         let firewall = firewall.clone();
         tokio::spawn(async move {
+            let (address, (place, close)) = match origin {
+                Origin::Direct(slot) => (address, slot),
+                Origin::Proxy {
+                    permit,
+                    started,
+                    places,
+                    networks,
+                    handshakes,
+                } => {
+                    let deadline = started + limits.stranger_time.min(HANDSHAKE_TIMEOUT);
+                    let Ok(Ok(source)) = timeout_at(deadline, proxy::source(&mut stream)).await
+                    else {
+                        return;
+                    };
+                    if TokioInstant::now() >= deadline || !admit(&networks, &handshakes, source) {
+                        return;
+                    }
+                    drop(permit);
+                    (source, places.enter(Some(started)))
+                }
+            };
             let mut key = None;
             let lifetime = Arc::new(());
             let id = ConnectionId::new(&lifetime);
@@ -270,7 +306,7 @@ pub async fn serve(
             {
                 let served = connection(
                     stream,
-                    origin,
+                    address,
                     acceptor,
                     router,
                     place.clone(),
@@ -298,7 +334,7 @@ async fn hold(
     tokio::select! {
         result = &mut served => return result,
         () = close.notified() => return Err("its place was taken".into()),
-        () = tokio::time::sleep(place.places.limits.stranger_time) => {
+        () = sleep_until(place.deadline(place.places.limits.stranger_time)) => {
             if place.is_stranger() {
                 return Err("no enrolled key in time".into());
             }
@@ -323,43 +359,29 @@ fn admit(networks: &[Network], handshakes: &Buckets<IpAddr>, address: IpAddr) ->
     }
 }
 
-/// Direct peers are admitted before taking a place. A proxy needs a place while
-/// we read its preface, then spends the same handshake budget as a direct peer.
+/// Only an admitted source may displace a stranger. Pending proxies hold
+/// a separate permit and share the original deadline with the TLS handshake.
 enum Origin {
-    Direct(IpAddr),
+    Direct((Place, Arc<Notify>)),
     Proxy {
+        permit: OwnedSemaphorePermit,
+        started: TokioInstant,
+        places: Arc<Places>,
         networks: Arc<[Network]>,
         handshakes: Arc<Buckets<IpAddr>>,
     },
 }
 
 async fn connection(
-    mut stream: tokio::net::TcpStream,
-    origin: Origin,
+    stream: tokio::net::TcpStream,
+    address: IpAddr,
     acceptor: TlsAcceptor,
     router: Router,
     place: Place,
     connection_id: ConnectionId,
     used: &mut Option<KeyHash>,
 ) -> Result<(), BoxError> {
-    let handshake = async {
-        let address = match origin {
-            Origin::Direct(address) => address,
-            Origin::Proxy {
-                networks,
-                handshakes,
-            } => {
-                let address = proxy::source(&mut stream).await?;
-                if !admit(&networks, &handshakes, address) {
-                    return Err("device source refused".into());
-                }
-                address
-            }
-        };
-        let tls = acceptor.accept(stream).await?;
-        Ok::<_, BoxError>((tls, address))
-    };
-    let (tls, address) = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await??;
+    let tls = timeout_at(place.deadline(HANDSHAKE_TIMEOUT), acceptor.accept(stream)).await??;
     let key = tls
         .get_ref()
         .1
