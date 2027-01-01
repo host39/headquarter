@@ -60,7 +60,7 @@ To enable two-factor sign-in, set `AUTH_MFA=true` and generate a separate `AUTH_
 
 To enable security keys, also set `AUTH_MFA_WEBAUTHN=true`, choose a stable `AUTH_WEBAUTHN_RP_ID`, and include the hub's public HTTPS origin in `AUTH_WEBAUTHN_ORIGINS`. Add `passkey` to `AUTH_METHODS` alongside `password` to allow passkey sign-in. Account Settings distinguishes sign-in passkeys from keys used for the second step. Keep an authenticator or recovery codes available before removing a lost key. Password recovery can revoke registered sign-in passkeys. Register replacements after signing in again.
 
-In **Account**, add an email address and confirm it with the mailed code. Confirmed addresses can use a mailed code or link to sign in and can recover a forgotten password. Recovery keeps the account's existing second factor. Account mail and alert email use separate SMTP settings. See the [RSAuth recovery contract](https://github.com/atb00ker/rsauth/blob/bd085d1ff673b58ba9f3a2cf2bb0fbb36a11c89f/docs/account-recovery.md).
+In **Account**, add an email address and confirm it with the mailed code. Confirmed addresses can use a mailed code or link to sign in and can recover a forgotten password. Recovery keeps the account's existing second factor. Account mail and alert email use separate SMTP settings. See the [RSAuth recovery contract](https://github.com/atb00ker/rsauth/blob/3f8c37d8d79d494f0d7d4c15c7aedaaa9554eb99/docs/account-recovery.md).
 
 ### The Hub's Own Agent
 

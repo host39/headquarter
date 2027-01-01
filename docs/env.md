@@ -217,7 +217,7 @@ The manual commands and `seed` use the database connection settings above. Only 
 
 ## Accounts (RSAuth)
 
-People sign in through [RSAuth](https://github.com/atb00ker/rsauth) ([ADR-005](./adr/005-authentication-with-rsauth.md)). Devices use their own credentials ([ADR-009](./adr/009-device-enrollment-identity-and-trust.md)). Hubs use password sign-in by default and can enable account mail. The server never sees the password during web sign-in. These settings follow the [pinned RSAuth configuration](https://github.com/atb00ker/rsauth/blob/bd085d1ff673b58ba9f3a2cf2bb0fbb36a11c89f/docs/integration.md#4-configure).
+People sign in through [RSAuth](https://github.com/atb00ker/rsauth) ([ADR-005](./adr/005-authentication-with-rsauth.md)). Devices use their own credentials ([ADR-009](./adr/009-device-enrollment-identity-and-trust.md)). Hubs use password sign-in by default and can enable account mail. The server never sees the password during web sign-in. These settings follow the [pinned RSAuth configuration](https://github.com/atb00ker/rsauth/blob/3f8c37d8d79d494f0d7d4c15c7aedaaa9554eb99/docs/integration.md#4-configure).
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
