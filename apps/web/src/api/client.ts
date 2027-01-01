@@ -12,6 +12,9 @@ type RequestOptions = {
   /** Sent as JSON. */
   json?: unknown;
   signal?: AbortSignal;
+  cache?: RequestCache;
+  anonymous?: boolean;
+  session?: string;
 };
 
 export class ApiError extends Error {
@@ -52,7 +55,7 @@ async function readError(response: Response): Promise<ApiError> {
 /** Sends a request and answers the raw response of a success. */
 export async function send(path: string, options: RequestOptions = {}): Promise<Response> {
   const headers = new Headers();
-  const token = getToken();
+  const token = options.anonymous ? null : (options.session ?? getToken());
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (options.json !== undefined) headers.set("Content-Type", "application/json");
   const response = await fetch(path, {
@@ -60,12 +63,18 @@ export async function send(path: string, options: RequestOptions = {}): Promise<
     headers,
     body: options.json === undefined ? undefined : JSON.stringify(options.json),
     signal: options.signal,
+    cache: options.cache,
+    ...(options.anonymous && {
+      credentials: "omit",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+    }),
   });
   if (response.ok) return response;
 
   const error = await readError(response);
   // The session ended. A wrong password has a code of its own.
-  if (error.status === 401 && error.code === "UNAUTHORIZED" && token === getToken()) {
+  if (error.status === 401 && error.code === "UNAUTHORIZED" && token && token === getToken()) {
     setToken(null);
   }
   log("warn", "web.api.request.failed", {

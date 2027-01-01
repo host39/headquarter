@@ -19,13 +19,22 @@ export async function fetchApps(signal?: AbortSignal) {
   return (await apiFetch("/api/v1/apps", apps, { signal })).items;
 }
 
+export async function fetchPublicApps(signal?: AbortSignal) {
+  return (await apiFetch("/api/v1/apps", apps, { anonymous: true, cache: "no-store", signal }))
+    .items;
+}
+
 export async function pinApp(key: string, pinned: boolean): Promise<void> {
   await send(`${at(key)}/pin`, { method: pinned ? "PUT" : "DELETE" });
 }
 
 /** An icon file from the hub, which only answers people who may see the app. */
-export async function fetchIcon(path: string, signal?: AbortSignal): Promise<Blob> {
-  return (await send(path, { signal })).blob();
+export async function fetchIcon(
+  path: string,
+  options: { anonymous: true; signal?: AbortSignal } | { session: string; signal?: AbortSignal }
+): Promise<Blob> {
+  // The same URL can serve different audiences. Ask the hub to authorize each fetch.
+  return (await send(path, { ...options, cache: "no-store" })).blob();
 }
 
 export async function fetchAppConfiguration(signal?: AbortSignal) {

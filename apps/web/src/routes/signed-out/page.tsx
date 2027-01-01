@@ -1,5 +1,5 @@
 import type { AppDto } from "@headquarter/contracts";
-import { fetchAppConfiguration, fetchApps } from "@web/api/apps";
+import { fetchAppConfiguration, fetchPublicApps } from "@web/api/apps";
 import { AppGrid, AppTile } from "@web/components/App/AppTile";
 import { ButtonLink } from "@web/components/Button/Button";
 import { BackLink } from "@web/components/Layout/PageHeader";
@@ -24,7 +24,7 @@ const PublicApps: FC<{ apps: AppDto[] }> = ({ apps }) => (
         <h1 className="page-heading mb-5">Apps</h1>
         <AppGrid>
           {apps.map((app) => (
-            <AppTile key={app.key} app={app} />
+            <AppTile key={app.key} app={app} publicIcon />
           ))}
         </AppGrid>
       </main>
@@ -34,7 +34,7 @@ const PublicApps: FC<{ apps: AppDto[] }> = ({ apps }) => (
 
 /** What visitors see before they sign in. The hub only sends them the Public apps. */
 export const SignedOutPage: FC = () => {
-  const apps = useFetch(fetchApps);
+  const apps = useFetch(fetchPublicApps);
   return (
     <>
       <PageTitle />
