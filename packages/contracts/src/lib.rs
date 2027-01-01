@@ -42,7 +42,8 @@ pub use crate::firewall::{
     FirewallPolicyCoverageDto, FirewallPolicyCoverageReasonDto, FirewallPolicyDto,
     FirewallPolicyModeDto, FirewallPolicyRevisionsDto, FirewallPolicyRuleDto,
     FirewallPolicyRuntimeDto, FirewallPolicySnapshotDto, FirewallPolicyTargetDto,
-    FirewallPolicyTargetKindDto, FirewallPolicyWorkloadDto,
+    FirewallPolicyTargetKindDto, FirewallPolicyWorkloadDto, FirewallReadGrantDto,
+    FirewallReadGrantsDto, FirewallReadScopeDto, SetFirewallReadGrantRequest,
 };
 pub use crate::health::{HealthResponse, ReadyResponse};
 pub use crate::logs::{

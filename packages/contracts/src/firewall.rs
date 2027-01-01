@@ -1,7 +1,45 @@
-//! Live, device-scoped firewall policy reads.
+//! Device-scoped firewall reads and owner consent contracts.
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FirewallReadScopeDto {
+    pub policy: bool,
+    pub activity: bool,
+    pub destinations: bool,
+}
+
+/// The owner edits grants using the decimal revision from their latest list.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetFirewallReadGrantRequest {
+    pub revision: String,
+    pub scope: FirewallReadScopeDto,
+    pub expires_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallReadGrantDto {
+    pub account_id: String,
+    pub scope: FirewallReadScopeDto,
+    pub issued_at: String,
+    pub expires_at: Option<String>,
+}
+
+/// The grant list and its decimal revision for edits to this device.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallReadGrantsDto {
+    pub revision: String,
+    pub grants: Vec<FirewallReadGrantDto>,
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]

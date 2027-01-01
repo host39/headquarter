@@ -117,6 +117,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
 enum FirewallSessionRevocation {
     CurrentSession,
     OtherSessions,
+    PasswordChange,
     Session(uuid::Uuid),
     Account(uuid::Uuid),
     UnknownAccount,
@@ -125,10 +126,12 @@ enum FirewallSessionRevocation {
 fn firewall_session_revocation(method: &Method, path: &str) -> Option<FirewallSessionRevocation> {
     match (method, path) {
         (&Method::POST, "/api/auth/logout") => Some(FirewallSessionRevocation::CurrentSession),
-        (
-            &Method::POST,
-            "/api/auth/sessions/revoke-others" | "/api/auth/opaque/password/finish",
-        ) => Some(FirewallSessionRevocation::OtherSessions),
+        (&Method::POST, "/api/auth/sessions/revoke-others") => {
+            Some(FirewallSessionRevocation::OtherSessions)
+        }
+        (&Method::POST, "/api/auth/opaque/password/finish") => {
+            Some(FirewallSessionRevocation::PasswordChange)
+        }
         (&Method::POST, "/api/auth/opaque/enroll/finish") => {
             Some(FirewallSessionRevocation::UnknownAccount)
         }
@@ -165,7 +168,9 @@ async fn forget_revoked_firewall_reads(
     let (mut parts, body) = request.into_parts();
     let binding = if matches!(
         revocation,
-        FirewallSessionRevocation::CurrentSession | FirewallSessionRevocation::OtherSessions
+        FirewallSessionRevocation::CurrentSession
+            | FirewallSessionRevocation::OtherSessions
+            | FirewallSessionRevocation::PasswordChange
     ) {
         match Session::from_request_parts(&mut parts, &state).await {
             Ok(session) => session.binding(&state.auth).await.ok(),
@@ -188,8 +193,14 @@ async fn forget_revoked_firewall_reads(
                     None => firewall.invalidate(None),
                 }
             }
+            (FirewallSessionRevocation::PasswordChange, Some((caller, session))) => {
+                match caller.id() {
+                    Some(account) => firewall.revoke_account(account, Some(session)),
+                    None => firewall.invalidate(None),
+                }
+            }
             (FirewallSessionRevocation::Account(account), _) => {
-                firewall.sign_out_account(account, None);
+                firewall.revoke_account(account, None);
             }
             // Public recovery can revoke sessions without exposing the affected account.
             _ => firewall.invalidate(None),

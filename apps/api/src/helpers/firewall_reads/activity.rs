@@ -1,14 +1,16 @@
 //! One-use browser receipts for agent-local Activity views. The hub retains scope and position
 //! metadata only. A read that was sent to the agent consumes its receipt, even if delivery fails.
 
+use headquarter_core::FirewallReadAuthorization;
 use headquarter_protocol::firewall_activity::{
     ActivityProjection, ActivityQuery, ActivityViewId, FirewallActivityOffer,
     FirewallActivityReply, FirewallActivityResult,
 };
+use jiff::Timestamp;
 
 use crate::helpers::firewall_reads::{
     ConnectionId, DeviceStamp, Duration, FirewallRead, Instant, Scope, Secret, Slots, Uuid,
-    random_secret,
+    authority_current, random_secret,
 };
 
 const VIEW_LIFETIME: Duration = Duration::from_secs(45);
@@ -17,8 +19,19 @@ const MAX_VIEWS: usize = 64;
 pub struct ActivityRequest {
     pub caller: Uuid,
     pub session: Uuid,
+    pub authority: FirewallReadAuthorization,
     pub receipt: Option<Secret>,
     pub query: ActivityQuery,
+}
+
+impl ActivityRequest {
+    pub(super) fn scope(&self, device: Uuid) -> Scope {
+        Scope {
+            device,
+            caller: self.caller,
+            session: self.session,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -26,12 +39,14 @@ pub enum ActivityReject {
     Unavailable,
     Reset,
     Invalid,
+    Denied,
 }
 
 #[derive(Clone)]
 pub(super) struct ActivityView {
     pub(super) scope: Scope,
     stamp: DeviceStamp,
+    pub(super) authority: FirewallReadAuthorization,
     pub(super) connection: ConnectionId,
     id: ActivityViewId,
     expires: Instant,
@@ -55,16 +70,16 @@ pub struct ActivityDelivery {
 impl Slots {
     pub(super) fn has_receipt(
         &self,
-        device: Uuid,
+        scope: Scope,
         stamp: DeviceStamp,
-        session: Uuid,
         receipt: Secret,
+        authority: FirewallReadAuthorization,
     ) -> bool {
         self.activity.get(&receipt).is_some_and(|view| {
-            view.scope.device == device
+            view.scope == scope
                 && view.stamp == stamp
-                && view.scope.session == session
-                && view.current(Instant::now())
+                && view.authority == authority
+                && view.current(Instant::now(), self.clock.now())
         })
     }
 
@@ -75,12 +90,17 @@ impl Slots {
         advertised: Option<(bool, Option<DeviceStamp>)>,
     ) {
         let now = Instant::now();
+        let wall = self.clock.now();
         self.activity.retain(|_, view| {
-            view.current(now)
+            view.current(now, wall)
                 && (view.scope.device != device
                     || (view.connection.same(connection)
-                        && advertised
-                            .is_none_or(|(enabled, stamp)| enabled && stamp == Some(view.stamp))))
+                        && advertised.is_none_or(|(enabled, stamp)| {
+                            enabled
+                                && stamp.is_some_and(|stamp| {
+                                    stamp == view.stamp && stamp.authorizes(view.authority)
+                                })
+                        })))
         });
     }
 
@@ -93,15 +113,17 @@ impl Slots {
         request: ActivityRequest,
     ) -> Result<PendingActivity, ActivityReject> {
         let now = Instant::now();
-        self.activity.retain(|_, view| view.current(now));
-        let scope = Scope {
-            device,
-            caller: request.caller,
-            session: request.session,
-        };
+        let wall = self.clock.now();
+        self.activity.retain(|_, view| view.current(now, wall));
+        let scope = request.scope(device);
         let view = match (&request.query, request.receipt) {
             (ActivityQuery::Start { projection, .. }, None) => {
-                self.new_activity(scope, stamp, connection, *projection, now)?
+                if *projection == ActivityProjection::WithDestinations
+                    && !request.authority.destinations
+                {
+                    return Err(ActivityReject::Denied);
+                }
+                self.new_activity(scope, stamp, connection, request.authority, *projection)?
             }
             (ActivityQuery::Start { .. }, Some(_)) | (_, None) => {
                 return Err(ActivityReject::Invalid);
@@ -110,6 +132,7 @@ impl Slots {
                 let view = self.activity.get(&receipt).ok_or(ActivityReject::Reset)?;
                 if view.scope != scope
                     || view.stamp != stamp
+                    || view.authority != request.authority
                     || !view.connection.same(connection)
                     || !view.permits(query)
                 {
@@ -136,8 +159,8 @@ impl Slots {
         scope: Scope,
         stamp: DeviceStamp,
         connection: &ConnectionId,
+        authority: FirewallReadAuthorization,
         projection: ActivityProjection,
-        now: Instant,
     ) -> Result<ActivityView, ActivityReject> {
         // Include starts already admitted but not delivered so parallel devices cannot exceed the cap.
         let initializing = self
@@ -159,10 +182,11 @@ impl Slots {
         Ok(ActivityView {
             scope,
             stamp,
+            authority,
             connection: connection.clone(),
             id,
             projection,
-            expires: now + VIEW_LIFETIME,
+            expires: Instant::now() + VIEW_LIFETIME,
             generation: None,
             has_older: false,
             incremental: false,
@@ -175,12 +199,17 @@ impl PendingActivity {
         self.view.expires
     }
 
-    pub(super) fn current(&self, now: Instant) -> bool {
-        self.view.current(now)
+    pub(super) fn current(&self, now: Instant, wall: Timestamp) -> bool {
+        self.view.current(now, wall)
     }
 
-    pub(super) fn accepts(&self, reply: &FirewallActivityReply, now: Instant) -> bool {
-        if !self.current(now)
+    pub(super) fn accepts(
+        &self,
+        reply: &FirewallActivityReply,
+        now: Instant,
+        wall: Timestamp,
+    ) -> bool {
+        if !self.current(now, wall)
             || reply
                 .validate_for(&self.offer, self.view.projection)
                 .is_err()
@@ -232,8 +261,8 @@ impl PendingActivity {
 }
 
 impl ActivityView {
-    fn current(&self, now: Instant) -> bool {
-        now < self.expires && self.connection.live()
+    fn current(&self, now: Instant, wall: Timestamp) -> bool {
+        now < self.expires && self.connection.live() && authority_current(self.authority, wall)
     }
 
     fn permits(&self, query: &ActivityQuery) -> bool {
@@ -263,7 +292,7 @@ mod tests {
         let session = Uuid::now_v7();
         let lifetime = Arc::new(());
         let connection = ConnectionId::new(&lifetime);
-        let stamp = DeviceStamp::default();
+        let (stamp, authority) = DeviceStamp::test_authority();
         let mut held = broker.hold_reads(
             device,
             connection.clone(),
@@ -279,6 +308,7 @@ mod tests {
                 ActivityRequest {
                     caller,
                     session,
+                    authority,
                     receipt: None,
                     query: ActivityQuery::Start {
                         filter: ActivityFilter::default(),
@@ -315,7 +345,7 @@ mod tests {
             .response(async || true)
             .await
             .unwrap()
-            .into_activity_result()
+            .into_activity_result(authority)
             .unwrap()
             .receipt
             .unwrap();
@@ -332,6 +362,7 @@ mod tests {
         let request = |session| ActivityRequest {
             caller,
             session,
+            authority,
             receipt: Some(receipt),
             query: ActivityQuery::Incremental { limit: 1 },
         };
@@ -351,7 +382,7 @@ mod tests {
         assert_eq!(before_dispatch.deadline, view_expiry);
         drop(held);
         assert!(before_dispatch.response(async || true).await.is_none());
-        assert!(broker.has_activity_receipt(device, stamp, session, receipt));
+        assert!(broker.has_activity_receipt(device, stamp, caller, session, receipt, authority));
 
         let mut held = broker.hold_reads(
             device,
@@ -373,6 +404,6 @@ mod tests {
                 .is_some()
         );
         drop(dispatched);
-        assert!(!broker.has_activity_receipt(device, stamp, session, receipt));
+        assert!(!broker.has_activity_receipt(device, stamp, caller, session, receipt, authority));
     }
 }

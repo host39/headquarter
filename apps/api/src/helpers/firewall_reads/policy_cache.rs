@@ -3,11 +3,15 @@
 
 use std::collections::HashMap;
 
+use headquarter_core::FirewallReadAuthorization;
 use headquarter_protocol::firewall_policy::{
     FirewallPolicyResult, PolicyCacheProof, PolicyCacheStamp, PolicyConditional, PolicySnapshot,
 };
+use jiff::Timestamp;
 
-use crate::helpers::firewall_reads::{ConnectionId, DeviceStamp, Duration, Instant, Scope, Uuid};
+use crate::helpers::firewall_reads::{
+    ConnectionId, DeviceStamp, Duration, Instant, Scope, Uuid, authority_current,
+};
 
 const MIB: usize = 1024 * 1024;
 const MAX_BYTES: usize = 8 * MIB;
@@ -16,6 +20,7 @@ const MAX_TTL_SECONDS: u64 = 3600;
 
 pub(super) struct PolicyRead {
     pub scope: Scope,
+    authority: FirewallReadAuthorization,
     pub condition: PolicyConditional,
     candidate: Option<u64>,
 }
@@ -30,6 +35,7 @@ struct Entry {
     id: u64,
     connection: ConnectionId,
     device: DeviceStamp,
+    authority: FirewallReadAuthorization,
     stamp: PolicyCacheStamp,
     bytes: Box<[u8]>,
     expiry: Instant,
@@ -60,13 +66,18 @@ impl PolicyCache {
         connection: &ConnectionId,
         state: Option<(bool, Option<DeviceStamp>)>,
         now: Instant,
+        wall: Timestamp,
     ) {
         self.entries.retain(|scope, entry| {
             entry.current(now)
+                && authority_current(entry.authority, wall)
                 && (scope.device != device
                     || (entry.connection.same(connection)
                         && state.is_none_or(|(supported, stamp)| {
-                            supported && stamp == Some(entry.device)
+                            supported
+                                && stamp.is_some_and(|stamp| {
+                                    stamp == entry.device && stamp.authorizes(entry.authority)
+                                })
                         })))
         });
     }
@@ -85,21 +96,28 @@ impl PolicyCache {
         self.entries.retain(|scope, _| !revoked(*scope));
     }
 
+    pub(super) fn revoke_account(&mut self, account: Uuid) {
+        self.entries
+            .retain(|scope, entry| scope.caller != account && entry.authority.owner != account);
+    }
+
     pub(super) fn prepare(
         &self,
         scope: Scope,
         connection: &ConnectionId,
         device: DeviceStamp,
+        authority: FirewallReadAuthorization,
         refresh: bool,
         now: Instant,
     ) -> PolicyRead {
         let entry = if refresh {
             None
         } else {
-            self.entry(scope, connection, device, now)
+            self.entry(scope, connection, device, authority, now)
         };
         PolicyRead {
             scope,
+            authority,
             candidate: entry.map(|entry| entry.id),
             condition: PolicyConditional {
                 known: entry.map(|entry| entry.stamp.clone()),
@@ -149,7 +167,7 @@ impl PolicyCache {
         match result {
             FirewallPolicyResult::Available(snapshot) => {
                 self.insert(
-                    read.scope,
+                    read,
                     connection.clone(),
                     device,
                     proof.stamp,
@@ -195,10 +213,15 @@ impl PolicyCache {
         scope: Scope,
         connection: &ConnectionId,
         device: DeviceStamp,
+        authority: FirewallReadAuthorization,
         now: Instant,
     ) -> Option<&Entry> {
         self.entries.get(&scope).filter(|entry| {
-            entry.current(now) && entry.connection.same(connection) && entry.device == device
+            entry.current(now)
+                && entry.connection.same(connection)
+                && entry.device == device
+                && entry.authority == authority
+                && device.authorizes(authority)
         })
     }
 
@@ -209,7 +232,7 @@ impl PolicyCache {
         device: DeviceStamp,
         now: Instant,
     ) -> bool {
-        self.entry(read.scope, connection, device, now)
+        self.entry(read.scope, connection, device, read.authority, now)
             .is_some_and(|entry| {
                 Some(entry.id) == read.candidate
                     && read.condition.known.as_ref() == Some(&entry.stamp)
@@ -218,13 +241,14 @@ impl PolicyCache {
 
     fn insert(
         &mut self,
-        scope: Scope,
+        read: &PolicyRead,
         connection: ConnectionId,
         device: DeviceStamp,
         stamp: PolicyCacheStamp,
         snapshot: &PolicySnapshot,
         now: Instant,
     ) {
+        let scope = read.scope;
         self.entries.remove(&scope);
         if !stamp.can_reuse() || stamp.revisions != snapshot.revisions {
             return;
@@ -243,6 +267,7 @@ impl PolicyCache {
             id,
             connection,
             device,
+            authority: read.authority,
             stamp,
             bytes: bytes.into_boxed_slice(),
             expiry: now + Duration::from_secs(ttl),
@@ -335,7 +360,7 @@ mod tests {
         let other_lifetime = Arc::new(());
         let connection = ConnectionId::new(&lifetime);
         let other = ConnectionId::new(&other_lifetime);
-        let device = DeviceStamp::default();
+        let (device, authority) = DeviceStamp::test_authority();
         let scope = Scope {
             device: Uuid::now_v7(),
             caller: Uuid::now_v7(),
@@ -343,7 +368,7 @@ mod tests {
         };
         let now = Instant::now();
         let proof = proof();
-        let fresh = cache.prepare(scope, &connection, device, false, now);
+        let fresh = cache.prepare(scope, &connection, device, authority, false, now);
         assert!(fresh.condition.known.is_none());
         assert!(matches!(
             cache.deliver(
@@ -361,7 +386,7 @@ mod tests {
         ));
         assert!(
             cache
-                .prepare(scope, &other, device, false, now)
+                .prepare(scope, &other, device, authority, false, now)
                 .condition
                 .known
                 .is_none()
@@ -375,6 +400,7 @@ mod tests {
                     },
                     &connection,
                     device,
+                    authority,
                     false,
                     now
                 )
@@ -384,13 +410,24 @@ mod tests {
         );
         assert!(
             cache
-                .prepare(scope, &connection, device, true, now)
+                .prepare(scope, &connection, device, authority, true, now)
                 .condition
                 .known
                 .is_none()
         );
-        let candidate = cache.prepare(scope, &connection, device, false, now);
+        let candidate = cache.prepare(scope, &connection, device, authority, false, now);
         assert_eq!(candidate.condition.known.as_ref(), Some(&proof.stamp));
+        let reissued = FirewallReadAuthorization {
+            revision: authority.revision + 1,
+            ..authority
+        };
+        assert!(
+            cache
+                .prepare(scope, &connection, device, reissued, false, now)
+                .condition
+                .known
+                .is_none()
+        );
         assert!(matches!(
             cache.deliver(
                 Some(&candidate),
@@ -426,7 +463,7 @@ mod tests {
         let mut cache = PolicyCache::default();
         let lifetime = Arc::new(());
         let connection = ConnectionId::new(&lifetime);
-        let device = DeviceStamp::default();
+        let (device, authority) = DeviceStamp::test_authority();
         let scope = Scope {
             device: Uuid::now_v7(),
             caller: Uuid::now_v7(),
@@ -435,7 +472,7 @@ mod tests {
         let now = Instant::now();
         let proof = proof();
         let insert = |cache: &mut PolicyCache| {
-            let read = cache.prepare(scope, &connection, device, true, now);
+            let read = cache.prepare(scope, &connection, device, authority, true, now);
             let _ = cache.deliver(
                 Some(&read),
                 scope.device,
@@ -449,7 +486,7 @@ mod tests {
             );
         };
         insert(&mut cache);
-        let old = cache.prepare(scope, &connection, device, false, now);
+        let old = cache.prepare(scope, &connection, device, authority, false, now);
         cache.invalidate(Some(scope.device));
         insert(&mut cache);
         assert!(matches!(
@@ -458,7 +495,7 @@ mod tests {
         ));
         assert!(
             cache
-                .prepare(scope, &connection, device, false, now)
+                .prepare(scope, &connection, device, authority, false, now)
                 .condition
                 .known
                 .is_some()
@@ -466,12 +503,12 @@ mod tests {
         drop(lifetime);
         assert!(
             cache
-                .prepare(scope, &connection, device, false, now)
+                .prepare(scope, &connection, device, authority, false, now)
                 .condition
                 .known
                 .is_none()
         );
-        cache.observe(scope.device, &connection, None, now);
+        cache.observe(scope.device, &connection, None, now, Timestamp::now());
         assert!(cache.entries.is_empty());
     }
     #[test]
@@ -479,7 +516,7 @@ mod tests {
         let mut cache = PolicyCache::default();
         let lifetime = Arc::new(());
         let connection = ConnectionId::new(&lifetime);
-        let device = DeviceStamp::default();
+        let (device, authority) = DeviceStamp::test_authority();
         let now = Instant::now();
         let proof = proof();
         let scope = Scope {
@@ -494,8 +531,9 @@ mod tests {
             })
             .collect();
         let insert = |cache: &mut PolicyCache, scope| {
+            let read = cache.prepare(scope, &connection, device, authority, true, now);
             cache.insert(
-                scope,
+                &read,
                 connection.clone(),
                 device,
                 proof.stamp.clone(),
@@ -506,7 +544,7 @@ mod tests {
         for &scope in &sessions[..MAX_ENTRIES] {
             insert(&mut cache, scope);
         }
-        let first = cache.prepare(sessions[0], &connection, device, false, now);
+        let first = cache.prepare(sessions[0], &connection, device, authority, false, now);
         assert!(matches!(
             cache.confirm(&first, &connection, device, &proof, now),
             FirewallPolicyResult::Available(_)

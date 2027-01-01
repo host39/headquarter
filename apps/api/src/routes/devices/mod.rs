@@ -3,12 +3,14 @@
 //! | Route | Level |
 //! | --- | --- |
 //! | `GET /api/v1/devices`, `GET /api/v1/devices/{deviceId}` | User (own devices; managers and administrators see all) |
+//! | `/api/v1/devices/{deviceId}/firewall/grants` and grant items | Interactive device owner |
 //! | Everything else | Administrator |
 //!
 //! The agent's calls arrive on the device listener ([`crate::routes::agent`]), never here. A
 //! change an agent must learn about wakes its held poll.
 
 mod firewall;
+mod firewall_grants;
 mod serializer;
 
 use axum::Json;
@@ -45,6 +47,11 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
     let signed_in = OpenApiRouter::new()
         .routes(routes!(list_devices))
         .routes(routes!(get_device))
+        .routes(routes!(firewall_grants::list_firewall_grants))
+        .routes(routes!(
+            firewall_grants::set_firewall_grant,
+            firewall_grants::revoke_firewall_grant
+        ))
         .layer(guard(auth, Level::User));
     let administrators = OpenApiRouter::new()
         .routes(routes!(create_token, list_tokens))
