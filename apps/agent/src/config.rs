@@ -151,6 +151,10 @@ pub struct Config {
     #[cfg(all(target_os = "linux", feature = "palladium"))]
     #[serde(default)]
     pub palladium_policy_socket: Option<PathBuf>,
+    /// Separate opt-in to validate proposed firewall rules through the local management grant.
+    #[cfg(all(target_os = "linux", feature = "palladium"))]
+    #[serde(default)]
+    pub palladium_policy_preview_socket: Option<PathBuf>,
     /// Separate opt-in for locally retained firewall Activity.
     #[cfg(all(target_os = "linux", feature = "palladium"))]
     #[serde(default)]
@@ -344,6 +348,18 @@ impl Config {
                 "palladium_activity_socket must be an absolute Unix socket path",
             ));
         }
+        #[cfg(all(target_os = "linux", feature = "palladium"))]
+        if self
+            .palladium_policy_preview_socket
+            .as_ref()
+            .is_some_and(|path| {
+                !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0)
+            })
+        {
+            return Err(ConfigError::Value(
+                "palladium_policy_preview_socket must be an absolute Unix socket path",
+            ));
+        }
         Ok(())
     }
 
@@ -455,6 +471,20 @@ mod tests {
         );
         assert!(parse(r#"{"hub":"hub:3443","palladium_socket":"firewall.sock"}"#).is_err());
         assert!(config.palladium_activity_socket.is_none());
+        assert!(config.palladium_policy_preview_socket.is_none());
+        let preview = parse(
+            r#"{"hub":"hub:3443","palladium_policy_preview_socket":"/run/palladium/preview.sock"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            preview.palladium_policy_preview_socket.as_deref(),
+            Some(Path::new("/run/palladium/preview.sock"))
+        );
+        assert!(preview.palladium_policy_socket.is_none());
+        assert!(
+            parse(r#"{"hub":"hub:3443","palladium_policy_preview_socket":"preview.sock"}"#)
+                .is_err()
+        );
         let activity = parse(
             r#"{"hub":"hub:3443","palladium_activity_socket":"/run/palladium/activity.sock"}"#,
         )

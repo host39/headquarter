@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "firewall-activity")]
 use crate::firewall_activity::FirewallActivityOffer;
+use crate::firewall_management::PolicyPreviewOffer;
 #[cfg(feature = "firewall-policy-cache")]
 use crate::firewall_policy::{PolicyCacheSettings, PolicyConditional};
 use crate::{Invalid, Poll, PollAnswer, Secret};
@@ -23,6 +24,8 @@ pub struct LivePoll {
     pub firewall_status_conditional: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub firewall_policy: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub firewall_policy_preview: bool,
     #[cfg(feature = "firewall-policy-cache")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub firewall_policy_conditional: bool,
@@ -50,6 +53,8 @@ pub struct LivePollAnswer {
     pub firewall_status_conditional: Option<StatusConditional>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub firewall_policy: Option<FirewallRead>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firewall_policy_preview: Option<PolicyPreviewOffer>,
     /// Valid only as a companion to a policy offer on a poll that advertised support.
     #[cfg(feature = "firewall-policy-cache")]
     #[serde(default, skip_serializing_if = "Option::is_none")]

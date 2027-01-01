@@ -64,6 +64,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .routes(routes!(rotate_device_key))
         .routes(routes!(firewall_status))
         .routes(routes!(firewall::policy))
+        .routes(routes!(firewall::preview))
         .routes(routes!(firewall::activity))
         .layer(guard(auth, Level::Administrator));
     signed_in.merge(administrators)

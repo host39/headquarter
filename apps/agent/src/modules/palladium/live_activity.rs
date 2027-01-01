@@ -361,7 +361,11 @@ fn read_error(error: ReadError) -> Reply {
         ReadError::ServiceStopped => Reply::Stopped,
         ReadError::Oversized => Reply::Oversized,
         ReadError::Incompatible | ReadError::InvalidRequest => Reply::Incompatible,
-        ReadError::TimedOut | ReadError::Rejected | ReadError::Transport => Reply::Unavailable,
+        ReadError::TimedOut
+        | ReadError::Rejected
+        | ReadError::Transport
+        | ReadError::StaleRevision
+        | ReadError::StaleTarget => Reply::Unavailable,
     }
 }
 

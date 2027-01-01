@@ -1,7 +1,8 @@
 //! Live, owner-authorized firewall policy and retained Activity reads.
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{State, rejection::JsonRejection};
+use axum::http::StatusCode;
 use axum::http::header::CACHE_CONTROL;
 use axum::response::{IntoResponse, Response};
 use headquarter_contracts::{
@@ -16,12 +17,14 @@ use headquarter_middleware::{HttpError, Identity, JsonBody, PathParams, QueryPar
 use headquarter_protocol::firewall_activity::{
     ActivityProjection, ActivityQuery, FirewallActivityResult,
 };
+use headquarter_protocol::firewall_management::{PolicyPreviewOutcome, PolicyRulePreview};
 use headquarter_protocol::firewall_policy::{
     FirewallPolicyResult, PolicyCoverage, PolicyCoverageReason, PolicyMode, PolicyRuntime,
     PolicySnapshot, PolicyTarget, PolicyTargetKind,
 };
 
 use crate::config::AppState;
+use crate::helpers::firewall_management;
 use crate::helpers::firewall_reads::{
     ActivityReject, ActivityRequest, DeviceStamp, ReadUnavailable,
 };
@@ -147,6 +150,85 @@ fn firewall_policy_dto(result: FirewallPolicyResult) -> FirewallPolicyDto {
         FirewallPolicyResult::Unavailable | FirewallPolicyResult::Unchanged => {
             FirewallPolicyDto::Unavailable
         }
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/devices/{deviceId}/firewall/policy/preview",
+    tag = "devices",
+    params(("deviceId" = String, Path, description = "Device id")),
+    responses(
+        (status = OK, description = "Transient rule preview or an unavailable result"),
+        (status = BAD_REQUEST, description = "Invalid preview", body = ErrorResponse),
+        (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
+        (status = FORBIDDEN, description = "No current firewall management authorization", body = ErrorResponse)
+    )
+)]
+pub(super) async fn preview(
+    State(state): State<AppState>,
+    Identity(caller): Identity,
+    session: Session,
+    PathParams(device_id): PathParams<String>,
+    query: Result<Json<PolicyRulePreview>, JsonRejection>,
+) -> Result<Response, HttpError> {
+    let id = parse(&device_id)?;
+    // Serde diagnostics can include values from the rule under preview.
+    let Json(query) = query.map_err(preview_rejection)?;
+    if !query.valid() {
+        return Err(DomainError::validation("The firewall rule preview is invalid.").into());
+    }
+    let authorize = async || {
+        let binding =
+            firewall_management::authorize(&state.devices, &state.auth, &session, &caller, id)
+                .await?;
+        let device = state.devices.get(&caller, id).await?;
+        Ok::<_, DomainError>(DeviceStamp::eligible(&device).map(|stamp| (stamp, binding)))
+    };
+    let data = if let Some((stamp, binding)) = authorize().await? {
+        match state
+            .polls
+            .firewall
+            .start_preview(id, stamp, binding, query)
+        {
+            Ok(read) => {
+                let delivery = read.response(async || matches!(authorize().await, Ok(Some(current)) if current == (stamp, binding))).await;
+                if let Some((current_stamp, current_binding)) = authorize().await? {
+                    delivery
+                        .and_then(|delivery| {
+                            delivery.into_preview_result(current_stamp, current_binding)
+                        })
+                        .unwrap_or(PolicyPreviewOutcome::Unavailable)
+                } else {
+                    PolicyPreviewOutcome::Unavailable
+                }
+            }
+            Err(ReadUnavailable::UnsupportedAgent) => PolicyPreviewOutcome::Unsupported,
+            Err(_) => PolicyPreviewOutcome::Unavailable,
+        }
+    } else {
+        PolicyPreviewOutcome::Unavailable
+    };
+    Ok((
+        [(CACHE_CONTROL, "no-store")],
+        Json(DetailsResponse { data }),
+    )
+        .into_response())
+}
+
+fn preview_rejection(rejection: JsonRejection) -> HttpError {
+    let status = rejection.status();
+    let (message, code) = match status {
+        StatusCode::PAYLOAD_TOO_LARGE => ("Request body is too large.", "PAYLOAD_TOO_LARGE"),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => (
+            "Request body must be JSON (Content-Type: application/json).",
+            "UNSUPPORTED_MEDIA_TYPE",
+        ),
+        _ => return DomainError::validation("The firewall rule preview is invalid.").into(),
+    };
+    HttpError::Status {
+        status,
+        body: Box::new(ErrorResponse::new(message, code)),
     }
 }
 

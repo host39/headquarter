@@ -1,4 +1,4 @@
-//! Read-only client for Palladium's local v2 socket. The caller supplies an
+//! Client for Palladium's local v2 socket. The caller supplies an
 //! administrator-configured socket path and a deadline. Replies are owned by the caller;
 //! this client does not collect, spool or log them.
 
@@ -14,6 +14,7 @@ use thiserror::Error;
 
 pub mod activity;
 pub(crate) mod live_activity;
+pub mod management;
 pub mod policy;
 pub(crate) mod status;
 pub use headquarter_protocol::firewall_activity::ActivityKind;
@@ -73,6 +74,10 @@ pub enum ReadError {
     Oversized,
     #[error("the local firewall request is invalid")]
     InvalidRequest,
+    #[error("the local firewall rules revision changed")]
+    StaleRevision,
+    #[error("the local firewall workload changed")]
+    StaleTarget,
     #[error("reload firewall activity from the start")]
     CursorReset,
     #[error("the local firewall service does not support this read")]
@@ -256,6 +261,10 @@ fn read_query(
     exchange(socket_path, &query, session, deadline, |result| {
         valid_result(&query, result)
     })
+    .map_err(|error| match error {
+        ReadError::InvalidRequest => ReadError::Rejected,
+        error => error,
+    })
 }
 
 fn validate_activity_filter(filter: Option<ActivityFilter<'_>>) -> Result<(), ReadError> {
@@ -303,7 +312,10 @@ fn exchange(
     let result = match (reply.ok, reply.result, reply.error) {
         (true, Some(result), None) if validate(&result) => Ok(result),
         (false, None, Some(error)) => Err(match error.code.as_str() {
+            "invalid_request" => ReadError::InvalidRequest,
             "permission_denied" => ReadError::PermissionDenied,
+            "stale_revision" => ReadError::StaleRevision,
+            "stale_target" => ReadError::StaleTarget,
             "cursor_reset" => ReadError::CursorReset,
             "unsupported_version" => ReadError::Incompatible,
             "unsupported" => ReadError::Unsupported,

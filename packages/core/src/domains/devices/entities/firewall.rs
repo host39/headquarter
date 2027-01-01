@@ -61,3 +61,16 @@ pub struct FirewallReadAuthorization {
     pub destinations: bool,
     pub expires_at: Option<Timestamp>,
 }
+
+/// The snapshot checked before a live firewall management request. Recheck it before dispatch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FirewallManagementAuthorization {
+    pub device: Uuid,
+    pub administrator: Uuid,
+    pub owner: Uuid,
+    pub device_revision: i32,
+    pub grant_revision: i64,
+    pub expires_at: Option<Timestamp>,
+    /// A delegated change still needs the owner's approval when the device asks for it.
+    pub requires_owner_approval: bool,
+}

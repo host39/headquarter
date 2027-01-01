@@ -4,6 +4,7 @@ pub mod alerts;
 pub mod apps;
 pub mod bootstrap;
 pub mod certificate;
+pub mod firewall_management;
 pub mod firewall_reads;
 pub mod hub_keys;
 pub mod jobs;
