@@ -69,10 +69,12 @@ pub enum AuditAction {
     AlertsSilenced,
     /// An administrator ended a silence early.
     SilenceEnded,
+    FirewallReadGranted,
+    FirewallReadRevoked,
 }
 
 impl AuditAction {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 38] = [
         Self::TokenCreated,
         Self::TokenCancelled,
         Self::DeviceEnrolled,
@@ -109,6 +111,8 @@ impl AuditAction {
         Self::LogsCapped,
         Self::AlertsSilenced,
         Self::SilenceEnded,
+        Self::FirewallReadGranted,
+        Self::FirewallReadRevoked,
     ];
 
     pub fn parse(id: &str) -> Option<Self> {
@@ -153,6 +157,8 @@ impl AuditAction {
             Self::LogsCapped => "device.logs-capped",
             Self::AlertsSilenced => "alerts.silenced",
             Self::SilenceEnded => "alerts.silence-ended",
+            Self::FirewallReadGranted => "firewall.read-granted",
+            Self::FirewallReadRevoked => "firewall.read-revoked",
         }
     }
 }

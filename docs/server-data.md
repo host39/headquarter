@@ -31,6 +31,7 @@ Location, call logs, contacts, browsing history and [network traffic](./adr/014-
 | Log store (VictoriaLogs) | Lines of logs with device, source, name and level | `LOGS_RETENTION_DAYS` (14), or 1 to 90 days as the owner chose, and at most `LOGS_MAX_MB` |
 | `devices` | Name, hostname, owner, platform, address, version, times, policies, log settings | Until the device is deleted |
 | `devices.key_hash`, `retired_keys` | Hash of the device's public key | A retired key stays, so that it never enrolls again |
+| `firewall_read_grants` | Device, named administrator, read scopes, issuance and optional expiry | Until revoked or cleared by a device or account lifecycle change. An expired grant provides no access |
 | `enrollment_tokens` | Name, platform, owner, times. The secret is hashed | Until it is used or expires |
 | `commands` | Capability, arguments such as DNS servers, who asked and approved, result | With the device |
 | `audit_log` | Who did what to which device, with the arguments and changed policies | No limit, also after the device or account is deleted |

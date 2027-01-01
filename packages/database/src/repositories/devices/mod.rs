@@ -1,6 +1,7 @@
 mod sqlx_app_repository;
 mod sqlx_command_repository;
 mod sqlx_device_repository;
+mod sqlx_firewall_grants;
 mod sqlx_log_repository;
 mod sqlx_release_repository;
 
