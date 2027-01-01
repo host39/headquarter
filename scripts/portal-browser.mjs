@@ -168,7 +168,10 @@ try {
 
   await firewall.setViewportSize({ width: 1440, height: 900 });
   await firewall.goto(devicePage);
-  await firewall.getByRole("link", { name: "Firewall" }).click();
+  await shows(firewall, "Enforcing");
+  assert.deepEqual(calls, ["status"]);
+  calls.length = 0;
+  await firewall.getByRole("link", { name: "Open Firewall", exact: true }).click();
   await shows(firewall, "Backup Worker");
   await shows(firewall, "Enforcing");
   await shows(firewall, "Saved Block");
