@@ -250,7 +250,7 @@ mod tests {
     use headquarter_protocol::firewall_activity::{ActivityFilter, ActivityHistoryPage};
 
     use super::*;
-    use crate::helpers::firewall_reads::FirewallReads;
+    use crate::helpers::firewall_reads::{FirewallReads, PolicySupport};
 
     #[tokio::test]
     async fn continuation_reserves_without_spending_until_dispatch() {
@@ -260,7 +260,14 @@ mod tests {
         let lifetime = Arc::new(());
         let connection = ConnectionId::new(&lifetime);
         let stamp = DeviceStamp::default();
-        let mut held = broker.hold_reads(device, connection.clone(), stamp, false, false, true);
+        let mut held = broker.hold_reads(
+            device,
+            connection.clone(),
+            stamp,
+            false,
+            PolicySupport::None,
+            true,
+        );
         let initial = broker
             .start_activity(
                 device,
@@ -309,7 +316,14 @@ mod tests {
             .unwrap();
         drop(held);
 
-        let mut held = broker.hold_reads(device, connection.clone(), stamp, false, false, true);
+        let mut held = broker.hold_reads(
+            device,
+            connection.clone(),
+            stamp,
+            false,
+            PolicySupport::None,
+            true,
+        );
         let request = |session| ActivityRequest {
             session,
             receipt: Some(receipt),
@@ -333,7 +347,14 @@ mod tests {
         assert!(before_dispatch.response(async || true).await.is_none());
         assert!(broker.has_activity_receipt(device, stamp, session, receipt));
 
-        let mut held = broker.hold_reads(device, connection.clone(), stamp, false, false, true);
+        let mut held = broker.hold_reads(
+            device,
+            connection.clone(),
+            stamp,
+            false,
+            PolicySupport::None,
+            true,
+        );
         let dispatched = broker
             .start_activity(device, stamp, request(session))
             .ok()

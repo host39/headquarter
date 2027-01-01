@@ -11,7 +11,7 @@ use headquarter_contracts::{
     FirewallPolicyTargetKindDto, FirewallPolicyWorkloadDto,
 };
 use headquarter_core::{DomainError, Level};
-use headquarter_middleware::{HttpError, Identity, JsonBody, PathParams, Session};
+use headquarter_middleware::{HttpError, Identity, JsonBody, PathParams, QueryParams, Session};
 use headquarter_protocol::firewall_activity::{ActivityQuery, FirewallActivityResult};
 use headquarter_protocol::firewall_policy::{
     FirewallPolicyResult, PolicyCoverage, PolicyCoverageReason, PolicyMode, PolicyRuntime,
@@ -22,11 +22,19 @@ use crate::config::AppState;
 use crate::helpers::firewall_reads::{ActivityReject, ActivityRequest, DeviceStamp};
 use crate::routes::devices::parse;
 
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(super) struct PolicyQuery {
+    /// Fetch full current rules and workloads without offering an existing cache stamp.
+    #[serde(default)]
+    refresh: bool,
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/devices/{deviceId}/firewall/policy",
     tag = "devices",
-    params(("deviceId" = String, Path, description = "Device id")),
+    params(("deviceId" = String, Path, description = "Device id"), PolicyQuery),
     responses(
         (status = OK, description = "One live policy snapshot or unavailability", body = DetailsResponse<FirewallPolicyDto>),
         (status = UNAUTHORIZED, description = "No session", body = ErrorResponse),
@@ -39,10 +47,20 @@ pub(super) async fn policy(
     Identity(caller): Identity,
     session: Session,
     PathParams(device_id): PathParams<String>,
+    QueryParams(query): QueryParams<PolicyQuery>,
 ) -> Result<Response, HttpError> {
     let id = parse(&device_id)?;
+    let binding = session
+        .binding(&state.auth)
+        .await
+        .ok()
+        .filter(|(current, _)| *current == caller);
     let authorize = async || {
-        if !caller.reaches(Level::Administrator) || session.caller(&state.auth).await? != caller {
+        let current = match binding {
+            Some(binding) => session.binding(&state.auth).await? == binding,
+            None => session.caller(&state.auth).await? == caller,
+        };
+        if !current || !caller.reaches(Level::Administrator) {
             return Err(DomainError::forbidden("Administrator access is required."));
         }
         let device = state.devices.get(&caller, id).await?;
@@ -54,8 +72,15 @@ pub(super) async fn policy(
         Ok(DeviceStamp::eligible(&device))
     };
     let status = if let Some(stamp) = authorize().await?
-        && let Some(read) = state.polls.firewall.start_policy(id, stamp)
-    {
+        && let Some(read) = match (binding, caller.id()) {
+            (Some((_, session)), Some(owner)) => {
+                state
+                    .polls
+                    .firewall
+                    .start_cached_policy(id, stamp, owner, session, query.refresh)
+            }
+            _ => state.polls.firewall.start_policy(id, stamp),
+        } {
         let delivery = read
             .response(async || matches!(authorize().await, Ok(Some(current)) if current == stamp))
             .await;
@@ -76,7 +101,9 @@ pub(super) async fn policy(
         FirewallPolicyResult::Denied => FirewallPolicyDto::Denied,
         FirewallPolicyResult::Incompatible => FirewallPolicyDto::Incompatible,
         FirewallPolicyResult::Oversized => FirewallPolicyDto::Oversized,
-        FirewallPolicyResult::Unavailable => FirewallPolicyDto::Unavailable,
+        FirewallPolicyResult::Unavailable | FirewallPolicyResult::Unchanged => {
+            FirewallPolicyDto::Unavailable
+        }
     };
     Ok((
         [(CACHE_CONTROL, "no-store")],

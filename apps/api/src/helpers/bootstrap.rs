@@ -38,6 +38,7 @@ pub struct ApiContext {
     pub app: Router,
     /// The device listener's app and TLS configuration.
     pub device_app: Router,
+    pub polls: Arc<Polls>,
     pub tls: Arc<ServerConfig>,
     pub db: DbPool,
     pub auth: RsAuth,
@@ -193,13 +194,14 @@ impl ApiContext {
             releases,
             logs.clone(),
             apps.clone(),
-            polls,
+            polls.clone(),
         );
 
         Ok(Self {
             config,
             app,
             device_app,
+            polls,
             tls,
             db,
             auth,

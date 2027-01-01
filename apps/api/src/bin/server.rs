@@ -219,6 +219,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         config,
         app,
         device_app,
+        polls,
         tls,
         db,
         auth,
@@ -232,7 +233,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         jobs: runs,
     } = context;
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
-    let agents = agents(&config, tls, device_app).await?;
+    let agents = agents(&config, tls, device_app, polls.firewall.clone()).await?;
     tracing::info!(
         host = config.host,
         port = config.port,
@@ -275,6 +276,7 @@ async fn agents(
     config: &AppConfig,
     tls: Arc<ServerConfig>,
     app: Router,
+    firewall: Arc<headquarter_api::helpers::firewall_reads::FirewallReads>,
 ) -> Result<JoinHandle<()>, BoxError> {
     let socket = TcpListener::bind((config.device_host.as_str(), config.device_port)).await?;
     tracing::info!(
@@ -289,6 +291,7 @@ async fn agents(
         networks,
         DeviceLimits::default(),
         app,
+        firewall,
     )))
 }
 

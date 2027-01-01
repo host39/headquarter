@@ -45,7 +45,7 @@ use tower_http::decompression::RequestDecompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 
 use crate::helpers::addresses::Addresses;
-use crate::helpers::firewall_reads::{DeviceStamp, ReadKind, ReadOffer};
+use crate::helpers::firewall_reads::{DeviceStamp, PolicySupport, ReadKind, ReadOffer};
 use crate::helpers::limits::{Buckets, source};
 use crate::helpers::listener::Peer;
 use crate::helpers::polls::Polls;
@@ -236,6 +236,7 @@ async fn poll(
         poll: message,
         firewall_status,
         firewall_policy,
+        firewall_policy_conditional,
         firewall_activity,
     }): JsonBody<LivePoll>,
 ) -> Answer<PollReply> {
@@ -250,6 +251,17 @@ async fn poll(
         device.id,
         &peer.connection,
         firewall_activity,
+        DeviceStamp::eligible(&device),
+    );
+    let policy = match (firewall_policy, firewall_policy_conditional) {
+        (true, true) => PolicySupport::Conditional,
+        (true, false) => PolicySupport::Basic,
+        (false, _) => PolicySupport::None,
+    };
+    state.polls.firewall.observe_policy(
+        device.id,
+        &peer.connection,
+        policy,
         DeviceStamp::eligible(&device),
     );
     let (answer, ready) = state.agent.answer(&device, message.settings).await?;
@@ -269,7 +281,7 @@ async fn poll(
                     peer.connection.clone(),
                     stamp,
                     firewall_status,
-                    firewall_policy,
+                    policy,
                     firewall_activity,
                 )
             })
@@ -329,30 +341,33 @@ type PollReply = (
 );
 
 fn poll_reply(answer: PollAnswer, offer: Option<ReadOffer>) -> PollReply {
-    let (firewall_status, firewall_policy, firewall_activity) = match offer {
-        Some(ReadOffer {
-            kind: ReadKind::Status,
-            read,
-            ..
-        }) => (Some(read), None, None),
-        Some(ReadOffer {
-            kind: ReadKind::Policy,
-            read,
-            ..
-        }) => (None, Some(read), None),
-        Some(ReadOffer {
-            kind: ReadKind::Activity,
-            activity,
-            ..
-        }) => (None, None, activity.map(|value| *value)),
-        None => (None, None, None),
-    };
+    let (firewall_status, firewall_policy, firewall_policy_conditional, firewall_activity) =
+        match offer {
+            Some(ReadOffer {
+                kind: ReadKind::Status,
+                read,
+                ..
+            }) => (Some(read), None, None, None),
+            Some(ReadOffer {
+                kind: ReadKind::Policy,
+                read,
+                policy_conditional,
+                ..
+            }) => (None, Some(read), policy_conditional, None),
+            Some(ReadOffer {
+                kind: ReadKind::Activity,
+                activity,
+                ..
+            }) => (None, None, None, activity.map(|value| *value)),
+            None => (None, None, None, None),
+        };
     (
         [(CACHE_CONTROL, "no-store")],
         Json(LivePollAnswer {
             answer,
             firewall_status,
             firewall_policy,
+            firewall_policy_conditional,
             firewall_activity,
         }),
     )
@@ -399,6 +414,7 @@ async fn firewall_policy_reply(
         if !serde_json::to_vec(&reply).is_ok_and(|encoded| encoded.len() <= MAX_POLICY_REPLY_BYTES)
         {
             reply.result = FirewallPolicyResult::Oversized;
+            reply.proof = None;
         }
         state
             .polls
@@ -730,6 +746,7 @@ mod tests {
             Arc::from(networks),
             limits,
             app,
+            polls.firewall.clone(),
         ));
         Hub {
             address,
@@ -1263,6 +1280,89 @@ mod tests {
         let refused = result.await.unwrap();
         assert_eq!(refused.status, StatusCode::FORBIDDEN);
         assert!(refused.body.get("data").is_none());
+    }
+
+    #[tokio::test]
+    async fn firewall_policy_http_reuses_only_with_live_proof_and_bypasses_on_refresh() {
+        let (test, agent) = LiveFirewallTest::start(ReadKind::Policy).await;
+        let proof = json!({"version":1,"stamp":{
+            "device":"fixture-daemon","grant_generation":"grant:1",
+            "cache":{"enabled":true,"generation":"cache:1","status_ttl_seconds":30,
+                "rules_ttl_seconds":30,"activity_ttl_seconds":30,"max_memory_mb":1},
+            "revisions":{"rules_revision":"r:1","status_revision":"e:status:1:false","inventory_revision":null}
+        }});
+        let begin = async |mut agent: Agent, refresh: bool| {
+            let settings = test.settings;
+            let waiting = tokio::spawn(async move {
+                let poll = agent
+                    .post(
+                        paths::POLL,
+                        &json!({"settings":settings,"firewall_policy":true,
+                    "firewall_policy_conditional":true,"sent":2}),
+                    )
+                    .await;
+                (agent, poll)
+            });
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !test.hub.polls.firewall.is_held(test.id) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let mut request = test.browser_request(&test.admin.token);
+            if refresh {
+                *request.uri_mut() =
+                    format!("/api/v1/devices/{}/firewall/policy?refresh=true", test.id)
+                        .parse()
+                        .unwrap();
+            }
+            let result = tokio::spawn(crate::helpers::testing::send(test.app.clone(), request));
+            let (agent, offer) = waiting.await.unwrap();
+            (agent, offer.body, result)
+        };
+        let respond = async |agent: &mut Agent, reply: Value| {
+            assert_eq!(
+                agent.post(paths::FIREWALL_POLICY, &reply).await.status,
+                StatusCode::NO_CONTENT
+            );
+        };
+        let (mut agent, initial, result) = begin(agent, false).await;
+        assert_eq!(initial["firewall_policy_conditional"], json!({}));
+        let mut full = test.reply(initial["firewall_policy"]["nonce"].clone());
+        full["proof"] = proof.clone();
+        respond(&mut agent, full.clone()).await;
+        let initial = result.await.unwrap();
+        assert_eq!(initial.status, StatusCode::OK);
+        assert_eq!(initial.headers[CACHE_CONTROL], "no-store");
+        assert_eq!(initial.body["data"]["state"], "available");
+        assert!(initial.body["data"].get("proof").is_none());
+
+        let (mut agent, hit, result) = begin(agent, false).await;
+        assert_eq!(hit["firewall_policy_conditional"]["known"], proof["stamp"]);
+        respond(
+            &mut agent,
+            json!({"nonce":hit["firewall_policy"]["nonce"],"sent":3,
+            "result":{"state":"unchanged"},"proof":proof}),
+        )
+        .await;
+        assert_eq!(result.await.unwrap().body, initial.body);
+
+        let (mut agent, forced, result) = begin(agent, true).await;
+        assert_eq!(forced["firewall_policy_conditional"], json!({}));
+        full["nonce"] = forced["firewall_policy"]["nonce"].clone();
+        respond(&mut agent, full.clone()).await;
+        assert_eq!(result.await.unwrap().body, initial.body);
+        drop(agent);
+
+        let other = Agent::connect(&test.hub, Some(&test.identity), test.hub.pin())
+            .await
+            .unwrap();
+        let (mut agent, reconnected, result) = begin(other, false).await;
+        assert_eq!(reconnected["firewall_policy_conditional"], json!({}));
+        full["nonce"] = reconnected["firewall_policy"]["nonce"].clone();
+        respond(&mut agent, full).await;
+        assert_eq!(result.await.unwrap().body, initial.body);
     }
 
     #[tokio::test]

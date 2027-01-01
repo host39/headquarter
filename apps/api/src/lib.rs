@@ -11,15 +11,18 @@ pub mod routes;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::middleware::from_fn;
+use axum::extract::{FromRequestParts, Request, State};
+use axum::http::Method;
+use axum::middleware::{Next, from_fn, from_fn_with_state};
+use axum::response::Response;
 use headquarter_core::{
     AgentService, AlertService, AppService, CommandService, ContainerService, DeviceService,
     LogService, ReleaseService, TelemetryService,
 };
 use headquarter_database::DbPool;
 use headquarter_middleware::{
-    CorsOptions, RsAuth, catch_panics, cors, deadline, method_not_allowed, not_found, request_id,
-    request_logger, security_headers,
+    CorsOptions, RsAuth, Session, catch_panics, cors, deadline, method_not_allowed, not_found,
+    request_id, request_logger, security_headers,
 };
 use tokio::sync::Semaphore;
 
@@ -98,6 +101,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
 
     // `layer` wraps everything added before it, so the last layer is the outermost.
     router
+        .layer(from_fn_with_state(state.clone(), forget_revoked_policy))
         .layer(from_fn(deadline))
         .layer(catch_panics())
         .layer(from_fn(request_logger))
@@ -105,6 +109,72 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         .layer(from_fn(security_headers))
         .layer(cors(cors_options))
         .with_state(state)
+}
+
+enum PolicyRevocation {
+    CurrentSession,
+    Session(uuid::Uuid),
+    All,
+}
+
+fn policy_revocation(method: &Method, path: &str) -> Option<PolicyRevocation> {
+    match (method, path) {
+        (&Method::POST, "/api/auth/logout") => Some(PolicyRevocation::CurrentSession),
+        (
+            &Method::POST,
+            "/api/auth/sessions/revoke-others"
+            | "/api/auth/opaque/password/finish"
+            | "/api/auth/opaque/enroll/finish",
+        ) => Some(PolicyRevocation::All),
+        (&Method::DELETE, path) if path.starts_with("/api/auth/sessions/") => Some(
+            path.trim_start_matches("/api/auth/sessions/")
+                .parse()
+                .map_or(PolicyRevocation::All, PolicyRevocation::Session),
+        ),
+        (&(Method::PATCH | Method::DELETE | Method::POST), path)
+            if path.starts_with("/api/admin/users/") =>
+        {
+            Some(PolicyRevocation::All)
+        }
+        _ => None,
+    }
+}
+
+/// The RSAuth handler remains authoritative. Purge after it confirms the session or account change.
+async fn forget_revoked_policy(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(revocation) = policy_revocation(request.method(), request.uri().path()) else {
+        return next.run(request).await;
+    };
+    let (parts, body, session) = match revocation {
+        PolicyRevocation::CurrentSession => {
+            let (mut parts, body) = request.into_parts();
+            let session = match Session::from_request_parts(&mut parts, &state).await {
+                Ok(session) => session.binding(&state.auth).await.ok().map(|(_, id)| id),
+                Err(_) => None,
+            };
+            (parts, body, session)
+        }
+        PolicyRevocation::Session(session) => {
+            let (parts, body) = request.into_parts();
+            (parts, body, Some(session))
+        }
+        PolicyRevocation::All => {
+            let (parts, body) = request.into_parts();
+            (parts, body, None)
+        }
+    };
+    let response = next.run(Request::from_parts(parts, body)).await;
+    if response.status().is_success() {
+        match session {
+            Some(session) => state.polls.firewall.sign_out_policy_session(session),
+            None => state.polls.firewall.invalidate_policy(None),
+        }
+    }
+    response
 }
 
 /// The device listener's app. It shares `polls` with [`create_app`], so administrator actions
