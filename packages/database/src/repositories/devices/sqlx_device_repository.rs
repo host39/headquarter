@@ -303,12 +303,14 @@ pub(crate) async fn record(
     audits: &[Audit],
     key: &'static str,
 ) -> DomainResult<()> {
+    // Take the owner from the same statement snapshot, including this transaction's writes.
+    // An hourly replacement belongs to the owner at the time of the replacement.
     for audit in audits {
         sqlx::query(
-            "INSERT INTO audit_log (created_at, id, actor_id, device_id, action, details) \
-             VALUES ($1, $2, $3, $4, $5, $6) \
+            "INSERT INTO audit_log (created_at, id, actor_id, device_id, action, details, owner_at_write) \
+             VALUES ($1, $2, $3, $4, $5, $6, (SELECT owner_id FROM devices WHERE id = $4)) \
              ON CONFLICT (id) DO UPDATE SET created_at = EXCLUDED.created_at, \
-               details = EXCLUDED.details",
+               details = EXCLUDED.details, owner_at_write = EXCLUDED.owner_at_write",
         )
         .bind(audit.at.to_sqlx())
         .bind(audit.id)
@@ -917,8 +919,9 @@ impl DeviceRepository for SqlxDeviceRepository {
 
     async fn activity(&self, query: ActivityQuery) -> DomainResult<PaginatedResult<Audit>> {
         const KEY: &str = "database.audit-log.list.failed";
-        const FILTER: &str = "WHERE ($1::uuid IS NULL OR device_id IN \
-             (SELECT id FROM devices WHERE owner_id = $1)) \
+        // Device ids survive deletion for administrators. Check existence, never current ownership.
+        const FILTER: &str = "WHERE ($1::uuid IS NULL OR (owner_at_write = $1 AND \
+             EXISTS (SELECT 1 FROM devices WHERE id = audit_log.device_id))) \
              AND ($2::uuid IS NULL OR device_id = $2) \
              AND ($3::uuid IS NULL OR actor_id = $3) \
              AND (cardinality($4::text[]) = 0 OR action = ANY($4)) \
@@ -1297,6 +1300,97 @@ mod tests {
             .await?;
         assert_eq!(none.total, 0);
         setup.repository.delete_release(&version).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
+    async fn activity_keeps_the_owner_at_write_across_transfers() -> Result<(), BoxError> {
+        let setup = setup().await?;
+        let first = account(&setup.pool).await?;
+        let second = account(&setup.pool).await?;
+        let token = setup.token(Some(first), true).await?;
+        let device = setup.service.enroll(enroll(&token, key())).await?.id;
+        setup.service.approve(&setup.admin, device).await?;
+
+        // Rows from before the migration have no reliable owner, even for an existing device.
+        sqlx::query(
+            "INSERT INTO audit_log (created_at, id, device_id, action, details) \
+             VALUES (now(), gen_random_uuid(), $1, 'device.renamed', '{}')",
+        )
+        .bind(device)
+        .execute(&setup.pool)
+        .await?;
+        let hourly = Audit {
+            at: Timestamp::now(),
+            id: Uuid::now_v7(),
+            actor: None,
+            device: Some(device),
+            action: AuditAction::LogsCapped,
+            details: serde_json::json!({"before": "first"}),
+        };
+        setup.repository.note(&hourly).await?;
+
+        let activity = |owner, page| {
+            setup.repository.activity(ActivityQuery {
+                owner,
+                device: Some(device),
+                page,
+                ..ActivityQuery::default()
+            })
+        };
+        let page = PaginationOptions::default();
+        assert_eq!(activity(Some(first), page).await?.total, 3);
+
+        let transfer = DeviceUpdate {
+            owner: Some(second),
+            ..DeviceUpdate::default()
+        };
+        setup.service.update(&setup.admin, device, transfer).await?;
+        let replacement = Audit {
+            at: Timestamp::now(),
+            details: serde_json::json!({"before": "second"}),
+            ..hourly
+        };
+        setup.repository.note(&replacement).await?;
+
+        let old = activity(Some(first), page).await?;
+        assert_eq!(old.total, 2);
+        assert_eq!(old.items[0].action, AuditAction::DeviceApproved);
+        assert_eq!(old.items[1].action, AuditAction::DeviceEnrolled);
+        let new = activity(Some(second), page).await?;
+        assert_eq!(new.total, 2);
+        assert_eq!(new.items[0].details, replacement.details);
+        assert_eq!(new.items[1].action, AuditAction::OwnerChanged);
+        let next = activity(
+            Some(second),
+            PaginationOptions {
+                limit: 1,
+                offset: 1,
+            },
+        )
+        .await?;
+        assert_eq!(next.total, 2);
+        assert_eq!(next.items, new.items[1..]);
+        let all = activity(None, page).await?;
+        assert_eq!(all.total, 5);
+        assert!(
+            all.items
+                .iter()
+                .any(|entry| entry.action == AuditAction::DeviceRenamed)
+        );
+
+        sqlx::query("DELETE FROM auth.users WHERE id = $1")
+            .bind(first)
+            .execute(&setup.pool)
+            .await?;
+        assert_eq!(activity(Some(first), page).await?.total, 0);
+        assert_eq!(activity(Some(second), page).await?.total, 2);
+
+        setup.service.revoke(&setup.admin, device).await?;
+        setup.service.delete(&setup.admin, device).await?;
+        assert_eq!(activity(Some(second), page).await?.total, 0);
+        assert_eq!(activity(None, page).await?.total, 7);
         Ok(())
     }
 

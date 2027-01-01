@@ -447,7 +447,7 @@ impl DeviceService {
     }
 
     /// The Activity log, newest first (ADR-010, "Audit"): administrators see every entry; others
-    /// see the entries of the devices they own.
+    /// see entries written during their ownership of devices that still exist.
     pub async fn activity(
         &self,
         caller: &Caller,
@@ -908,6 +908,49 @@ mod tests {
                 .iter()
                 .map(|entry| entry.action.id())
                 .collect()
+        }
+    }
+
+    #[tokio::test]
+    async fn activity_keeps_each_owners_entries_after_a_transfer() {
+        let setup = setup();
+        let first = account(Level::User);
+        let second = account(Level::User);
+        let device = setup.device(first.id(), 1, true).await;
+        let transfer = DeviceUpdate {
+            owner: second.id(),
+            ..DeviceUpdate::default()
+        };
+        setup
+            .service
+            .update(&setup.admin, device.id, transfer)
+            .await
+            .expect("transfer");
+
+        let filter = ActivityFilter {
+            device: Some(device.id),
+            ..ActivityFilter::default()
+        };
+        let page = PaginationOptions::default();
+        for (caller, expected) in [
+            (&first, &["device.approved", "device.enrolled"][..]),
+            (&second, &["device.owner-changed"][..]),
+            (
+                &setup.admin,
+                &["device.owner-changed", "device.approved", "device.enrolled"][..],
+            ),
+        ] {
+            let entries = setup
+                .service
+                .activity(caller, filter.clone(), page)
+                .await
+                .expect("activity");
+            let actions: Vec<_> = entries
+                .items
+                .iter()
+                .map(|entry| entry.action.id())
+                .collect();
+            assert_eq!(actions, expected);
         }
     }
 

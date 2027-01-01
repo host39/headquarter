@@ -34,7 +34,7 @@ Location, call logs, contacts, browsing history and [network traffic](./adr/014-
 | `firewall_read_grants` | Device, named administrator, read scopes, issuance and optional expiry | Until revoked or cleared by a device or account lifecycle change. An expired grant provides no access |
 | `enrollment_tokens` | Name, platform, owner, times. The secret is hashed | Until it is used or expires |
 | `commands` | Capability, arguments such as DNS servers, who asked and approved, result | With the device |
-| `audit_log` | Who did what to which device, with the arguments and changed policies | No limit, also after the device or account is deleted |
+| `audit_log` | Who did what to which device, the owner at the time, arguments and changed policies | Entries stay after device or account deletion. Deleting the owner account clears its owner reference |
 | `alerts` | Rule, device, what was wrong (such as a mount, service or container name), times, who acknowledged it | 90 days after it ended, or until its field is turned off |
 | `alert_notices` | What each channel was sent about an alert, and when | With the alert |
 | `alert_silences` | Device, rule, who made it, times | Until it ends |
@@ -45,6 +45,12 @@ Location, call logs, contacts, browsing history and [network traffic](./adr/014-
 | `releases`, `release_files` | Signed programs of the agent. Public | Until deleted |
 
 Everything is readable for the hub. The hub's own private key is a file (`DEVICE_KEY_FILE`) and not in the database. Apps with their addresses are in the apps file.
+
+## Device Activity
+
+The hub records the owner when it writes each device Activity entry. After reassignment, each owner can still read the entries recorded for them while the device exists. The new owner sees the transfer and subsequent entries. A replacement of an hourly entry uses the owner at replacement time.
+
+Administrators can read all entries. Only administrators can read entries for deleted devices and entries without a recorded owner. This includes older entries written before the hub began recording ownership. The migration leaves those entries unassigned because the current owner may have changed.
 
 ## Live Firewall Reads
 
