@@ -44,7 +44,7 @@ pub fn enroll(config: &Config, modules: &mut Modules, token: Token) -> Result<En
         platform,
         hostname: name(modules),
         agent: VERSION.to_owned(),
-        supported: modules.capabilities(platform),
+        supported: modules.capabilities(config, platform),
         policy: modules.policy(config, platform),
         sent: now(),
     };

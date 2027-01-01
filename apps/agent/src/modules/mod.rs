@@ -241,10 +241,10 @@ impl Modules {
     /// The modules of the enabled features, reading the machine under `/`.
     #[cfg(not(any(windows, target_os = "macos")))]
     #[cfg_attr(
-        not(any(feature = "containers", feature = "logs")),
+        not(any(feature = "containers", feature = "logs", feature = "router")),
         expect(
             unused_variables,
-            reason = "only the containers collector and the log files read the config"
+            reason = "only containers, log files and router actuators read the config"
         )
     )]
     pub fn builtin(config: &Config) -> Self {
@@ -336,12 +336,13 @@ impl Modules {
                 config.containers.as_deref(),
             )));
         #[cfg(feature = "router")]
-        for changes in crate::modules::changes::Changes::builtin() {
-            modules.actuators.push(Box::new(changes));
-        }
-        #[cfg(feature = "router")]
-        if let Some(names) = crate::modules::names::Names::builtin() {
-            modules.actuators.push(Box::new(names));
+        if !config.read_only {
+            for changes in crate::modules::changes::Changes::builtin() {
+                modules.actuators.push(Box::new(changes));
+            }
+            if let Some(names) = crate::modules::names::Names::builtin() {
+                modules.actuators.push(Box::new(names));
+            }
         }
         modules
     }
@@ -383,7 +384,10 @@ impl Modules {
 
     /// Capabilities some module carries out on `platform`, and `agent.update` when the build has
     /// the updater, which the agent core runs itself since it needs the hub connection.
-    pub fn capabilities(&self, platform: Platform) -> BTreeSet<CapabilityId> {
+    pub fn capabilities(&self, config: &Config, platform: Platform) -> BTreeSet<CapabilityId> {
+        if config.read_only {
+            return BTreeSet::new();
+        }
         let actuators = self.actuators.iter().map(|actuator| actuator.capability());
         #[cfg(feature = "update")]
         let actuators = actuators.chain([CapabilityId::AgentUpdate]);
@@ -443,13 +447,13 @@ impl Modules {
             .intersection(&self.fields(platform))
             .copied()
             .partition(|field| missing.contains(field));
-        let supported = self.capabilities(platform);
-        for capability in config.capabilities.difference(&supported) {
-            tracing::warn!(capability = %capability, "agent.config.capability-unsupported");
-        }
         let capabilities = if config.read_only {
             BTreeSet::new()
         } else {
+            let supported = self.capabilities(config, platform);
+            for capability in config.capabilities.difference(&supported) {
+                tracing::warn!(capability = %capability, "agent.config.capability-unsupported");
+            }
             config
                 .capabilities
                 .intersection(&supported)
@@ -548,6 +552,33 @@ mod tests {
         let wanted = BTreeSet::from([FieldId::Cpu, FieldId::Memory]);
         let values = modules().collect(&wanted);
         assert_eq!(values, BTreeMap::from([(FieldId::Cpu, Value::Number(5.0))]));
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", feature = "router"))]
+    fn read_only_keeps_router_collectors_without_write_modules() {
+        let mut config = config(r#"{ "hub": "h:1" }"#);
+        let normal = Modules::builtin(&config);
+        let router = Platform::OpenWrt;
+        let supported = normal.capabilities(&config, router);
+        assert!(supported.contains(&CapabilityId::DnsServers));
+        assert_eq!(
+            supported.contains(&CapabilityId::AgentUpdate),
+            cfg!(feature = "update")
+        );
+        assert!(normal.policy(&config, router).capabilities.is_empty());
+
+        config.capabilities = supported;
+        assert_eq!(
+            normal.policy(&config, router).capabilities,
+            config.capabilities
+        );
+        config.read_only = true;
+        let read_only = Modules::builtin(&config);
+        assert!(read_only.actuators.is_empty());
+        assert!(read_only.capabilities(&config, router).is_empty());
+        assert_eq!(read_only.fields(router), normal.fields(router));
+        assert!(read_only.fields(router).contains(&FieldId::Leases));
     }
 
     #[test]
