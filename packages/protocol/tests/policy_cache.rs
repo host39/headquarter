@@ -79,6 +79,7 @@ fn conditional_offer_and_proof_extend_the_existing_policy_bytes_only_when_reques
         firewall_status: None,
         firewall_status_conditional: None,
         firewall_policy: Some(read),
+        firewall_policy_preview: None,
         firewall_policy_conditional: None,
         #[cfg(feature = "firewall-activity")]
         firewall_activity: None,

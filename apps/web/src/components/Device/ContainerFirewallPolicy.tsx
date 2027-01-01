@@ -3,6 +3,7 @@ import type { ActivityContainer } from "@web/api/firewallActivity";
 import { Card } from "@web/components/Card/Card";
 import { FirewallActivity } from "@web/components/Device/FirewallActivity";
 import { Select } from "@web/components/Form/Controls";
+import { reveal } from "@web/lib/reveal";
 import { useState } from "react";
 
 type Policy = Extract<FirewallPolicyDto, { state: "available" }>["policy"];
@@ -93,7 +94,7 @@ function DestinationDetails({ rule, visible }: { rule?: Rule; visible: boolean }
       {facts.map(([label, value]) => (
         <div className="min-w-0" key={label}>
           <dt className="text-muted">{label}</dt>
-          <dd className="break-all font-medium">{value}</dd>
+          <dd className="break-all font-medium">{String(reveal(value))}</dd>
         </div>
       ))}
     </dl>
@@ -121,7 +122,7 @@ function ContainerPolicyDetails({
   return (
     <>
       <p className="break-all text-muted">
-        Container ID <span className="font-mono text-fg">{workload.target.id}</span>
+        Container ID <span className="font-mono text-fg">{String(reveal(workload.target.id))}</span>
       </p>
       <dl className="grid grid-cols-2 gap-3 md:grid-cols-5">
         {facts.map(([label, value]) => (
@@ -214,7 +215,11 @@ export function ContainerFirewallPolicy({
 
   const options: [string, string][] = containers.map(({ binding, workload }) => [
     binding.key,
-    `${workload.displayName || workload.target.id} (${workload.runtime}, ${workload.instance}, UID ${workload.ownerUid}, ${workload.target.id})`,
+    String(
+      reveal(
+        `${workload.displayName || workload.target.id} (${workload.runtime}, ${workload.instance}, UID ${workload.ownerUid}, ${workload.target.id})`
+      )
+    ),
   ]);
   return (
     <>

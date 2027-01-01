@@ -530,6 +530,101 @@ fn reads_local_firewall_policy_with_its_own_opt_in() {
 
 #[cfg(all(feature = "palladium", target_os = "linux"))]
 #[test]
+fn previews_firewall_policy_over_the_live_agent_connection() {
+    use headquarter_api::helpers::firewall_management::ManagementBinding;
+    use headquarter_api::helpers::firewall_reads::DeviceStamp;
+    use headquarter_protocol::firewall_management::{
+        PolicyPreviewOutcome, PolicyPreviewReason, PolicyRulePreview, PolicyRulePreviewResult,
+    };
+    use serde_json::json;
+
+    let directory = temporary();
+    fs::create_dir_all(&directory).expect("directory");
+    let hub = Hub::start(&directory);
+    let socket = directory.join("preview.sock");
+    let proposal = json!({
+        "target":{"kind":"container","id":"fixture-container"},
+        "expected_revision":"rule:7","expected_incarnation":"instance:2",
+        "rule":{"mode":"limit","sites":["preview-marker.example.test"]}
+    });
+    let query: PolicyRulePreview = serde_json::from_value(proposal.clone()).unwrap();
+    let mut validate = proposal;
+    validate["version"] = json!(2);
+    validate["op"] = json!("validate");
+    validate["session"] = json!("preview-token");
+    let daemon = fake_firewall(
+        &socket,
+        vec![
+            (
+                json!({"version":2,"op":"open_scoped_session","grants":["policy.manage"]}),
+                json!({"session":"preview-token"}),
+            ),
+            (
+                validate,
+                json!({"can_activate":false,"reason":"first_packet_unverified"}),
+            ),
+            (
+                json!({"version":2,"op":"close_session","session":"preview-token"}),
+                json!({"closed":true}),
+            ),
+        ],
+    );
+    let state = directory.join("state");
+    let spool = directory.join("spool");
+    fs::create_dir(&spool).expect("spool directory");
+    let config = write_config(json!({
+        "hub":hub.address.to_string(),"state":state,"spool":spool,
+        "palladium_policy_preview_socket":socket
+    }));
+    let enrolled = enroll(&config, &mut Modules::default(), hub.token()).expect("enrolled");
+    hub.block_on(hub.devices.approve(&hub.admin, enrolled.device))
+        .expect("approved");
+    let running = run_with(config, Modules::default, Keys::builtin());
+    let authorize = || {
+        hub.devices
+            .authorize_firewall_management(&hub.admin, enrolled.device)
+    };
+    let session = Uuid::now_v7();
+    let mut pending = None;
+    eventually("an opted-in firewall preview poll", || {
+        let Some(stamp) = DeviceStamp::eligible(&hub.device(enrolled.device)) else {
+            return false;
+        };
+        let authority = hub.block_on(authorize()).expect("management authority");
+        let binding = ManagementBinding { session, authority };
+        pending = hub
+            .polls
+            .firewall
+            .start_preview(enrolled.device, stamp, binding, query.clone())
+            .ok()
+            .map(|read| (read, stamp, binding));
+        pending.is_some()
+    });
+    let (read, stamp, binding) = pending.expect("started policy preview");
+    let result = hub
+        .block_on(read.response(async || authorize().await.ok() == Some(binding.authority)))
+        .and_then(|delivery| delivery.into_preview_result(stamp, binding));
+    running.stop.store(true, Ordering::Relaxed);
+    running.thread.join().expect("agent stopped");
+    daemon
+        .join()
+        .expect("the adapter closed its preview session");
+    assert_eq!(
+        result,
+        Some(PolicyPreviewOutcome::Available(PolicyRulePreviewResult {
+            can_activate: false,
+            reason: Some(PolicyPreviewReason::FirstPacketUnverified),
+        }))
+    );
+    for path in [state, spool] {
+        assert_no_policy_markers(&path, &["preview-marker.example.test"]);
+    }
+    drop(hub);
+    fs::remove_dir_all(directory).expect("remove test directory");
+}
+
+#[cfg(all(feature = "palladium", target_os = "linux"))]
+#[test]
 fn keeps_same_named_firewall_workloads_on_their_own_device_connections() {
     use headquarter_api::helpers::firewall_reads::DeviceStamp;
     use headquarter_core::FirewallReadKind;

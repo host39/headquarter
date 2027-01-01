@@ -45,6 +45,7 @@ pub fn device(
         archived_at: device.archived_at.map(rfc3339),
         details,
         palladium: None,
+        firewall_preview: None,
     }
 }
 

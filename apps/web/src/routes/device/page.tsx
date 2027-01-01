@@ -39,7 +39,11 @@ import type { FC, ReactNode } from "react";
 import { LuLock, LuShield, LuSquareTerminal } from "react-icons/lu";
 import { NavLink, useParams } from "react-router-dom";
 
-type TabProps = { device: DeviceDto; report: TelemetryDto | undefined };
+type TabProps = {
+  device: DeviceDto;
+  report: TelemetryDto | undefined;
+  canPreviewFirewall?: boolean;
+};
 type Tab = { key: string; name: string; Content: FC<TabProps> };
 
 const DeviceActivity: FC<TabProps> = ({ device }) => (
@@ -239,9 +243,9 @@ const WaitingChanges: FC<{ device: DeviceDto }> = ({ device }) => {
   ));
 };
 
-type DeviceScreenProps = { device: DeviceDto; tab: Tab; tabs: Tab[] };
+type DeviceScreenProps = { device: DeviceDto; tab: Tab; tabs: Tab[]; canPreviewFirewall: boolean };
 
-const DeviceScreen: FC<DeviceScreenProps> = ({ device, tab, tabs }) => {
+const DeviceScreen: FC<DeviceScreenProps> = ({ device, tab, tabs, canPreviewFirewall }) => {
   const user = useUser();
   const administrator = isAdministrator(user);
   const reads = useReads();
@@ -275,7 +279,7 @@ const DeviceScreen: FC<DeviceScreenProps> = ({ device, tab, tabs }) => {
           {(administrator || device.ownerId === user.id) && <WaitingChanges device={device} />}
           <TabBar device={device} tabs={tabs} />
           {tab.key === "" && tabs.includes(LINUX_FIREWALL) && <FirewallSummary device={device} />}
-          <tab.Content device={device} report={report} />
+          <tab.Content device={device} report={report} canPreviewFirewall={canPreviewFirewall} />
         </>
       ) : (
         <DeviceFacts device={device} />
@@ -306,7 +310,14 @@ const DevicePage: FC = () => {
   if (missing || (device && !current)) return <NotFoundPage />;
   return (
     <Loaded of={query}>
-      {device && current && <DeviceScreen device={device} tab={current} tabs={visibleTabs} />}
+      {device && current && (
+        <DeviceScreen
+          device={device}
+          tab={current}
+          tabs={visibleTabs}
+          canPreviewFirewall={!query.isError}
+        />
+      )}
     </Loaded>
   );
 };

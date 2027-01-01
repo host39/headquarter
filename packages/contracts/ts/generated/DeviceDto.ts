@@ -27,6 +27,10 @@ archivedAt: string | null,
  */
 details: DeviceDetailsDto | null, 
 /**
+ * Present on device detail when this interactive caller can request a live rule preview.
+ */
+firewallPreview?: boolean, 
+/**
  * Present only on the authorized single-device read when Palladium is enabled.
  */
 palladium?: DevicePalladiumDto, };

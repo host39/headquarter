@@ -11,6 +11,9 @@ use headquarter_core::{Clock, Device, DeviceState, FirewallReadAuthorization, Sy
 use headquarter_protocol::firewall_activity::{
     ActivityQuery, FirewallActivityOffer, FirewallActivityReply, FirewallActivityResult,
 };
+use headquarter_protocol::firewall_management::{
+    PolicyPreviewOffer, PolicyPreviewOutcome, PolicyPreviewReply, PolicyRulePreview,
+};
 use headquarter_protocol::firewall_policy::{
     FirewallPolicyReply, FirewallPolicyResult, PolicyConditional,
 };
@@ -23,6 +26,8 @@ use ring::rand::{SecureRandom, SystemRandom};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 use uuid::Uuid;
+
+use crate::helpers::firewall_management::ManagementBinding;
 
 mod activity;
 mod activity_catalog;
@@ -169,6 +174,7 @@ pub enum ReadKind {
     Status,
     Policy,
     Activity,
+    PolicyPreview,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -200,6 +206,7 @@ pub struct ReadOffer {
     pub kind: ReadKind,
     pub read: FirewallRead,
     pub activity: Option<Box<FirewallActivityOffer>>,
+    pub preview: Option<Box<PolicyPreviewOffer>>,
     pub status_conditional: Option<StatusConditional>,
     pub policy_conditional: Option<PolicyConditional>,
 }
@@ -208,16 +215,39 @@ enum ReadResult {
     Status(Arc<FirewallStatusReply>),
     Policy(Arc<PolicyResult>),
     Activity(Box<FirewallActivityReply>),
+    Preview(PolicyPreviewOutcome),
 }
 
 struct Held {
     status: ReadSupport,
     policy: ReadSupport,
     activity: ReadSupport,
+    preview: bool,
     connection: ConnectionId,
     stamp: DeviceStamp,
     lease: Arc<()>,
     send: oneshot::Sender<ReadOffer>,
+}
+
+struct PreviewRead {
+    binding: ManagementBinding,
+    query: Option<PolicyRulePreview>,
+}
+
+impl PreviewRead {
+    fn current(&self, stamp: DeviceStamp, wall: Timestamp) -> bool {
+        let authority = self.binding.authority;
+        stamp.1 == authority.device_revision
+            && stamp
+                .0
+                .is_some_and(|(_, _, owner)| owner == Some(authority.owner))
+            && authority.expires_at.is_none_or(|expires| wall < expires)
+    }
+}
+
+enum SpecialRead {
+    Activity(ActivityRequest),
+    Preview(Box<PreviewRead>),
 }
 
 struct Pending {
@@ -225,6 +255,7 @@ struct Pending {
     activity: Option<PendingActivity>,
     policy: Option<PolicyRead>,
     status: Option<StatusRead>,
+    preview: Option<Box<PreviewRead>>,
     flight: Option<ReadFlight>,
     connection: ConnectionId,
     stamp: DeviceStamp,
@@ -327,6 +358,31 @@ impl LiveDelivery {
             &reply,
             now,
         ))
+    }
+
+    pub fn into_preview_result(
+        self,
+        stamp: DeviceStamp,
+        binding: ManagementBinding,
+    ) -> Option<PolicyPreviewOutcome> {
+        let ReadResult::Preview(result) = self.result else {
+            return None;
+        };
+        let slots = self.read.broker.lock();
+        let pending = slots.pending.get(&self.read.device)?;
+        (pending
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.binding == binding)
+            && pending.matches(
+                &self.read.connection,
+                stamp,
+                self.read.nonce,
+                ReadKind::PolicyPreview,
+                Instant::now(),
+                slots.clock.now(),
+            ))
+        .then_some(result)
     }
 
     pub fn into_policy_result(
@@ -625,7 +681,7 @@ impl FirewallReads {
         slots
             .activity
             .retain(|_, view| view.scope.caller != account && view.authority.owner != account);
-        slots.pending.retain(|_, pending| {
+        slots.pending.retain(|&device, pending| {
             let scope = pending
                 .flight
                 .as_ref()
@@ -636,6 +692,12 @@ impl FirewallReads {
                         .as_ref()
                         .map(|activity| activity.view.scope)
                 });
+            if let Some(preview) = &pending.preview {
+                let authority = preview.binding.authority;
+                return authority.device == device
+                    && authority.administrator != account
+                    && authority.owner != account;
+            }
             if pending.kind == ReadKind::Status {
                 return scope.is_none_or(|scope| {
                     scope.caller != account || Some(scope.session) == keep_status_session
@@ -653,8 +715,14 @@ impl FirewallReads {
         slots.cache.purge_sessions(&revoked);
         slots.container_catalogs.retain(|scope, _| !revoked(*scope));
         slots.activity.retain(|_, view| !revoked(view.scope));
-        slots.pending.retain(|_, pending| {
-            pending
+        slots.pending.retain(|&device, pending| {
+            pending.preview.as_ref().is_none_or(|preview| {
+                !revoked(Scope {
+                    device,
+                    caller: preview.binding.authority.administrator,
+                    session: preview.binding.session,
+                })
+            }) && pending
                 .flight
                 .as_ref()
                 .is_none_or(|flight| !revoked(flight.key.scope()))
@@ -690,6 +758,18 @@ impl FirewallReads {
         policy: ReadSupport,
         activity: ReadSupport,
     ) -> HeldRead {
+        self.hold_reads_with_preview(device, connection, stamp, status, policy, (activity, false))
+    }
+
+    pub(super) fn hold_reads_with_preview(
+        self: &Arc<Self>,
+        device: Uuid,
+        connection: ConnectionId,
+        stamp: DeviceStamp,
+        status: ReadSupport,
+        policy: ReadSupport,
+        (activity, preview): (ReadSupport, bool),
+    ) -> HeldRead {
         let lease = Arc::new(());
         let (send, offer) = oneshot::channel();
         let mut slots = self.lock();
@@ -700,6 +780,7 @@ impl FirewallReads {
                 status,
                 policy,
                 activity,
+                preview,
                 connection,
                 stamp,
                 lease: lease.clone(),
@@ -801,10 +882,52 @@ impl FirewallReads {
             device,
             stamp,
             ReadKind::Activity,
-            Some(request),
+            Some(SpecialRead::Activity(request)),
             None,
             Some(authority),
         )
+    }
+
+    pub fn start_preview(
+        self: &Arc<Self>,
+        device: Uuid,
+        stamp: DeviceStamp,
+        binding: ManagementBinding,
+        query: PolicyRulePreview,
+    ) -> Result<LiveRead, ReadUnavailable> {
+        if binding.authority.device != device || !query.valid() {
+            return Err(ReadUnavailable::Unavailable);
+        }
+        self.start_read(
+            device,
+            stamp,
+            ReadKind::PolicyPreview,
+            Some(SpecialRead::Preview(Box::new(PreviewRead {
+                binding,
+                query: Some(query),
+            }))),
+            None,
+            None,
+        )
+        .map_err(ActivityReject::availability)
+    }
+
+    pub fn observe_preview(
+        &self,
+        device: Uuid,
+        connection: &ConnectionId,
+        enabled: bool,
+        stamp: Option<DeviceStamp>,
+    ) {
+        let mut slots = self.lock();
+        let wall = slots.clock.now();
+        if slots.pending.get(&device).is_some_and(|pending| {
+            pending.kind == ReadKind::PolicyPreview
+                && pending.connection.same(connection)
+                && (!enabled || !stamp.is_some_and(|stamp| pending.matches_stamp(stamp, wall)))
+        }) {
+            slots.pending.remove(&device);
+        }
     }
 
     fn start_read(
@@ -812,10 +935,15 @@ impl FirewallReads {
         device: Uuid,
         stamp: DeviceStamp,
         kind: ReadKind,
-        activity_request: Option<ActivityRequest>,
+        special: Option<SpecialRead>,
         flight_key: Option<FlightKey>,
         authority: Option<FirewallReadAuthorization>,
     ) -> Result<LiveRead, ActivityReject> {
+        let (activity_request, preview) = match special {
+            Some(SpecialRead::Activity(activity)) => (Some(activity), None),
+            Some(SpecialRead::Preview(preview)) => (None, Some(preview)),
+            None => (None, None),
+        };
         let mut slots = self.lock();
         let now = Instant::now();
         let wall = slots.clock.now();
@@ -833,6 +961,12 @@ impl FirewallReads {
         }) {
             return Err(ReadUnavailable::Unavailable.into());
         }
+        if preview
+            .as_ref()
+            .is_some_and(|preview| !preview.current(stamp, wall))
+        {
+            return Err(ReadUnavailable::Unavailable.into());
+        }
         if let Some(pending) = slots.pending.get_mut(&device) {
             return flight_key
                 .and_then(|key| pending.join(self, key, stamp, authority, wall))
@@ -847,6 +981,9 @@ impl FirewallReads {
             .ok_or(ReadUnavailable::NoLocalPoll)?;
         if held.stamp != stamp
             || authority.is_some_and(|authority| !held.stamp.authorizes(authority))
+            || preview
+                .as_ref()
+                .is_some_and(|preview| !preview.current(held.stamp, wall))
         {
             return Err(ReadUnavailable::Unavailable.into());
         }
@@ -857,6 +994,7 @@ impl FirewallReads {
             ReadKind::Status => held.status,
             ReadKind::Policy => held.policy,
             ReadKind::Activity => held.activity,
+            ReadKind::PolicyPreview => ReadSupport::from_poll(held.preview, false),
         };
         let with_destinations = matches!(flight_key, Some(FlightKey::Policy(_, _, true)));
         if support == ReadSupport::None || (with_destinations && support != ReadSupport::FullPolicy)
@@ -926,6 +1064,7 @@ impl FirewallReads {
                     .map(|pending| Box::new(pending.offer.clone())),
                 status_conditional: None,
                 policy_conditional: None,
+                preview: None,
             })
             .map_err(|_| ReadUnavailable::Unavailable)?;
         slots.pending.insert(
@@ -935,6 +1074,7 @@ impl FirewallReads {
                 activity,
                 policy,
                 status,
+                preview,
                 flight,
                 connection: held.connection,
                 stamp,
@@ -1078,6 +1218,11 @@ impl FirewallReads {
             cache.recheck(policy, connection, stamp, Instant::now());
             policy.condition.clone()
         });
+        let preview = pending
+            .preview
+            .as_mut()
+            .and_then(|pending| pending.query.take())
+            .map(|preview| Box::new(PolicyPreviewOffer { read, preview }));
         pending.dispatched = true;
         Some(ReadOffer {
             kind: pending.kind,
@@ -1085,6 +1230,7 @@ impl FirewallReads {
             activity,
             status_conditional,
             policy_conditional,
+            preview,
         })
     }
 
@@ -1176,6 +1322,32 @@ impl FirewallReads {
             proof: reply.proof,
         });
         pending.deliver_shared(|| ReadResult::Policy(packet.clone()))
+    }
+
+    pub fn complete_preview(
+        &self,
+        device: Uuid,
+        connection: &ConnectionId,
+        stamp: DeviceStamp,
+        reply: PolicyPreviewReply,
+    ) -> bool {
+        let mut slots = self.lock();
+        let wall = slots.clock.now();
+        let Some(pending) = slots.pending.get_mut(&device) else {
+            return false;
+        };
+        if !pending.matches(
+            connection,
+            stamp,
+            reply.nonce,
+            ReadKind::PolicyPreview,
+            Instant::now(),
+            wall,
+        ) || matches!(reply.result, PolicyPreviewOutcome::Available(result) if !result.valid())
+        {
+            return false;
+        }
+        pending.deliver(ReadResult::Preview(reply.result))
     }
 
     pub fn complete_activity(
@@ -1283,12 +1455,20 @@ impl Pending {
             && self
                 .authority
                 .is_none_or(|authority| stamp.authorizes(authority))
+            && self
+                .preview
+                .as_ref()
+                .is_none_or(|preview| preview.current(stamp, wall))
             && self.authorization_current(wall)
     }
 
     fn authorization_current(&self, wall: Timestamp) -> bool {
         self.authority
             .is_none_or(|authority| authority_current(authority, wall))
+            && self
+                .preview
+                .as_ref()
+                .is_none_or(|preview| preview.current(self.stamp, wall))
     }
 
     fn deliver(&mut self, result: ReadResult) -> bool {

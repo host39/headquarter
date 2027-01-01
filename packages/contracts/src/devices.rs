@@ -180,6 +180,10 @@ pub struct DeviceDto {
     pub archived_at: Option<String>,
     /// `null` for managers looking at someone else's device.
     pub details: Option<DeviceDetailsDto>,
+    /// Present on device detail when this interactive caller can request a live rule preview.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub firewall_preview: Option<bool>,
     /// Present only on the authorized single-device read when Palladium is enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]

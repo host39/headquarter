@@ -292,6 +292,7 @@ export const deviceSchema = z.object({
   archivedAt: z.iso.datetime({ offset: true }).nullable(),
   details: deviceDetailsSchema.nullable(),
   palladium: devicePalladiumSchema.optional(),
+  firewallPreview: z.boolean().optional(),
 }) satisfies z.ZodType<DeviceDto>;
 
 export const firewallStatusSchema = z.discriminatedUnion("state", [

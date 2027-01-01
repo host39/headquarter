@@ -18,8 +18,10 @@ case "$target" in
   # builds, x86_64 adds 214 KiB stripped (77 KiB xz), and aarch64 adds 171 KiB (71 KiB xz).
   # Full Policy reads add 36.6 KiB on x86_64 and 26.1 KiB on aarch64 for the
   # scoped confirmed export and rule validation. Keep the prior margin, rounded to 5 KiB.
-  x86_64-unknown-linux-musl) budget_kib=2635 ;;
-  aarch64-unknown-linux-musl) budget_kib=2105 ;;
+  # Live rule preview (#209) adds 22.3 KiB on x86_64 and 17.0 KiB on aarch64
+  # for the typed poll and scoped validation. Preserve the margin rounded to 5 KiB.
+  x86_64-unknown-linux-musl) budget_kib=2660 ;;
+  aarch64-unknown-linux-musl) budget_kib=2125 ;;
   armv7-unknown-linux-musleabihf) budget_kib=1605 ;; # 1528 KiB
   mipsel-unknown-linux-musl) budget_kib=2410 ;; # 2296 KiB
   mips-unknown-linux-musl) budget_kib=2410 ;; # 2294 KiB

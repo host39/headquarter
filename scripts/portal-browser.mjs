@@ -645,6 +645,155 @@ try {
 
   console.log("Linux Firewall passed desktop and mobile layouts, refresh, denial, and reconnect.");
 
+  // Rule preview must use the live rules revision and exact verified container binding.
+  const previewAnswers = { [deviceApi]: { data: { ...linux, firewallPreview: true } } };
+  const previewPage = await open(previewAnswers);
+  const names = { bound: "Verified Worker", unbound: "Unbound Worker" };
+  const unbound = { kind: "container", id: "container-unbound" };
+  const bound = { kind: "container", id: "container-\u202e7" };
+  const revision = "rules:preview:\u202e7";
+  const incarnation = "instance:worker:\u202e7";
+  const previewPolicy = {
+    ...policy,
+    revisions: { ...policy.revisions, rulesRevision: revision, inventoryRevision: "inventory:7" },
+    rules: [
+      {
+        ...policy.rules[0],
+        target: bound,
+        coverage: "unsupported",
+        effectiveMode: null,
+        pending: false,
+        reason: "firstPacketUnverified",
+      },
+      {
+        target: unbound,
+        coverage: "offline",
+        savedMode: "block",
+        effectiveMode: null,
+        pending: false,
+      },
+    ],
+    workloads: [
+      {
+        ...policy.workloads[0],
+        target: bound,
+        displayName: names.bound,
+        instance: "docker:worker",
+        ownerUid: 0,
+        incarnation,
+        coverage: "unsupported",
+        reason: "firstPacketUnverified",
+      },
+      {
+        ...policy.workloads[0],
+        target: unbound,
+        displayName: names.unbound,
+        instance: "docker:unbound",
+        ownerUid: 0,
+        coverage: "offline",
+        reason: "unbound",
+      },
+    ],
+  };
+  await previewPage.route("**/firewall/status*", (route) =>
+    route.fulfill({ json: { data: status } })
+  );
+  let policyReloads = 0;
+  await previewPage.route(
+    (url) => url.pathname === `${deviceApi}/firewall/policy`,
+    (route) => {
+      if (new URL(route.request().url()).searchParams.get("refresh") === "true") policyReloads += 1;
+      return route.fulfill({ json: { data: { state: "available", policy: previewPolicy } } });
+    }
+  );
+
+  const previews = [];
+  let previewOutcome = { state: "available", preview: { can_activate: true } };
+  let holdPreview;
+  let previewProblem;
+  await previewPage.route("**/firewall/policy/preview", async (route) => {
+    assert.equal(route.request().method(), "POST");
+    assert.equal(new URL(route.request().url()).search, "");
+    previews.push(route.request().postDataJSON());
+    if (holdPreview) await holdPreview.promise;
+    if (previewProblem) {
+      return route.fulfill({
+        status: 422,
+        json: { error: "Preview eligibility changed.", code: previewProblem },
+      });
+    }
+    await route.fulfill({ json: { data: previewOutcome } }).catch(() => undefined);
+  });
+
+  await previewPage.setViewportSize({ width: 1440, height: 900 });
+  await previewPage.goto(`${devicePage}/firewall`);
+  await shows(previewPage, names.bound);
+  await shows(previewPage, names.unbound);
+  assert.equal(
+    await previewPage.getByRole("button", { name: /Preview Rule for Unbound Worker/ }).count(),
+    0
+  );
+  const openPreview = previewPage.getByRole("button", { name: `Preview Rule for ${names.bound}` });
+  const dialog = previewPage.getByRole("dialog", { name: "Preview Rule" });
+  await openPreview.focus();
+  await previewPage.keyboard.press("Enter");
+  await dialog.getByLabel("Mode", { exact: true }).selectOption("limit");
+  await dialog
+    .getByLabel("Sites", { exact: true })
+    .fill(["example.com", "updates.example.com"].join("\n"));
+  await dialog.getByRole("button", { name: "Preview", exact: true }).click();
+  await shows(previewPage, "This rule can activate.");
+  assert.deepEqual(previews, [
+    {
+      target: bound,
+      expected_revision: revision,
+      expected_incarnation: incarnation,
+      rule: { mode: "limit", sites: ["example.com", "updates.example.com"] },
+    },
+  ]);
+
+  await previewPage.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await previewPage.evaluate(() => document.documentElement.scrollWidth), 390);
+  previewOutcome = { state: "stale_revision" };
+  await dialog.getByLabel("Mode", { exact: true }).selectOption("allow");
+  await dialog.getByRole("button", { name: "Preview", exact: true }).click();
+  await dialog.getByRole("button", { name: "Reload Rules", exact: true }).click();
+  await dialog.waitFor({ state: "detached" });
+  await openPreview.waitFor();
+  assert.equal(policyReloads, 1);
+  assert.deepEqual(previews.at(-1).rule, { mode: "allow", sites: [] });
+
+  await openPreview.click();
+  previewProblem = "DEVICE_STATE";
+  await dialog.getByLabel("Mode", { exact: true }).selectOption("except");
+  await dialog.getByLabel("Sites", { exact: true }).fill("private.example");
+  await dialog.getByRole("button", { name: "Preview", exact: true }).click();
+  await shows(
+    previewPage,
+    "Your access to preview firewall rules ended. Reload the current rules."
+  );
+  assert.equal(await dialog.getByLabel("Sites", { exact: true }).count(), 0);
+  await dialog.getByRole("button", { name: "Reload Rules", exact: true }).click();
+  await dialog.waitFor({ state: "detached" });
+  await openPreview.waitFor();
+  assert.equal(policyReloads, 2);
+
+  previewProblem = undefined;
+  await openPreview.click();
+  previewOutcome = { state: "available", preview: { can_activate: true } };
+  holdPreview = Promise.withResolvers();
+  await dialog.getByLabel("Mode", { exact: true }).selectOption("block");
+  const inFlight = previewPage.waitForRequest("**/firewall/policy/preview");
+  await dialog.getByRole("button", { name: "Preview", exact: true }).click();
+  await inFlight;
+  delete previewAnswers[deviceApi];
+  await previewPage.clock.runFor(31_000);
+  await dialog.waitFor({ state: "detached" });
+  holdPreview.resolve();
+  await openPreview.waitFor({ state: "detached" });
+  assert.deepEqual(previews.at(-1).rule, { mode: "block", sites: [] });
+  console.log("Firewall preview passed revision, incarnation, keyboard, and access-loss checks.");
+
   console.log("The portal shows no good news without an answer.");
 } finally {
   await browser.close();

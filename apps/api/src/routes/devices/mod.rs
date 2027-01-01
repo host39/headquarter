@@ -37,6 +37,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::config::AppState;
+use crate::helpers::firewall_management;
 use crate::helpers::firewall_reads::{DeviceStamp, ReadUnavailable};
 use crate::routes::devices::firewall::ReadRefresh;
 use crate::routes::devices::serializer::{expiry, id, to_platform};
@@ -64,6 +65,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .routes(routes!(rotate_device_key))
         .routes(routes!(firewall_status))
         .routes(routes!(firewall::policy))
+        .routes(routes!(firewall::preview))
         .routes(routes!(firewall::activity))
         .layer(guard(auth, Level::Administrator));
     signed_in.merge(administrators)
@@ -226,12 +228,32 @@ pub async fn list_devices(
 pub async fn get_device(
     State(state): State<AppState>,
     Identity(caller): Identity,
-    session: Session,
+    session: Result<Session, HttpError>,
     PathParams(device_id): PathParams<String>,
 ) -> LiveDeviceResponse {
     let device = state.devices.get(&caller, parse(&device_id)?).await?;
-    let palladium = palladium_for(&state, &device, &caller, &session).await;
+    let palladium = match &session {
+        Ok(session) => palladium_for(&state, &device, &caller, session).await,
+        Err(_) => None,
+    };
+    let id = device.id;
+    let owner = device.owner;
+    let revision = device.revision;
+    let eligible = DeviceStamp::eligible(&device).is_some();
     let Json(mut response) = respond(&state, device, &caller).await?;
+    if response.data.online
+        && eligible
+        && palladium.as_ref().is_some_and(|access| access.policy)
+        && let Ok(session) = session
+        && firewall_management::authorize(&state.devices, &state.auth, &session, &caller, id)
+            .await
+            .is_ok_and(|binding| {
+                binding.authority.device_revision == revision
+                    && Some(binding.authority.owner) == owner
+            })
+    {
+        response.data.firewall_preview = Some(true);
+    }
     response.data.palladium = palladium;
     Ok(([(CACHE_CONTROL, "no-store")], Json(response)))
 }

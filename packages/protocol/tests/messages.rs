@@ -150,6 +150,7 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
             #[cfg(feature = "firewall-policy-cache")]
             firewall_status_conditional: false,
             firewall_policy: false,
+            firewall_policy_preview: false,
             #[cfg(feature = "firewall-policy-cache")]
             firewall_policy_conditional: false,
             #[cfg(feature = "firewall-policy-cache")]
@@ -171,6 +172,7 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         #[cfg(feature = "firewall-policy-cache")]
         firewall_status_conditional: false,
         firewall_policy: false,
+        firewall_policy_preview: false,
         #[cfg(feature = "firewall-policy-cache")]
         firewall_policy_conditional: false,
         #[cfg(feature = "firewall-policy-cache")]
@@ -188,6 +190,7 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         #[cfg(feature = "firewall-policy-cache")]
         firewall_status_conditional: false,
         firewall_policy: true,
+        firewall_policy_preview: false,
         #[cfg(feature = "firewall-policy-cache")]
         firewall_policy_conditional: false,
         #[cfg(feature = "firewall-policy-cache")]
@@ -234,6 +237,7 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         #[cfg(feature = "firewall-policy-cache")]
         firewall_status_conditional: None,
         firewall_policy: None,
+        firewall_policy_preview: None,
         #[cfg(feature = "firewall-policy-cache")]
         firewall_policy_conditional: None,
         #[cfg(feature = "firewall-activity")]
@@ -253,6 +257,7 @@ fn live_poll_extensions_are_compatible_with_plain_v1_peers() {
         #[cfg(feature = "firewall-policy-cache")]
         firewall_status_conditional: None,
         firewall_policy: Some(offer),
+        firewall_policy_preview: None,
         #[cfg(feature = "firewall-policy-cache")]
         firewall_policy_conditional: None,
         #[cfg(feature = "firewall-activity")]
@@ -280,6 +285,7 @@ fn activity_poll_extensions_require_explicit_opt_in() {
         #[cfg(feature = "firewall-policy-cache")]
         firewall_status_conditional: false,
         firewall_policy: false,
+        firewall_policy_preview: false,
         #[cfg(feature = "firewall-policy-cache")]
         firewall_policy_conditional: false,
         #[cfg(feature = "firewall-policy-cache")]
@@ -320,6 +326,7 @@ fn activity_poll_extensions_require_explicit_opt_in() {
         #[cfg(feature = "firewall-policy-cache")]
         firewall_status_conditional: None,
         firewall_policy: None,
+        firewall_policy_preview: None,
         #[cfg(feature = "firewall-policy-cache")]
         firewall_policy_conditional: None,
         firewall_activity: Some(activity_offer),
@@ -330,6 +337,42 @@ fn activity_poll_extensions_require_explicit_opt_in() {
         serde_json::from_value::<PollAnswer>(activity).unwrap(),
         answer
     );
+}
+
+#[test]
+fn policy_preview_poll_extension_does_not_expose_sites_in_debug() {
+    let poll = json!({"settings":7,"sent":3,"firewall_policy_preview":true});
+    let parsed: LivePoll = serde_json::from_value(poll.clone()).unwrap();
+    assert!(parsed.firewall_policy_preview);
+    assert!(!parsed.firewall_policy);
+    assert_eq!(round_trip(&parsed), poll);
+
+    let offer = json!({"read":{"nonce":Secret([8; 16]),"budget_ms":2000},
+        "preview":{"target":{"kind":"application","id":"/opt/my-app"},
+            "expected_revision":"rule:7","expected_incarnation":null,
+            "rule":{"mode":"limit","sites":["private.example.test"]}}});
+    let parsed: headquarter_protocol::firewall_management::PolicyPreviewOffer =
+        serde_json::from_value(offer.clone()).unwrap();
+    assert!(parsed.preview.valid());
+    assert_eq!(round_trip(&parsed), offer);
+    assert!(!format!("{parsed:?}").contains("private.example.test"));
+}
+
+#[test]
+fn policy_preview_limit_counts_json_escaping() {
+    use headquarter_protocol::firewall_management::{MAX_POLICY_PREVIEW_BYTES, PolicyRulePreview};
+
+    let mut preview: PolicyRulePreview = serde_json::from_value(json!({
+        "target":{"kind":"application","id":"/opt/my-app"},
+        "expected_revision":"rule:7","expected_incarnation":null,
+        "rule":{"mode":"limit","sites":["example.test"]}
+    }))
+    .unwrap();
+    preview.rule.sites = vec!["a".repeat(240); 200];
+    assert!(preview.valid());
+    preview.rule.sites = vec!["\"".repeat(240); 200];
+    assert!(preview.rule.sites.iter().map(String::len).sum::<usize>() < MAX_POLICY_PREVIEW_BYTES);
+    assert!(!preview.valid());
 }
 
 #[test]

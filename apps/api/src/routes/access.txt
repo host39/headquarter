@@ -59,6 +59,7 @@
 401 403 403 422 403  PUT /api/v1/devices/{deviceId}/firewall/grants/{accountId}
 401 403 403 204 403  DELETE /api/v1/devices/{deviceId}/firewall/grants/{accountId}
 401 403 403 403 403  POST /api/v1/devices/{deviceId}/firewall/policy
+401 403 403 403 403  POST /api/v1/devices/{deviceId}/firewall/policy/preview
 401 403 403 403 200  POST /api/v1/devices/{deviceId}/firewall/status
 401 403 403 403 201  POST /api/v1/devices/{deviceId}/log-paths
 401 403 403 404 404  DELETE /api/v1/devices/{deviceId}/log-paths
