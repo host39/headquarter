@@ -486,7 +486,11 @@ try {
   // The inventory has names only. Choose between exact live bindings even when the names match.
   firewallAvailability = undefined;
   firewallAnswers[deviceApi] = {
-    data: { ...linux, palladium: { ...linux.palladium, policyDestinations: true } },
+    data: {
+      ...linux,
+      firewallPreview: true,
+      palladium: { ...linux.palladium, policyDestinations: true },
+    },
   };
   const siblingTarget = { kind: "container", id: "container-2" };
   const dockerBinding = {
@@ -502,6 +506,8 @@ try {
     instance: "podman-user",
     ownerUid: 1001,
     incarnation: "current-podman",
+    coverage: "unsupported",
+    reason: "firstPacketUnverified",
   };
   const containerPolicy = {
     ...policy,
@@ -538,6 +544,7 @@ try {
   };
   await chooseRuntime(/Backup Worker.*Docker.*container-3/i);
   await shows(firewall, /^No rule$/);
+  assert.equal(await firewall.getByRole("button", { name: /^Preview Rule for/ }).count(), 0);
   await chooseRuntime(/Backup Worker.*Docker.*container-1/i);
   await shows(firewall, "Saved mode");
   await shows(firewall, /^Block$/);
@@ -547,6 +554,29 @@ try {
   await shows(firewall, /^Limit$/);
   await shows(firewall, /^Except$/);
   assert.equal(await firewall.getByText("Allow", { exact: true }).count(), 0);
+
+  const scopedPreviews = [];
+  await firewall.route("**/firewall/policy/preview", (route) => {
+    scopedPreviews.push(route.request().postDataJSON());
+    return route.fulfill({
+      json: { data: { state: "available", preview: { can_activate: true } } },
+    });
+  });
+  await firewall.getByRole("button", { name: "Preview Rule for Backup Worker" }).click();
+  const scopedPreview = firewall.getByRole("dialog", { name: "Preview Rule" });
+  await scopedPreview.getByLabel("Sites").fill("example.com");
+  await scopedPreview.getByRole("button", { name: "Preview", exact: true }).click();
+  await shows(firewall, "This rule can activate.");
+  assert.deepEqual(scopedPreviews, [
+    {
+      target: siblingTarget,
+      expected_revision: containerPolicy.revisions.rulesRevision,
+      expected_incarnation: podmanBinding.incarnation,
+      rule: { mode: "limit", sites: ["example.com"] },
+    },
+  ]);
+  await firewall.keyboard.press("Escape");
+  await scopedPreview.waitFor({ state: "hidden" });
 
   await firewall.getByRole("button", { name: "View Container Traffic" }).click();
   const olderScoped = firewall.getByRole("button", { name: "Load Older Activity" });

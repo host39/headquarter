@@ -1,10 +1,13 @@
 import type { FirewallPolicyDto } from "@headquarter/contracts";
 import type { ActivityContainer } from "@web/api/firewallActivity";
+import { type PreviewTarget, previewTarget, type RuleMode } from "@web/api/firewallPreview";
+import { Button } from "@web/components/Button/Button";
 import { Card } from "@web/components/Card/Card";
 import { FirewallActivity } from "@web/components/Device/FirewallActivity";
+import { FirewallRulePreview } from "@web/components/Device/FirewallRulePreview";
 import { Select } from "@web/components/Form/Controls";
 import { reveal } from "@web/lib/reveal";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 
 type Policy = Extract<FirewallPolicyDto, { state: "available" }>["policy"];
 type Workload = Policy["workloads"][number];
@@ -176,14 +179,90 @@ function ContainerHistory({
   return container ? <FirewallActivity id={id} container={container} key={bindingKey} /> : null;
 }
 
+type PreviewAccess = { deviceId: string; enabled: boolean; onReload: () => void };
+
+function ContainerRulePreview({
+  access,
+  target,
+  name,
+  mode,
+}: {
+  access: PreviewAccess;
+  target: PreviewTarget;
+  name: string;
+  mode: RuleMode;
+}) {
+  const [open, setOpen] = useState(false);
+  const [needsReload, setNeedsReload] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  return (
+    <>
+      <Button
+        small
+        disabled={needsReload}
+        aria-label={`Preview Rule for ${name}`}
+        onClick={() => setOpen(true)}
+      >
+        Preview Rule
+      </Button>
+      {open && (
+        <FirewallRulePreview
+          deviceId={access.deviceId}
+          target={target}
+          name={name}
+          mode={mode}
+          onClose={close}
+          onReload={access.onReload}
+          onConflict={() => setNeedsReload(true)}
+        />
+      )}
+    </>
+  );
+}
+
+function SelectedContainerPolicy({
+  selected,
+  snapshot,
+  showDestinations,
+  preview,
+}: {
+  selected: ReturnType<typeof verifiedContainers>[number];
+  snapshot: Policy;
+  showDestinations: boolean;
+  preview: PreviewAccess;
+}) {
+  const { workload, rule, binding } = selected;
+  const target = rule && previewTarget(snapshot.revisions.rulesRevision, rule, workload);
+  return (
+    <>
+      <ContainerPolicyDetails
+        workload={workload}
+        rule={rule}
+        withDestinations={showDestinations && snapshot.withDestinations === true}
+      />
+      {preview.enabled && target && (
+        <ContainerRulePreview
+          key={JSON.stringify([binding.key, snapshot.revisions])}
+          access={preview}
+          target={target}
+          name={String(reveal(workload.displayName || target.target.id))}
+          mode={rule?.savedMode ?? rule?.effectiveMode ?? "allow"}
+        />
+      )}
+    </>
+  );
+}
+
 export function ContainerFirewallPolicy({
   policy,
   showDestinations,
   activityDeviceId,
+  preview,
 }: {
   policy: FirewallPolicyDto | undefined;
   showDestinations: boolean;
   activityDeviceId?: string;
+  preview: PreviewAccess;
 }) {
   const [selection, setSelection] = useState<Selection>();
   if (policy?.state !== "available") {
@@ -243,10 +322,11 @@ export function ContainerFirewallPolicy({
             </p>
           )}
           {selected && (
-            <ContainerPolicyDetails
-              workload={selected.workload}
-              rule={selected.rule}
-              withDestinations={showDestinations && snapshot.withDestinations === true}
+            <SelectedContainerPolicy
+              selected={selected}
+              snapshot={snapshot}
+              showDestinations={showDestinations}
+              preview={preview}
             />
           )}
         </div>

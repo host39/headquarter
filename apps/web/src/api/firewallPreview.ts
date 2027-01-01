@@ -1,4 +1,4 @@
-import { detailsResponseSchema } from "@headquarter/contracts";
+import { detailsResponseSchema, type FirewallPolicyDto } from "@headquarter/contracts";
 import { ApiError, apiFetch } from "@web/api/client";
 import { z } from "zod";
 
@@ -10,6 +10,34 @@ export type PreviewTarget = {
   expected_revision: string;
   expected_incarnation: string | null;
 };
+
+type Policy = Extract<FirewallPolicyDto, { state: "available" }>["policy"];
+type Rule = Policy["rules"][number];
+type Workload = Policy["workloads"][number];
+
+export function previewTarget(
+  revision: string,
+  rule: Rule,
+  workload: Workload | undefined
+): PreviewTarget | undefined {
+  if (!revision) return undefined;
+  const { target } = rule;
+  if (target.kind === "application") {
+    return { target, expected_revision: revision, expected_incarnation: null };
+  }
+  // An unbound or offline workload has no current enforceable identity for a preview.
+  if (
+    rule.coverage === "unsupported" &&
+    workload?.reason === "firstPacketUnverified" &&
+    workload.coverage === "unsupported" &&
+    workload.runtime &&
+    workload.instance &&
+    workload.ownerUid !== null &&
+    workload.incarnation
+  ) {
+    return { target, expected_revision: revision, expected_incarnation: workload.incarnation };
+  }
+}
 
 type PreviewRequest = PreviewTarget & { rule: { mode: RuleMode; sites: string[] } };
 

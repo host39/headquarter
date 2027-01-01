@@ -1,7 +1,7 @@
 import type { DeviceDto, FirewallPolicyDto, FirewallStatusDto } from "@headquarter/contracts";
 import { ApiError } from "@web/api/client";
 import { fetchFirewallPolicy, fetchFirewallStatus } from "@web/api/firewall";
-import type { PreviewTarget, RuleMode } from "@web/api/firewallPreview";
+import { type PreviewTarget, previewTarget, type RuleMode } from "@web/api/firewallPreview";
 import { useUser } from "@web/auth/session";
 import { Button, ButtonLink } from "@web/components/Button/Button";
 import { Card } from "@web/components/Card/Card";
@@ -108,29 +108,7 @@ function StatusReading({
   );
 }
 
-type Workload = Policy["workloads"][number];
-type Rule = Policy["rules"][number];
 type OpenPreview = { name: string; mode: RuleMode; target: PreviewTarget };
-
-function previewTarget(revision: string, rule: Rule, workload: Workload | undefined) {
-  if (!revision) return undefined;
-  const { target } = rule;
-  if (target.kind === "application") {
-    return { target, expected_revision: revision, expected_incarnation: null };
-  }
-  // An unbound or offline workload has no current enforceable identity for a preview.
-  if (
-    rule.coverage === "unsupported" &&
-    workload?.reason === "firstPacketUnverified" &&
-    workload.coverage === "unsupported" &&
-    workload.runtime &&
-    workload.instance &&
-    workload.ownerUid !== null &&
-    workload.incarnation
-  ) {
-    return { target, expected_revision: revision, expected_incarnation: workload.incarnation };
-  }
-}
 
 function Rules({
   policy,
@@ -366,6 +344,8 @@ function LiveFirewall({
 
   const status = snapshot?.status;
   const policy = snapshot?.policy;
+  const preview = { deviceId: id, enabled: canPreview && visible, onReload: refresh };
+  const activityDeviceId = readActivity ? id : undefined;
   const offline = status?.state === "offline" || policy?.state === "offline";
   return (
     <div className="space-y-4">
@@ -400,7 +380,8 @@ function LiveFirewall({
         <ContainerFirewallPolicy
           policy={status?.state === "available" ? policy : status}
           showDestinations={withDestinations}
-          activityDeviceId={readActivity ? id : undefined}
+          activityDeviceId={activityDeviceId}
+          preview={preview}
         />
       ) : (
         <>
@@ -477,15 +458,25 @@ function OfflineFirewall({ title, connected = true }: { title: string; connected
 export function ContainerFirewall({ device }: { device: DeviceDto }) {
   const { id } = useUser();
   const [open, setOpen] = useState(false);
+  const online = useSyncExternalStore(subscribeOnline, browserOnline);
   const access = device.palladium;
   if (!access?.policy) return null;
-  if (!device.online) return <OfflineFirewall title="Container Firewall" />;
+  if (!device.online || !online) {
+    return <OfflineFirewall title="Container Firewall" connected={online} />;
+  }
 
   return open ? (
     <LiveFirewall
-      key={`${id}:${device.id}:${access.policy}:${access.activity}:${access.policyDestinations}`}
+      key={JSON.stringify([
+        id,
+        device.id,
+        device.ownerId,
+        access.activity,
+        access.policyDestinations,
+      ])}
       device={device}
       access={access}
+      canPreview={device.firewallPreview === true}
       closeContainers={() => setOpen(false)}
     />
   ) : (
