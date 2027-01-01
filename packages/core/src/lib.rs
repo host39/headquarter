@@ -22,8 +22,8 @@ pub use crate::domains::apps::{
     MAX_APPS, Probe, Report,
 };
 pub use crate::domains::commands::{
-    Command, CommandRepository, CommandService, CommandState, DECLINED, PERMISSION_REMOVED,
-    RESULT_WAIT, SENDER_REMOVED, WAIT, WITHDRAWN,
+    Command, CommandRepository, CommandService, CommandState, DECLINED, MAX_WAITING,
+    PERMISSION_REMOVED, RESULT_WAIT, SENDER_REMOVED, WAIT, WITHDRAWN, queue_full,
 };
 pub use crate::domains::devices::{
     ActivityFilter, ActivityQuery, AgentService, Announcement, Audit, AuditAction, Device,

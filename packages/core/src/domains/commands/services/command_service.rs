@@ -14,6 +14,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::domains::commands::entities::{Command, CommandState};
+use crate::domains::commands::repositories::{MAX_WAITING, queue_full};
 use crate::domains::devices::{Audit, AuditAction, Device, DeviceRepository, DeviceState};
 use crate::ports::accounts::Accounts;
 use crate::ports::clock::Clock;
@@ -22,9 +23,6 @@ use crate::shared::types::{Caller, Level, PaginatedResult, PaginationOptions};
 
 /// Most devices one change goes to.
 pub const MAX_TARGETS: usize = 50;
-
-/// Most commands a device may have waiting at once.
-pub const MAX_WAITING: usize = 100;
 
 /// Commands the expiry job ends in one run.
 const OVERDUE_BATCH: usize = 500;
@@ -104,15 +102,8 @@ impl CommandService {
                 )
                 .with_context("deviceId", id.to_string()));
             }
-            if self.devices.waiting(id).await?.len() >= MAX_WAITING {
-                return Err(DomainError::business_rule(
-                    format!(
-                        "{} has {MAX_WAITING} changes waiting. Wait for them to finish.",
-                        device.name
-                    ),
-                    "TOO_MANY_COMMANDS",
-                )
-                .with_context("deviceId", id.to_string()));
+            if self.devices.waiting(id).await?.len() >= usize::from(MAX_WAITING) {
+                return Err(queue_full(id, &device.name));
             }
             if let Action::AgentUpdate(update) = &action
                 && !newer(&update.version, &device.agent)

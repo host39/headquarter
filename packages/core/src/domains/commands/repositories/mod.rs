@@ -9,12 +9,24 @@ use uuid::Uuid;
 
 use crate::domains::commands::entities::{Command, CommandState};
 use crate::domains::devices::Audit;
-use crate::shared::errors::DomainResult;
+use crate::shared::errors::{DomainError, DomainResult};
 use crate::shared::types::{PaginatedResult, PaginationOptions};
+
+/// Per-device capacity shared by send validation and the storage transaction.
+pub const MAX_WAITING: u16 = 100;
+
+/// The shared error for a device at queue capacity.
+pub fn queue_full(device: Uuid, name: &str) -> DomainError {
+    DomainError::business_rule(
+        format!("{name} has {MAX_WAITING} changes waiting. Wait for them to finish."),
+        "TOO_MANY_COMMANDS",
+    )
+    .with_context("deviceId", device.to_string())
+}
 
 #[async_trait]
 pub trait CommandRepository: Send + Sync {
-    /// Inserts `commands` and `audits` in one transaction.
+    /// Inserts `commands` and `audits` in one transaction, respecting per-device queue capacity.
     async fn insert_commands(&self, commands: &[Command], audits: &[Audit]) -> DomainResult<()>;
     async fn command(&self, id: Uuid) -> DomainResult<Option<Command>>;
     /// The device's commands, newest first.

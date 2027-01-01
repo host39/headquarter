@@ -3,8 +3,8 @@
 
 use async_trait::async_trait;
 use headquarter_core::{
-    Audit, Command, CommandRepository, CommandState, DomainError, DomainResult, PaginatedResult,
-    PaginationOptions,
+    Audit, Command, CommandRepository, CommandState, DomainError, DomainResult, MAX_WAITING,
+    PaginatedResult, PaginationOptions, queue_full,
 };
 use headquarter_protocol::{Action, CapabilityId, KeyHash};
 use jiff::Timestamp;
@@ -95,7 +95,36 @@ impl CommandRepository for SqlxDeviceRepository {
     async fn insert_commands(&self, commands: &[Command], audits: &[Audit]) -> DomainResult<()> {
         const KEY: &str = "database.commands.insert.failed";
         let mut tx = self.begin(KEY).await?;
-        for command in commands {
+        // Re-read the queue after acquiring each device lock, including when a server's
+        // default isolation would keep the older transaction snapshot.
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *tx)
+            .await
+            .map_err(failed(KEY))?;
+        // Lock devices in one order so concurrent batches cannot race the capacity check
+        // or deadlock when their target lists overlap in different orders.
+        let mut ordered: Vec<_> = commands.iter().collect();
+        ordered.sort_by_key(|command| command.device);
+        for command in ordered {
+            let name: String =
+                sqlx::query_scalar("SELECT name FROM devices WHERE id = $1 FOR NO KEY UPDATE")
+                    .bind(command.device)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(failed(KEY))?
+                    .ok_or_else(|| DomainError::not_found("Device", command.device.to_string()))?;
+            let full: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM commands WHERE device_id = $1 \
+                 AND state IN ('awaiting_owner', 'queued') OFFSET $2)",
+            )
+            .bind(command.device)
+            .bind(i64::from(MAX_WAITING - 1))
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed(KEY))?;
+            if full {
+                return Err(queue_full(command.device, &name));
+            }
             sqlx::query(
                 "INSERT INTO commands (created_at, approved_at, sent_at, finished_at, \
                  expires_at, id, device_id, requested_by, approved_by, state, capability, reason, \
