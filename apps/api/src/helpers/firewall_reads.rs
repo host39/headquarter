@@ -246,7 +246,7 @@ impl PreviewRead {
 }
 
 enum SpecialRead {
-    Activity(ActivityRequest),
+    Activity(Box<ActivityRequest>),
     Preview(Box<PreviewRead>),
 }
 
@@ -882,7 +882,7 @@ impl FirewallReads {
             device,
             stamp,
             ReadKind::Activity,
-            Some(SpecialRead::Activity(request)),
+            Some(SpecialRead::Activity(Box::new(request))),
             None,
             Some(authority),
         )
@@ -940,7 +940,7 @@ impl FirewallReads {
         authority: Option<FirewallReadAuthorization>,
     ) -> Result<LiveRead, ActivityReject> {
         let (activity_request, preview) = match special {
-            Some(SpecialRead::Activity(activity)) => (Some(activity), None),
+            Some(SpecialRead::Activity(activity)) => (Some(*activity), None),
             Some(SpecialRead::Preview(preview)) => (None, Some(preview)),
             None => (None, None),
         };
