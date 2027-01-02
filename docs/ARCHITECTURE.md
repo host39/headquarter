@@ -66,7 +66,7 @@ The domains in `packages/core` are `devices`, `telemetry`, `commands`, `logs`, `
 
 The [README](../README.md#package-map) has the crate names.
 
-Planned, [#205](https://github.com/host39/headquarter/issues/205). The Android agent moves into a library module with a small interface (enroll, status, policy, report now, disconnect), and the screens stay in Headquarter's app. An app that includes it gives its own control provider authority, so Headquarter's app and ZTNET can both carry it, and neither needs the other.
+The Android agent is an embeddable library. It exposes enrollment, status, policy, on-demand reporting and disconnect over JNI. The standalone app implements its screens and portal navigation. An embedding app supplies its own control provider authority, so either app can operate the agent independently. Test actual host enrollment and packaging on the intended device separately from the library interface.
 
 ## Data
 
@@ -111,5 +111,5 @@ Each record holds its reason, rejected options and dates. This page did not chec
 - Container actions and uptime history are in the idea and are not built. The agent reads containers only.
 - Footprint on the smallest routers, alone and beside a network component, needs measuring on hardware.
 - Phone makers can delay background reports.
-- Including the Android agent in a second app is unproven until the sample app of #205 enrolls.
+- Physical-device enrollment and coexistence need verification for each embedding application.
 - The hub cannot report its own failure, so something else has to watch `/health`.
