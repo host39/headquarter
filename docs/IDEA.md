@@ -34,7 +34,7 @@ The person who owns a device decides for it, whatever their role. [ADR-010](adr/
 ## Rules
 
 - Headquarter runs on its own. It never requires ZTNET, Palladium or Proton Pack, and each of those runs on its own too.
-- ZTNET is a simple network app that offers the Headquarter agent as an optional part ([ADR-006](adr/006-shared-device-component-with-ztnet.md)). The same Android agent source works in Headquarter's app and inside ZTNET ([#205](https://github.com/host39/headquarter/issues/205), planned).
+- ZTNET is a simple network app that offers the Headquarter agent as an optional part ([ADR-006](adr/006-shared-device-component-with-ztnet.md)). Headquarter's standalone Android app embeds a reusable agent library. ZTNET can include that library without depending on the standalone app.
 - Headquarter owns the device agent. Other apps include it and do not copy its monitoring code.
 - DNS reporting starts on and the owner can turn it off. Reporting a value never grants permission to change it.
 - Location is optional, off until explicitly enabled, and its permission is not requested before that. The phone works without it.
@@ -81,7 +81,7 @@ The person who owns a device decides for it, whatever their role. [ADR-010](adr/
 - Does turning a field off delete its history, as built, or let it expire ([ADR-010](adr/010-consent-and-permission-model.md))?
 - Does anything about apps stay editable in the UI, and do device log sources move to a config file ([requirements](product/requirements.md#open-questions))?
 - Where do release signing keys live, and is there an apt repository ([ADR-012](adr/012-agent-packaging-signing-and-updates.md))?
-- Does the Android agent update itself or through a third-party store, and does the owner register as a verified Android developer ([ADR-013](adr/013-android-agent-without-ui.md))?
+- How should Android users apply updates obtained from GitHub Actions or GitHub Releases?
 - Should the Windows agent read the Windows Event Log ([ADR-017](adr/017-windows-agent.md))?
 
 ## Words
